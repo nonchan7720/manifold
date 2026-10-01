@@ -1,4 +1,4 @@
-.PHONY: test lint test-guardrails lint-guardrails serve runn
+.PHONY: test lint test-guardrails lint-guardrails serve runn proto proto-lint proto-breaking
 
 test: ## Run all tests with coverage
 	setup-envtest use 1.36.2 -p path > /dev/null
@@ -18,6 +18,16 @@ lint-guardrails: ## Run golangci-lint on the guardrails module
 
 runn: ## Run the runn end-to-end suite (needs docker and runn)
 	tests/runn/run.sh
+
+proto: ## Generate Go code from proto/ (pkg/proto)
+	buf generate
+
+proto-lint: ## Lint proto/
+	buf lint
+
+PROTO_AGAINST ?= origin/main
+proto-breaking: ## Check proto/ for breaking changes against $(PROTO_AGAINST)
+	buf breaking --against '.git#ref=$(PROTO_AGAINST)'
 
 ENVFILE = .env
 
