@@ -102,9 +102,10 @@ func (s jsonSchema) Properties() []string {
 const maxRefHops = 16
 
 // writeOnly は、プロパティのスキーマ v が書き込み専用かを返す。$ref は参照先のスキーマを
-// 適用するものなので、参照先に writeOnly があっても同じ。
+// 適用するものなので、参照先に writeOnly があっても同じ。$ref を maxRefHops 回たどった先の
+// スキーマまでを確かめる。
 func (s jsonSchema) writeOnly(v any) bool {
-	for range maxRefHops {
+	for hops := 0; ; hops++ {
 		schema, ok := v.(map[string]any)
 		if !ok {
 			return false
@@ -113,7 +114,7 @@ func (s jsonSchema) writeOnly(v any) bool {
 			return true
 		}
 		ref, ok := schema["$ref"].(string)
-		if !ok {
+		if !ok || hops == maxRefHops {
 			return false
 		}
 		target, ok := resolvePointer(s.root, ref)
@@ -122,7 +123,6 @@ func (s jsonSchema) writeOnly(v any) bool {
 		}
 		v = target
 	}
-	return false
 }
 
 func (s jsonSchema) Property(name string) (Schema, bool) {

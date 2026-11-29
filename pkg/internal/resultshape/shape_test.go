@@ -214,6 +214,25 @@ func TestFromJSONSchema_Describe(t *testing.T) {
 	}
 }
 
+// writeOnly は、$ref を maxRefHops 回たどった先のスキーマまで確かめる。
+func TestFromJSONSchema_WriteOnlyBehindRefs(t *testing.T) {
+	// chain(n) は、プロパティから $ref を n 回たどった先に writeOnly があるスキーマ。
+	chain := func(n int) string {
+		defs := make([]string, 0, n)
+		for i := 1; i < n; i++ {
+			defs = append(defs, fmt.Sprintf(`"D%d": {"$ref": "#/$defs/D%d"}`, i, i+1))
+		}
+		defs = append(defs, fmt.Sprintf(`"D%d": {"type": "string", "writeOnly": true}`, n))
+		return `{"properties": {"id": {}, "secret": {"$ref": "#/$defs/D1"}},
+			"$defs": {` + strings.Join(defs, ",") + `}}`
+	}
+	for _, n := range []int{1, 2, maxRefHops - 1, maxRefHops} {
+		require.Equal(t, "id", describe(t, chain(n)), "%d refs", n)
+	}
+	// 上限より先は確かめない（名前は載る）。
+	require.Equal(t, "id, secret", describe(t, chain(maxRefHops+1)))
+}
+
 // フィールドが分からない形は、一覧にしない。
 func TestFromJSONSchema_NothingToDescribe(t *testing.T) {
 	for _, schema := range []string{
