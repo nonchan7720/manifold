@@ -174,6 +174,20 @@ func TestFromJSONSchema_Describe(t *testing.T) {
 			want: "id",
 		},
 		{
+			name: "writeOnly behind a $ref hides the property too",
+			schema: `{"properties": {"id": {},
+				"password": {"$ref": "#/$defs/Password"},
+				"token": {"$ref": "#/$defs/Alias"},
+				"loop": {"$ref": "#/$defs/Loop"},
+				"owner": {"$ref": "#/$defs/User"}},
+				"$defs": {
+					"Password": {"type": "string", "writeOnly": true},
+					"Alias": {"$ref": "#/$defs/Password"},
+					"Loop": {"$ref": "#/$defs/Loop"},
+					"User": {"properties": {"login": {}}}}}`,
+			want: "id, loop{...}, owner{login}",
+		},
+		{
 			name: "type decides between properties and items",
 			schema: `{"properties": {
 				"tags": {"type": "array", "properties": {"bogus": {}},
