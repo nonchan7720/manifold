@@ -10,26 +10,50 @@ package jmespath
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 )
 
 // 評価の上限。式は呼び出し元が書く外部入力で、短い式でも結果を指数的に膨らませられる
-// （"[@,@][]" を | でつなぐと 1 段ごとに倍になる）。そのため評価の 1 手ごとに作業量を
-// 数え、ドキュメントの大きさに比例した上限で打ち切る。
+// （"[@,@][]" を | でつなぐと 1 段ごとに倍になる）。そのため評価の 1 手ごとに作業量を、
+// 値を作るたびにその大きさを数え、ドキュメントの大きさに比例した上限で打ち切る。
 const (
 	// MaxExpressionBytes は式の長さの上限。
 	MaxExpressionBytes = 4096
 	// stepsPerNode と baseSteps は作業量の上限を決める。上限は
-	// ドキュメントの値の個数 × stepsPerNode + baseSteps。
+	// ドキュメントの値の個数 × stepsPerNode + baseSteps で、maxSteps を超えない。
 	stepsPerNode = 50
 	baseSteps    = 200_000
+	maxSteps     = 50_000_000
 	// bytesPerStep は、文字列の中身を読む作業を作業量に数えるときの 1 手あたりのバイト数。
 	bytesPerStep = 64
 	// resultSlack は、結果の JSON が元のドキュメントより大きくなってよい余裕。キー名を
 	// 付け直すだけの小さな結果を通すためのもので、結果は「元の長さ + resultSlack」まで。
 	resultSlack = 64 << 10
+	// cancelCheckSteps は、呼び出し元の取り消し（ctx）を確かめる間隔。
+	cancelCheckSteps = 4096
+)
+
+// 評価が作る値（配列・オブジェクト）の大きさの上限。作業量だけでは、1 手で作れる値の
+// 大きさを抑えられない（要素ごとにオブジェクトを作る式を並べると、ドキュメントの何百倍もの
+// メモリを使える）ので、別に数える。
+//
+// 上限は、読み込んだドキュメントのおおよその大きさ（JSON の長さ + 値の個数 ×
+// documentBytesPerNode）の memoryFactor 倍 + baseMemory で、maxMemory を超えない。結果の
+// JSON は元のドキュメントより大きくなれない（resultSlack）ので、選ぶだけの式が途中で作る
+// 値は、この上限よりずっと小さい。
+const (
+	documentBytesPerNode = 32
+	memoryFactor         = 8
+	baseMemory           = 1 << 20
+	maxMemory            = 256 << 20
+	// 以下は作る値の大きさの見積もり。配列は要素を足すたびに伸ばすので、余りを含める。
+	arrayBytes  = 64  // 配列 1 つ
+	slotBytes   = 32  // 配列の要素 1 つ
+	objectBytes = 128 // オブジェクト 1 つ
+	entryBytes  = 80  // オブジェクトのキー 1 つ（キー、値、途中の結果）
 )
 
 // ErrTooExpensive は式の評価が作業量の上限を超えたことを表す。
@@ -69,10 +93,15 @@ func Compile(expression string, features Features) (q *Query, rErr error) {
 	return &Query{root: root}, nil
 }
 
-// Search は式を d に適用し、結果を空白なしの JSON で返す。
-func (q *Query) Search(d *Document) (out []byte, rErr error) {
+// Search は式を d に適用し、結果を空白なしの JSON で返す。ctx が取り消されたら、評価を
+// 途中でやめてそのエラーを返す。
+func (q *Query) Search(ctx context.Context, d *Document) (out []byte, rErr error) {
 	defer recoverAsError(&rErr)
-	it := &interp{limit: d.nodes*stepsPerNode + baseSteps}
+	it := &interp{
+		ctx:      ctx,
+		limit:    min(d.nodes*stepsPerNode+baseSteps, maxSteps),
+		memLimit: min(memoryFactor*(d.size+d.nodes*documentBytesPerNode)+baseMemory, maxMemory),
+	}
 	v, err := it.eval(q.root, d.root)
 	if err != nil {
 		return nil, err
@@ -89,14 +118,36 @@ func recoverAsError(rErr *error) {
 }
 
 type interp struct {
-	steps int
-	limit int
+	// ctx は呼び出し元の取り消しを伝える。nil なら確かめない（Equal）。
+	ctx       context.Context //nolint:containedctx // 1 回の評価の間だけ持つ
+	steps     int
+	limit     int
+	nextCheck int
+	// mem は評価が作った値の大きさの見積もり。
+	mem      int
+	memLimit int
 }
 
 // charge は作業量を n だけ数え、上限を超えたら ErrTooExpensive を返す。
 func (it *interp) charge(n int) error {
 	it.steps += n
 	if it.steps > it.limit {
+		return ErrTooExpensive
+	}
+	if it.ctx != nil && it.steps >= it.nextCheck {
+		it.nextCheck = it.steps + cancelCheckSteps
+		if err := it.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grow は、これから作る値の大きさ n バイトを数え、上限を超えたら ErrTooExpensive を返す。
+// 値を作る前に呼ぶ。
+func (it *interp) grow(n int) error {
+	it.mem += n
+	if it.mem > it.memLimit {
 		return ErrTooExpensive
 	}
 	return nil
@@ -222,8 +273,14 @@ func (it *interp) slice(v any, parts [3]*int) (any, error) {
 		start, stop = bound(parts[0], length-1), bound(parts[1], -1)
 	}
 
+	if err := it.grow(arrayBytes); err != nil {
+		return nil, err
+	}
 	out := []any{}
 	for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); i += step {
+		if err := it.grow(slotBytes); err != nil {
+			return nil, err
+		}
 		out = append(out, arr[i])
 	}
 	return out, it.charge(len(out))
@@ -250,6 +307,9 @@ func (it *interp) projection(n *node, v any) (any, error) {
 		}
 		elems = arr
 	}
+	if err := it.grow(arrayBytes); err != nil {
+		return nil, err
+	}
 	out := []any{}
 	for _, elem := range elems {
 		if n.kind == nFilterProjection {
@@ -266,6 +326,9 @@ func (it *interp) projection(n *node, v any) (any, error) {
 			return nil, err
 		}
 		if result != nil {
+			if err := it.grow(slotBytes); err != nil {
+				return nil, err
+			}
 			out = append(out, result)
 		}
 	}
@@ -282,6 +345,9 @@ func (it *interp) flatten(n *node, v any) (any, error) {
 	if !ok {
 		return nil, nil //nolint:nilnil // JSON の null
 	}
+	if err := it.grow(arrayBytes); err != nil {
+		return nil, err
+	}
 	out := []any{}
 	for _, elem := range arr {
 		inner, ok := elem.([]any)
@@ -290,6 +356,9 @@ func (it *interp) flatten(n *node, v any) (any, error) {
 		}
 		// 展開で要素が倍々に増える式があるので、足す前に数える。
 		if err := it.charge(len(inner)); err != nil {
+			return nil, err
+		}
+		if err := it.grow(len(inner) * slotBytes); err != nil {
 			return nil, err
 		}
 		out = append(out, inner...)
@@ -303,6 +372,13 @@ func (it *interp) multiSelect(n *node, v any) (any, error) {
 		return nil, nil //nolint:nilnil // JSON の null
 	}
 	if err := it.charge(len(n.children)); err != nil {
+		return nil, err
+	}
+	size := arrayBytes + len(n.children)*slotBytes
+	if n.kind == nMultiSelectHash {
+		size = objectBytes + len(n.children)*entryBytes
+	}
+	if err := it.grow(size); err != nil {
 		return nil, err
 	}
 	results := make([]any, len(n.children))

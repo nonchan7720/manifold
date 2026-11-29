@@ -23,7 +23,7 @@ func search(t *testing.T, expression, doc string) string {
 	require.NoError(t, err)
 	q, err := compileAll(expression)
 	require.NoError(t, err, expression)
-	out, err := q.Search(d)
+	out, err := q.Search(t.Context(), d)
 	require.NoError(t, err, expression)
 	return string(out)
 }
@@ -49,7 +49,7 @@ func TestSearch_MatchesReferenceImplementation(t *testing.T) {
 		t.Run(c.Expression, func(t *testing.T) {
 			q, err := compileAll(c.Expression)
 			require.NoError(t, err)
-			got, err := q.Search(doc)
+			got, err := q.Search(t.Context(), doc)
 			require.NoError(t, err)
 
 			want := c.Result
@@ -234,7 +234,7 @@ func TestSearch_NumberComparisonLimits(t *testing.T) {
 	// 1 回なら通る。
 	q, err := compileAll("a < b")
 	require.NoError(t, err)
-	out, err := q.Search(d)
+	out, err := q.Search(t.Context(), d)
 	require.NoError(t, err)
 	require.Equal(t, "true", string(out))
 
@@ -243,7 +243,7 @@ func TestSearch_NumberComparisonLimits(t *testing.T) {
 			"[" + strings.TrimSuffix(strings.Repeat(comparison+",", 300), ",") + "]",
 		)
 		require.NoError(t, err)
-		_, err = q.Search(d)
+		_, err = q.Search(t.Context(), d)
 		require.ErrorIs(t, err, ErrTooExpensive, comparison)
 	}
 
@@ -252,7 +252,7 @@ func TestSearch_NumberComparisonLimits(t *testing.T) {
 	for _, comparison := range []string{"a < b", "a == b"} {
 		q, err := compileAll(comparison)
 		require.NoError(t, err)
-		_, err = q.Search(d)
+		_, err = q.Search(t.Context(), d)
 		require.ErrorContains(t, err,
 			"the exponent of the number 1e99999999999999999999 is too large to compare")
 	}
@@ -519,7 +519,7 @@ func TestSearch_StopsExpensiveExpressions(t *testing.T) {
 		q, err := compileAll(expression)
 		require.NoError(t, err)
 		start := time.Now()
-		_, err = q.Search(d)
+		_, err = q.Search(t.Context(), d)
 		require.Error(t, err, expression)
 		require.True(t, errors.Is(err, ErrTooExpensive) || errors.Is(err, errResultTooLarge),
 			"unexpected error %v for %s", err, expression)
@@ -537,7 +537,7 @@ func TestSearch_ChargesStringComparisons(t *testing.T) {
 	for _, expression := range []string{"a == b", "a <= b"} {
 		q, err := compileAll(expression)
 		require.NoError(t, err)
-		out, err := q.Search(d)
+		out, err := q.Search(t.Context(), d)
 		require.NoError(t, err)
 		require.Equal(t, "true", string(out))
 	}
@@ -546,7 +546,7 @@ func TestSearch_ChargesStringComparisons(t *testing.T) {
 			"[" + strings.TrimSuffix(strings.Repeat(comparison+",", 300), ",") + "]",
 		)
 		require.NoError(t, err)
-		_, err = q.Search(d)
+		_, err = q.Search(t.Context(), d)
 		require.ErrorIs(t, err, ErrTooExpensive, comparison)
 	}
 }
@@ -561,19 +561,19 @@ func TestSearch_ChargesKeyLookups(t *testing.T) {
 	// 1 回なら通る。
 	q, err := compileAll("a == b")
 	require.NoError(t, err)
-	out, err := q.Search(d)
+	out, err := q.Search(t.Context(), d)
 	require.NoError(t, err)
 	require.Equal(t, "true", string(out))
 
 	q, err = compileAll("[" + strings.TrimSuffix(strings.Repeat("a==b,", 300), ",") + "]")
 	require.NoError(t, err)
-	_, err = q.Search(d)
+	_, err = q.Search(t.Context(), d)
 	require.ErrorIs(t, err, ErrTooExpensive)
 
 	// 普通の長さのキーを持つオブジェクトの比較は、何度でも通る。
 	d, err = Decode([]byte(`{"a": {"id": 1, "name": "x"}, "b": {"name": "x", "id": 1}}`))
 	require.NoError(t, err)
-	out, err = q.Search(d)
+	out, err = q.Search(t.Context(), d)
 	require.NoError(t, err)
 	require.Equal(t, "["+strings.TrimSuffix(strings.Repeat("true,", 300), ",")+"]", string(out))
 }
@@ -609,13 +609,13 @@ func TestSearch_ResultSizeLimit(t *testing.T) {
 
 	q, err := compileAll("[@, @]")
 	require.NoError(t, err)
-	out, err := q.Search(d)
+	out, err := q.Search(t.Context(), d)
 	require.NoError(t, err)
 	require.Len(t, out, 2*len(big)+3)
 
 	q, err = compileAll("[@, @, @, @]")
 	require.NoError(t, err)
-	_, err = q.Search(d)
+	_, err = q.Search(t.Context(), d)
 	require.ErrorIs(t, err, errResultTooLarge)
 }
 
@@ -740,7 +740,7 @@ func TestQuery_ConcurrentSearch(t *testing.T) {
 				done <- err.Error()
 				return
 			}
-			out, err := q.Search(d)
+			out, err := q.Search(t.Context(), d)
 			if err != nil {
 				done <- err.Error()
 				return
@@ -774,7 +774,7 @@ func FuzzSearch(f *testing.F) {
 			require.NotContains(t, err.Error(), "internal error")
 			return
 		}
-		out, err := q.Search(d)
+		out, err := q.Search(t.Context(), d)
 		if err != nil {
 			require.NotContains(t, err.Error(), "internal error")
 			return

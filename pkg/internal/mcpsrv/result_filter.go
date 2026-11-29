@@ -380,6 +380,8 @@ func argumentFields(args json.RawMessage) map[string]json.RawMessage {
 
 // resultFilterRun は 1 回の tools/call での絞り込みの経過。
 type resultFilterRun struct {
+	// ctx は呼び出しの ctx。呼び出し元が切断したら、評価を途中でやめる。
+	ctx   context.Context //nolint:containedctx // 1 回の呼び出しの間だけ持つ
 	query *jmespath.Query
 	// documents は式を適用した JSON の数、before / after はその前後の長さの合計。
 	documents     int
@@ -403,10 +405,14 @@ func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 			len(doc), maxResultFilterBytes)
 	}
 	document, err := jmespath.Decode(doc)
+	if errors.Is(err, jmespath.ErrDocumentTooLarge) {
+		return nil, false, errors.New(
+			"the result is too large to filter (it has too many JSON values)")
+	}
 	if err != nil {
 		return nil, false, nil //nolint:nilerr // JSON でないテキストは絞り込まずに返す
 	}
-	if out, err = r.query.Search(document); err != nil {
+	if out, err = r.query.Search(r.ctx, document); err != nil {
 		r.failedOn = document
 		return nil, false, err
 	}
@@ -434,13 +440,17 @@ func (f *resultFilter) apply(
 	// 構造体のコピーは result の非公開の resultType を保つ。
 	copied := *result
 	copied.Content = slices.Clone(result.Content)
-	run := &resultFilterRun{query: query}
+	run := &resultFilterRun{ctx: ctx, query: query}
 
 	err := run.filterTexts(result.Content, copied.Content)
 	if err == nil && result.StructuredContent != nil {
 		err = run.filterStructured(&copied)
 	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// 呼び出し元の切断やタイムアウトで評価をやめた。
+			return nil, ctxErr
+		}
 		return f.evaluationError(req, run, err)
 	}
 

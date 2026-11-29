@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // 評価中の JSON 値は any で持つ。
@@ -134,7 +135,16 @@ type Document struct {
 	size  int
 }
 
-// Decode は JSON を読み込む。重複キーは後のものを採る。
+// maxDocumentValues は、読み込むドキュメントの値の個数の上限。読み込んだ値は JSON の
+// テキストより大きい（値 1 つに数十バイト）ので、長さだけでなく個数も抑える（数字を
+// 並べただけの配列は、1 バイトおきに値が 1 つある）。テストで小さくするため変数にしている。
+var maxDocumentValues = 4 << 20
+
+// ErrDocumentTooLarge は、ドキュメントの値の個数が上限を超えたことを表す。
+var ErrDocumentTooLarge = errors.New("the JSON has too many values")
+
+// Decode は JSON を読み込む。重複キーは後のものを採る。値の個数が上限を超える JSON は
+// ErrDocumentTooLarge で断る。
 func Decode(doc []byte) (*Document, error) {
 	// 不正な UTF-8 を含む JSON も、絞り込まなければそのまま返っていたものなので受け付ける。
 	dec := jsontext.NewDecoder(
@@ -143,6 +153,11 @@ func Decode(doc []byte) (*Document, error) {
 		jsontext.AllowInvalidUTF8(true),
 	)
 	d := &Document{size: len(doc)}
+	if !utf8.Valid(doc) {
+		// 不正なバイトは 1 つずつ U+FFFD（3 バイト）に置き換わるので、書き出すと最大で
+		// 3 倍の長さになる。結果の大きさや作業量の上限は、その長さを基準にする。
+		d.size = 3 * len(doc)
+	}
 	root, err := d.decodeValue(dec)
 	if err != nil {
 		return nil, err
@@ -160,6 +175,9 @@ func (d *Document) decodeValue(dec *jsontext.Decoder) (any, error) {
 		return nil, err
 	}
 	d.nodes++
+	if d.nodes > maxDocumentValues {
+		return nil, ErrDocumentTooLarge
+	}
 	switch tok.Kind() {
 	case jsontext.KindNull:
 		return nil, nil //nolint:nilnil // JSON の null
