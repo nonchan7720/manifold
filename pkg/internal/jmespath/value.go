@@ -138,7 +138,7 @@ type Document struct {
 // maxDocumentValues は、読み込むドキュメントの値の個数の上限。読み込んだ値は JSON の
 // テキストより大きい（値 1 つに数十バイト）ので、長さだけでなく個数も抑える（数字を
 // 並べただけの配列は、1 バイトおきに値が 1 つある）。テストで小さくするため変数にしている。
-var maxDocumentValues = 4 << 20
+var maxDocumentValues = 2 << 20
 
 // ErrDocumentTooLarge は、ドキュメントの値の個数が上限を超えたことを表す。
 var ErrDocumentTooLarge = errors.New("the JSON has too many values")

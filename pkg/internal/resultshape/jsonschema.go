@@ -2,6 +2,8 @@ package resultshape
 
 import (
 	"encoding/json"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -46,9 +48,15 @@ func (s jsonSchema) Alternatives() []Schema {
 			out = append(out, jsonSchema{root: s.root, schema: target, ref: ref})
 		}
 	}
+	read := 0
 	for _, key := range []string{"allOf", "anyOf", "oneOf"} {
 		branches, _ := s.schema[key].([]any)
 		for _, branch := range branches {
+			if read == MaxAlternatives {
+				// 残りは読まない（スキーマでない要素も、読んだ数に数える）。
+				return append(out, nil)
+			}
+			read++
 			if child, ok := s.child(branch); ok {
 				out = append(out, child)
 			}
@@ -57,10 +65,34 @@ func (s jsonSchema) Alternatives() []Schema {
 	return out
 }
 
+// declares は、このスキーマが kind 型（"object" か "array"）の値を記述しうるかを返す。
+// type が別の 1 つの型に決まっているスキーマ（"type": "string" に properties が付いて
+// いるなど）のフィールドは、結果に現れない。
+func (s jsonSchema) declares(kind string) bool {
+	switch t := s.schema["type"].(type) {
+	case string:
+		return t == kind
+	case []any:
+		return slices.Contains(t, any(kind))
+	}
+	return true
+}
+
 func (s jsonSchema) Properties() []string {
+	if !s.declares("object") {
+		return nil
+	}
 	props, _ := s.schema["properties"].(map[string]any)
 	names := make([]string, 0, len(props))
-	for name := range props {
+	for name, prop := range props {
+		if prop == false {
+			// false のスキーマは「このプロパティは存在しない」。
+			continue
+		}
+		if m, ok := prop.(map[string]any); ok && m["writeOnly"] == true {
+			// 書き込み専用のプロパティは、結果には現れない。
+			continue
+		}
 		names = append(names, name)
 	}
 	return names
@@ -71,7 +103,12 @@ func (s jsonSchema) Property(name string) (Schema, bool) {
 	return s.child(props[name])
 }
 
-func (s jsonSchema) Items() (Schema, bool) { return s.child(s.schema["items"]) }
+func (s jsonSchema) Items() (Schema, bool) {
+	if !s.declares("array") {
+		return nil, false
+	}
+	return s.child(s.schema["items"])
+}
 
 func (s jsonSchema) child(v any) (Schema, bool) {
 	schema, ok := v.(map[string]any)
@@ -88,7 +125,15 @@ var pointerToken = strings.NewReplacer("~1", "/", "~0", "~")
 // resolvePointer は ref（"#" か "#/..." の形の $ref）が root の中で指すスキーマを返す。
 func resolvePointer(root map[string]any, ref string) (map[string]any, bool) {
 	pointer, ok := strings.CutPrefix(ref, "#")
-	if !ok || (pointer != "" && !strings.HasPrefix(pointer, "/")) {
+	if !ok {
+		return nil, false
+	}
+	// $ref の # より後ろは URI のフラグメントなので、パーセントエンコードされていることがある
+	// （"#/$defs/My%20Type"）。
+	if decoded, err := url.PathUnescape(pointer); err == nil {
+		pointer = decoded
+	}
+	if pointer != "" && !strings.HasPrefix(pointer, "/") {
 		return nil, false
 	}
 	var cur any = root

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,7 +118,9 @@ func newResultFilterBackend(t *testing.T, cfg *config.ResultFilterConfig) *resul
 		res.SetError(errBoom)
 		return res
 	})
-	b.srv.AddReceivingMiddleware(newResultFilterMiddleware("test", cfg, createPairingCodeToolName))
+	b.srv.AddReceivingMiddleware(
+		newResultFilterMiddleware("test", cfg, true, createPairingCodeToolName),
+	)
 	return b
 }
 
@@ -181,12 +184,12 @@ func listedTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 }
 
 func TestResultFilterMiddleware_DisabledIsNoMiddleware(t *testing.T) {
-	require.Nil(t, newResultFilterMiddleware("test", nil))
-	require.Nil(t, newResultFilterMiddleware("test", &config.ResultFilterConfig{}))
+	require.Nil(t, newResultFilterMiddleware("test", nil, true))
+	require.Nil(t, newResultFilterMiddleware("test", &config.ResultFilterConfig{}, true))
 	require.Nil(t, newResultFilterMiddleware("test", &config.ResultFilterConfig{
 		Argument: "_q", Include: []string{"*"},
 		Features: config.ResultFilterFeatures{Conditions: []string{"*"}},
-	}))
+	}, true))
 }
 
 func TestResultFilterDescription(t *testing.T) {
@@ -295,7 +298,7 @@ func TestResultFilterMiddleware_ToolsList(t *testing.T) {
 			Conditions: []string{"list_*", "search_*"},
 			Indexing:   []string{"list_*", "get_*", "delete_*"},
 		},
-	}, createPairingCodeToolName))
+	}, true, createPairingCodeToolName))
 	cs := connectTestClient(t, t.Context(), srv)
 	tools := listedTools(t, cs)
 
@@ -365,6 +368,19 @@ func TestResultFilterMiddleware_ToolsList(t *testing.T) {
 
 	// SDK が保持する登録済みのツールは書き換えない（2 回目の一覧も同じ）。
 	require.Equal(t, tools, listedTools(t, cs))
+
+	// ゲートウェイ自身がツールを登録するサーバーでなければ（MCP バックエンドなど）、_meta の
+	// 一覧は読まずに取り除き、outputSchema から作る。
+	backend := mcp.NewServer(&mcp.Implementation{Name: "backend", Version: "0.0.1"}, nil)
+	backend.AddTool(&mcp.Tool{
+		Name: "get_registered", InputSchema: objectSchema, OutputSchema: outputSchema,
+		Meta: mcp.Meta{"keep": true, manifoldMetaKey: registered("injected by the backend")},
+	}, handler)
+	backend.AddReceivingMiddleware(newResultFilterMiddleware(
+		"backend", &config.ResultFilterConfig{Enabled: true}, false))
+	got := listedTools(t, connectTestClient(t, t.Context(), backend))["get_registered"]
+	require.Equal(t, argumentWith(jmespath.Features{}, "total"), toolProperties(t, got)[name])
+	require.Equal(t, mcp.Meta{"keep": true}, got.Meta)
 }
 
 // バックエンドのツールが同じ名前の引数を持つ場合はゲートウェイの引数が優先され、
@@ -396,7 +412,7 @@ func TestResultFilterMiddleware_ToolsList_ShadowsExistingArgument(t *testing.T) 
 			Name: "wp_chart", InputSchema: inputSchema(),
 			Meta: mcp.Meta{mcpAppsMetaKey: map[string]any{"resourceUri": "ui://chart"}},
 		}, handler)
-		srv.AddReceivingMiddleware(newResultFilterMiddleware("wordpress", cfg))
+		srv.AddReceivingMiddleware(newResultFilterMiddleware("wordpress", cfg, false))
 		return connectTestClient(t, t.Context(), srv)
 	}
 	schemaOf := func(cs *mcp.ClientSession, tool string) map[string]any {
@@ -716,6 +732,38 @@ func TestResultFilterRun_ResultTooLarge(t *testing.T) {
 	require.False(t, ok)
 	require.ErrorContains(t, err, "the result is too large to filter")
 	require.Zero(t, run.documents)
+
+	// 長さは上限の内でも、値の個数が多すぎる JSON（数字を並べただけの配列など）は、読み込むと
+	// テキストの何十倍にもなるので断る。JSON でないテキストとは区別する（そのまま返さない）。
+	query, err := jmespath.Compile("@", jmespath.Features{})
+	require.NoError(t, err)
+	run = &resultFilterRun{ctx: t.Context(), query: query}
+	dense := "[" + strings.Repeat("0,", 2<<20) + "0]"
+	_, ok, err = run.filter([]byte(dense))
+	require.False(t, ok)
+	require.ErrorContains(t, err, "the result is too large to filter (it has too many JSON values)")
+	require.Zero(t, run.documents)
+}
+
+// バックエンドが同じ JSON をテキストと structuredContent の両方に入れているときは、読み込みと
+// 評価を 1 度で済ませる。
+func TestResultFilterRun_ReusesTheTextResult(t *testing.T) {
+	query, err := jmespath.Compile("{id: id}", jmespath.Features{})
+	require.NoError(t, err)
+	run := &resultFilterRun{ctx: t.Context(), query: query}
+	const doc = `{"id": 1, "name": "a"}`
+	result := &mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: doc}},
+		StructuredContent: json.RawMessage(doc),
+	}
+	out := slices.Clone(result.Content)
+	require.NoError(t, run.filterTexts(result.Content, out))
+	copied := *result
+	copied.Content = out
+	require.NoError(t, run.filterStructured(&copied))
+	require.Equal(t, 1, run.documents)
+	require.Equal(t, `{"id":1}`, string(run.structured))
+	require.Len(t, copied.Content, 1)
 }
 
 func TestStructuredResult(t *testing.T) {

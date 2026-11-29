@@ -90,13 +90,10 @@ func resultFilterDescription(features jmespath.Features, fields string) string {
 // resultFields は tool の結果の JSON のフィールド一覧を返す。分からなければ空文字列。
 // registered は、ゲートウェイがツールの登録時に spec のレスポンス定義から作った一覧
 // （takeResultFields）。無ければ、ツールの outputSchema から作る。
-func resultFields(tool *mcp.Tool, registered string) string {
-	if registered != "" {
-		// _meta は MCP バックエンドも書けるので、ゲートウェイが作る一覧の上限を超えるものは
-		// 使わない。
-		if len(registered) > maxResultFieldsBytes {
-			return ""
-		}
+func (f *resultFilter) resultFields(tool *mcp.Tool, registered string) string {
+	// _meta はバックエンドも書けるので、登録時の一覧として読むのは、ゲートウェイ自身が
+	// ツールを登録するサーバー（OpenAPI モード）のものだけ。上限を超えるものも使わない。
+	if f.registeredFields && registered != "" && len(registered) <= maxResultFieldsBytes {
 		return registered
 	}
 	if tool.OutputSchema == nil {
@@ -113,6 +110,8 @@ type resultFilter struct {
 	server   string
 	cfg      *config.ResultFilterConfig
 	argument string
+	// registeredFields は、_meta.manifold.resultFields をフィールド一覧として読むかどうか。
+	registeredFields bool
 	// builtin はゲートウェイ自身が登録するツール（reverse サーバーの
 	// create_pairing_code）。バックエンドのツールではないので対象にしない。
 	builtin map[string]bool
@@ -127,18 +126,23 @@ type resultFilter struct {
 // 無効なら nil。ツールの絞り込み（newToolFilterMiddleware）の内側に置くので、ツール名は
 // バックエンドの元の名前で見える。サービスにぶら下げたエージェントのツール
 // （newServiceAgentsMiddleware）は更に外側で処理されるため、対象にならない。
+//
+// registeredFields は、ツールの _meta.manifold.resultFields を結果のフィールド一覧として
+// 読むかどうか。ゲートウェイ自身がツールを登録するサーバー（OpenAPI モード）でだけ true に
+// する。バックエンドが返すツールの同じキーは、読まずに取り除く。
 func newResultFilterMiddleware(
-	server string, cfg *config.ResultFilterConfig, builtin ...string,
+	server string, cfg *config.ResultFilterConfig, registeredFields bool, builtin ...string,
 ) mcp.Middleware {
 	if cfg == nil || !cfg.Enabled {
 		return nil
 	}
 	f := &resultFilter{
-		server:   server,
-		cfg:      cfg,
-		argument: cfg.ArgumentName(),
-		builtin:  make(map[string]bool, len(builtin)),
-		shadowed: map[string]struct{}{},
+		server:           server,
+		cfg:              cfg,
+		argument:         cfg.ArgumentName(),
+		registeredFields: registeredFields,
+		builtin:          make(map[string]bool, len(builtin)),
+		shadowed:         map[string]struct{}{},
 	}
 	for _, name := range builtin {
 		f.builtin[name] = true
@@ -212,7 +216,7 @@ func (f *resultFilter) advertiseTool(ctx context.Context, tool *mcp.Tool) *mcp.T
 	ui := hasMCPAppsUI(tool)
 	fields := ""
 	if !ui {
-		fields = resultFields(tool, registered)
+		fields = f.resultFields(tool, registered)
 	}
 	schema, shadows, ok := f.withArgument(tool.InputSchema, f.features(tool.Name), fields)
 	if !ok {
@@ -393,16 +397,16 @@ type resultFilterRun struct {
 	failedOn *jmespath.Document
 	// texts はテキストに適用した式の結果。structured は structuredContent に適用した
 	// 式の結果（structuredContent が無ければ nil）。
-	texts      [][]byte
+	texts [][]byte
+	// sources は texts の元になったテキスト（同じ位置）。
+	sources    []string
 	structured []byte
 }
 
 // filter は doc に式を適用した結果を返す。doc が JSON として読めなければ ok が false。
 func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 	if len(doc) > maxResultFilterBytes {
-		return nil, false, fmt.Errorf(
-			"the result is too large to filter (%d bytes, the limit is %d)",
-			len(doc), maxResultFilterBytes)
+		return nil, false, resultTooLargeError(len(doc))
 	}
 	document, err := jmespath.Decode(doc)
 	if errors.Is(err, jmespath.ErrDocumentTooLarge) {
@@ -477,6 +481,11 @@ func (f *resultFilter) apply(
 	return &copied, nil
 }
 
+func resultTooLargeError(size int) error {
+	return fmt.Errorf("the result is too large to filter (%d bytes, the limit is %d)",
+		size, maxResultFilterBytes)
+}
+
 // filterTexts は content のうち JSON のテキストに式を適用し、結果を out の同じ位置へ
 // 入れる。
 func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
@@ -484,6 +493,10 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		text, ok := c.(*mcp.TextContent)
 		if !ok || !startsLikeJSONContainer(text.Text) {
 			continue
+		}
+		if len(text.Text) > maxResultFilterBytes {
+			// 大きすぎるテキストは、複製する前に断る。
+			return resultTooLargeError(len(text.Text))
 		}
 		result, ok, err := r.filter([]byte(text.Text))
 		if err != nil {
@@ -496,6 +509,7 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		rewritten.Text = string(result)
 		out[i] = &rewritten
 		r.texts = append(r.texts, result)
+		r.sources = append(r.sources, text.Text)
 	}
 	return nil
 }
@@ -508,6 +522,14 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	raw, err := structuredContentJSON(result.StructuredContent)
 	if err != nil {
 		return fmt.Errorf("structuredContent is not JSON: %w", err)
+	}
+	// バックエンドは同じ JSON をテキストと structuredContent の両方に入れることが多い。
+	// 同じバイト列なら、テキストに適用した結果をそのまま使う（大きな結果を 2 度読み込まない）。
+	for i, source := range r.sources {
+		if source == string(raw) {
+			r.structured = r.texts[i]
+			return nil
+		}
 	}
 	out, ok, err := r.filter(raw)
 	if err != nil || !ok {

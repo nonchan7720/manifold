@@ -20,6 +20,14 @@ func TestResponseShape(t *testing.T) {
 	    {"type":"object","properties":{"user":{"type":"object","properties":{"id":{"type":"integer"}}}}},
 	    {"type":"object","properties":{"user":{"type":"object","properties":{"email":{"type":"string"}}}}},
 	    {"$ref":"#/components/schemas/Category"},{"$ref":"#/components/schemas/Category"}]}}}}}}},
+	  "/range":{"get":{"responses":{
+	    "2XX":{"description":"ok","content":{"application/json":{"schema":{"type":"object","properties":{"ranged":{"type":"string"}}}}}},
+	    "default":{"description":"error","content":{"application/json":{"schema":{"type":"object","properties":{"error":{"type":"string"}}}}}}}}},
+	  "/account":{"get":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"object","properties":{
+	    "id":{"type":"integer"},
+	    "password":{"type":"string","writeOnly":true},
+	    "tags":{"type":"array","properties":{"bogus":{"type":"string"}},"items":{"type":"object","properties":{"name":{"type":"string"}}}},
+	    "note":{"type":"string","properties":{"bogus":{"type":"string"}}}}}}}}}}},
 	  "/statuses":{"post":{"responses":{
 	    "400":{"description":"bad","content":{"application/json":{"schema":{"type":"object","properties":{"error":{"type":"string"}}}}}},
 	    "202":{"description":"accepted","content":{"application/json":{"schema":{"type":"object","properties":{"job":{"type":"string"}}}}}},
@@ -77,6 +85,20 @@ func TestResponseShape(t *testing.T) {
 			"/either",
 			"GET",
 			"error, id, name",
+			"application/json",
+		},
+		{
+			"a 2XX range is read when no status is listed",
+			"/range",
+			"GET",
+			"ranged",
+			"application/json",
+		},
+		{
+			"write-only properties are not listed, and type decides between properties and items",
+			"/account",
+			"GET",
+			"id, note, tags[]{name}",
 			"application/json",
 		},
 		{

@@ -36,15 +36,21 @@ type Schema interface {
 	// 値（ポインタや文字列）か、nil（循環しないインラインのスキーマ）を返す。
 	ID() any
 	// Alternatives は、このスキーマと同じ位置に重ねて読むスキーマ（allOf / anyOf / oneOf の
-	// 枝、$ref の先）を返す。
+	// 枝、$ref の先）を返す。枝は MaxAlternatives 個まで読めばよく、読まなかった枝があれば
+	// nil を 1 つ混ぜて伝える。
 	Alternatives() []Schema
-	// Properties はプロパティ名を返す（順不同）。
+	// Properties は、結果に現れうるプロパティの名前を返す（順不同）。
 	Properties() []string
 	// Property は name のプロパティのスキーマを返す。解決できなければ false。
 	Property(name string) (Schema, bool)
 	// Items は配列の要素のスキーマを返す。無いか解決できなければ false。
 	Items() (Schema, bool)
 }
+
+// MaxAlternatives は、1 つのスキーマについて読む枝（allOf / anyOf / oneOf の要素）の数の
+// 上限。枝の列はスキーマを訪れるたびに読むので、長い列を持つスキーマを何度も参照されると、
+// 読むスキーマの数の上限だけでは作業を抑えられない。
+const MaxAlternatives = 64
 
 const (
 	// maxDepth は読むフィールドの入れ子の深さの上限。
@@ -263,6 +269,11 @@ func (b *builder) collect(s Schema, p *path, c *collected) {
 	b.schemas++
 	c.views = append(c.views, view{schema: s, path: p})
 	for _, alt := range s.Alternatives() {
+		if alt == nil {
+			// アダプタが読まなかった枝（多すぎる枝の残り）。
+			c.partial = true
+			continue
+		}
 		b.collect(alt, p, c)
 	}
 }

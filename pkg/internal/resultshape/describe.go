@@ -23,7 +23,8 @@ const (
 // 名前は式に書く形（識別子として書けないものは引用符つき）、[] は配列、{} はその中の
 // フィールド。載せなかったフィールドがあるところは ... と書く（owner{...}）。
 //
-// 一覧は limit バイトに収める。浅い階層を先に載せ、収まらない階層は ... にする。
+// 一覧は limit バイトに収める。浅い階層を先に載せ、収まらない階層は、収まる分だけ載せて
+// 残りを ... にする。
 func (n Node) Describe(limit int) string {
 	root := newItem(strings.Repeat("[]", n.Arrays), n)
 	if len(root.children) == 0 {
@@ -37,7 +38,8 @@ func (n Node) Describe(limit int) string {
 	}
 	used := len(root.label) + root.braces() + root.listLen()
 
-	// 浅い階層から順に、収まるものを開いていく。
+	// 浅い階層から順に、全体が収まるものを開いていく。
+	var skipped []*item
 	queue := root.expandable()
 	for len(queue) > 0 {
 		it := queue[0]
@@ -45,11 +47,22 @@ func (n Node) Describe(limit int) string {
 		// 開くと、"{...}" が "{" + 一覧 + "}" に置き換わる。
 		delta := it.listLen() - len(omittedMark)
 		if used+delta > limit {
+			skipped = append(skipped, it)
 			continue
 		}
 		it.expanded = true
 		used += delta
 		queue = append(queue, it.expandable()...)
+	}
+	// 全体は収まらなかったものは、残りに収まる分だけ開く（浅いものから）。フィールドの多い
+	// 要素を持つ一覧（items[]{...90 個...}）で、中身が 1 つも載らないのを避ける。
+	for _, it := range skipped {
+		it.truncate(limit - used + len(omittedMark))
+		if len(it.children) == 0 {
+			continue
+		}
+		it.expanded = true
+		used += it.listLen() - len(omittedMark)
 	}
 
 	var sb strings.Builder
@@ -119,25 +132,26 @@ func (it *item) closedLen() int {
 	return len(it.label)
 }
 
-// truncate は、一覧が budget バイトに収まるように、後ろの子を省く。
+// truncate は、一覧が budget バイトに収まるように、収まらない子を省く。
 func (it *item) truncate(budget int) {
 	if it.listLen() <= budget {
 		return
 	}
-	// 省いた印（", ..."）の分を残して、収まるところまで載せる。
-	used, keep := 0, 0
-	for i, child := range it.children {
+	// 省いた印（", ..."）の分を残して、収まるものを前から載せる。
+	used := 0
+	kept := it.children[:0]
+	for _, child := range it.children {
 		size := child.closedLen()
-		if i > 0 {
+		if len(kept) > 0 {
 			size += len(separator)
 		}
 		if used+size+len(separator)+len(omittedMark) > budget {
-			break
+			continue
 		}
 		used += size
-		keep = i + 1
+		kept = append(kept, child)
 	}
-	it.children = it.children[:keep]
+	it.children = kept
 	it.omitted = true
 }
 

@@ -110,8 +110,10 @@ steps:
       let body = fromJSON(rpc.result.content[0].text);
       rpc.error == nil
       && rpc.result.isError != true
+      && len(body.items) == 2
       && sort(keys(body.items[0])) == ["id", "name", "status"]
       && body.items[0].status == "available"
+      && body.items[1].status == "pending"
       && rpc.result.structuredContent.items[0].status == "available"
   null_describes_the_result:
     desc: "An expression that returns null gets the shape of the result, so it can be fixed without fetching everything"

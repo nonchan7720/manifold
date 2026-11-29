@@ -15,8 +15,8 @@ import (
 // （どんなフィールドがあるか）を読む。mediaType は形を読んだレスポンスのメディアタイプ。
 // JSON のレスポンスが宣言されていなければ ok は false。
 //
-// 2xx が複数あるときは最も小さいステータスのものを、メディアタイプが複数あるときは
-// application/json を優先して読む。
+// 2xx が複数あるときは最も小さいステータスのものを（個別のステータスが無ければ範囲指定の
+// 2XX を）、メディアタイプが複数あるときは application/json を優先して読む。
 func ResponseShape(
 	operation *openapi3.Operation,
 ) (shape resultshape.Node, mediaType string, ok bool) {
@@ -24,7 +24,9 @@ func ResponseShape(
 		return resultshape.Node{}, "", false
 	}
 	responses := operation.Responses.Map()
-	for _, status := range sortedSuccessStatuses(responses) {
+	// 個別のステータスを先に、無ければ範囲指定（2XX）を読む。
+	statuses := append(sortedSuccessStatuses(responses), "2XX", "2xx")
+	for _, status := range statuses {
 		resp := responses[status]
 		if resp == nil || resp.Value == nil {
 			continue
@@ -118,8 +120,14 @@ func (s responseSchema) ID() any { return s.schema }
 
 func (s responseSchema) Alternatives() []resultshape.Schema {
 	var out []resultshape.Schema
+	read := 0
 	for _, refs := range []openapi3.SchemaRefs{s.schema.AllOf, s.schema.AnyOf, s.schema.OneOf} {
 		for _, ref := range refs {
+			if read == resultshape.MaxAlternatives {
+				// 残りは読まない。
+				return append(out, nil)
+			}
+			read++
 			if alt, ok := s.child(ref); ok {
 				out = append(out, alt)
 			}
@@ -128,15 +136,37 @@ func (s responseSchema) Alternatives() []resultshape.Schema {
 	return out
 }
 
+// declares は、このスキーマが kind 型（"object" か "array"）の値を記述しうるかを返す。
+// type が別の型に決まっているスキーマのフィールドは、結果に現れない。
+func (s responseSchema) declares(kind string) bool {
+	return s.schema.Type == nil || len(*s.schema.Type) == 0 || s.schema.Type.Includes(kind)
+}
+
 func (s responseSchema) Properties() []string {
-	return slices.Collect(maps.Keys(s.schema.Properties))
+	if !s.declares(openapi3.TypeObject) {
+		return nil
+	}
+	names := make([]string, 0, len(s.schema.Properties))
+	for name, prop := range s.schema.Properties {
+		if prop != nil && prop.Value != nil && prop.Value.WriteOnly {
+			// 書き込み専用のプロパティ（パスワードなど）は、レスポンスには現れない。
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 func (s responseSchema) Property(name string) (resultshape.Schema, bool) {
 	return s.child(s.schema.Properties[name])
 }
 
-func (s responseSchema) Items() (resultshape.Schema, bool) { return s.child(s.schema.Items) }
+func (s responseSchema) Items() (resultshape.Schema, bool) {
+	if !s.declares(openapi3.TypeArray) {
+		return nil, false
+	}
+	return s.child(s.schema.Items)
+}
 
 func (s responseSchema) child(ref *openapi3.SchemaRef) (resultshape.Schema, bool) {
 	if ref == nil || ref.Value == nil {

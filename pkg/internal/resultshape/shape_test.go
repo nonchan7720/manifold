@@ -3,8 +3,10 @@ package resultshape
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -160,9 +162,35 @@ func TestFromJSONSchema_Describe(t *testing.T) {
 		},
 		{
 			name: "schemas without fields",
-			schema: `{"properties": {"free": {"type": "object"}, "any": true, "never": false,
+			schema: `{"properties": {"free": {"type": "object"}, "any": true,
 				"list": {"type": "array"}, "tuple": {"type": "array", "items": true}}}`,
-			want: "any, free, list, never, tuple",
+			want: "any, free, list, tuple",
+		},
+		{
+			name: "properties that cannot be in a result are not listed",
+			schema: `{"properties": {"id": {}, "gone": false,
+				"password": {"type": "string", "writeOnly": true},
+				"secret": {"writeOnly": true, "properties": {"k": {}}}}}`,
+			want: "id",
+		},
+		{
+			name: "type decides between properties and items",
+			schema: `{"properties": {
+				"tags": {"type": "array", "properties": {"bogus": {}},
+					"items": {"properties": {"name": {}}}},
+				"text": {"type": "string", "properties": {"bogus": {}}},
+				"obj": {"type": "object", "items": {"properties": {"bogus": {}}},
+					"properties": {"x": {}}},
+				"either": {"type": ["array", "null"], "items": {"properties": {"y": {}}}},
+				"untyped": {"properties": {"z": {}}}}}`,
+			want: "either[]{y}, obj{x}, tags[]{name}, text, untyped{z}",
+		},
+		{
+			name: "a percent-encoded $ref",
+			schema: `{"properties": {"x": {"$ref": "#/$defs/My%20Type"},
+				"bad": {"$ref": "#/$defs/%zz"}},
+				"$defs": {"My Type": {"properties": {"id": {}}}}}`,
+			want: "bad, x{id}",
 		},
 	}
 	for _, tt := range tests {
@@ -219,25 +247,29 @@ func TestDescribe_Limit(t *testing.T) {
 	}{
 		{1000, full},
 		{len(full), full},
-		// 最も深い階層から省く。
+		// 最も深い階層から省く。全体が収まらない階層は、収まる分だけ載せる。
 		{
 			len(full) - 1,
 			"count, items[]{id, owner{id, login, profile{...}}, title}, meta{next, prev}",
 		},
 		{75, "count, items[]{id, owner{id, login, profile{...}}, title}, meta{next, prev}"},
-		{74, "count, items[]{id, owner{...}, title}, meta{next, prev}"},
+		{74, "count, items[]{id, owner{id, login, ...}, title}, meta{next, prev}"},
+		{65, "count, items[]{id, owner{id, ...}, title}, meta{next, prev}"},
+		{58, "count, items[]{id, owner{...}, title}, meta{next, prev}"},
 		{55, "count, items[]{id, owner{...}, title}, meta{next, prev}"},
-		// 同じ深さでは先のものから開き、収まらないものは飛ばして、収まるものを開く。
-		{54, "count, items[]{id, owner{...}, title}, meta{...}"},
-		{48, "count, items[]{id, owner{...}, title}, meta{...}"},
-		{47, "count, items[]{...}, meta{next, prev}"},
-		{37, "count, items[]{...}, meta{next, prev}"},
-		{36, "count, items[]{...}, meta{...}"},
-		{30, "count, items[]{...}, meta{...}"},
-		// ルートのフィールドも収まらなければ、収まるところで切る。
-		{29, "count, items[]{...}, ..."},
-		{24, "count, items[]{...}, ..."},
-		{23, "count, ..."},
+		// 同じ深さでは先のものから開く。浅い階層を、深い階層より先に載せる。
+		{54, "count, items[]{id, owner{...}, title}, meta{next, ...}"},
+		{53, "count, items[]{id, owner{id, ...}, title}, meta{...}"},
+		{51, "count, items[]{id, owner{...}, title}, meta{...}"},
+		{47, "count, items[]{id, ...}, meta{next, prev}"},
+		{40, "count, items[]{...}, meta{next, prev}"},
+		{36, "count, items[]{id, ...}, meta{...}"},
+		{33, "count, items[]{...}, meta{...}"},
+		// ルートのフィールドも収まらなければ、収まるものだけを載せる。
+		{29, "count, items[]{id, ...}, ..."},
+		{27, "count, items[]{...}, ..."},
+		{23, "count, meta{...}, ..."},
+		{20, "count, ..."},
 		{10, "count, ..."},
 		{9, ""},
 		{0, ""},
@@ -250,6 +282,26 @@ func TestDescribe_Limit(t *testing.T) {
 			require.LessOrEqual(t, len(got), max(tt.limit, 0))
 		})
 	}
+
+	// フィールドの多い要素を持つ一覧でも、中身が 1 つも載らないことはない。
+	wide := make([]string, 0, 90)
+	for i := range 90 {
+		wide = append(wide, fmt.Sprintf(`"field_number_%02d": {}`, i))
+	}
+	element := `{"properties": {` + strings.Join(wide, ",") + `}}`
+	for name, wrapped := range map[string]string{
+		"items[]{field_number_00, ": `{"properties": {"items": {"type": "array", "items": ` + element + `}}}`,
+		"data{field_number_00, ":    `{"properties": {"data": ` + element + `, "meta": {"properties": {"next": {}}}}}`,
+	} {
+		got := describeWithin(t, wrapped, 1024)
+		require.True(t, strings.HasPrefix(got, name), got)
+		require.Contains(t, got, ", ...}")
+		require.LessOrEqual(t, len(got), 1024)
+		require.Greater(t, len(got), 1024-len("field_number_00, "))
+	}
+	require.Contains(t, describeWithin(t,
+		`{"properties": {"data": `+element+`, "meta": {"properties": {"next": {}}}}}`, 1024),
+		"meta{next}")
 
 	// ルートが配列のときは、[]{} の分も数える。
 	const array = `{"type": "array", "items": {"properties": {"id": {}, "name": {}}}}`
@@ -353,7 +405,8 @@ func TestBuild_Limits(t *testing.T) {
 		}
 		got := describeWithin(t, `{"properties": {"a_first": `+deep+
 			`, "title": {}, "updated_at": {}, "user": {"properties": {"login": {}}}}}`, 80)
-		require.Equal(t, "a_first{...}, title, updated_at, user{login}", got)
+		require.Equal(t,
+			"a_first{n00{...}, n01{...}, n02{...}, ...}, title, updated_at, user{login}", got)
 	})
 	t.Run("many properties", func(t *testing.T) {
 		props := make([]string, 0, maxFields*2)
@@ -392,6 +445,16 @@ func (s countingSchema) Properties() []string {
 func (s countingSchema) Property(string) (Schema, bool) { return nil, false }
 func (s countingSchema) Items() (Schema, bool)          { return nil, false }
 
+// branchLimited は、アダプタと同じように、枝を MaxAlternatives 個までしか返さないスキーマ。
+type branchLimited struct{ countingSchema }
+
+func (s branchLimited) Alternatives() []Schema {
+	if len(s.alts) <= MaxAlternatives {
+		return s.alts
+	}
+	return append(slices.Clone(s.alts[:MaxAlternatives]), nil)
+}
+
 // 同じスキーマを何度も重ねても（allOf に同じ参照を並べる）、プロパティを読むのは 1 度。
 // 別の ID で同じ内容を指されても、読むプロパティ名の数の上限で止まる。
 func TestBuild_DoesNotRereadSharedSchemas(t *testing.T) {
@@ -423,6 +486,45 @@ func TestBuild_DoesNotRereadSharedSchemas(t *testing.T) {
 		require.Equal(t, 2, reads) // root と、最初の 1 つで名前の数の上限に達する
 		require.Len(t, node.Fields, maxFields)
 		require.True(t, node.Omitted)
+	})
+
+	// 枝の列はスキーマを訪れるたびに読むので、読む枝の数にも上限がある。
+	t.Run("a long list of branches", func(t *testing.T) {
+		reads := 0
+		shared := countingSchema{id: "shared", reads: &reads}
+		for range 100000 {
+			shared.alts = append(shared.alts, countingSchema{props: []string{"x"}, reads: &reads})
+		}
+		node := Build(branchLimited{shared})
+		// 上限までの枝と、その元のスキーマだけを読む。読まなかった枝があるので、省いたと伝える。
+		require.Equal(t, MaxAlternatives+1, reads)
+		require.Equal(t, "x, ...", node.Describe(100))
+	})
+
+	// JSON Schema でも同じ。スキーマでない要素も、読んだ枝に数える。
+	t.Run("json schema branches", func(t *testing.T) {
+		props := make([]string, 0, 999)
+		for i := range 999 {
+			props = append(props, fmt.Sprintf(`"f%03d": {"$ref": "#/$defs/Wide"}`, i))
+		}
+		schema := `{"properties": {` + strings.Join(
+			props,
+			",",
+		) + `}, "$defs": {"Wide": {"anyOf": [` +
+			strings.Repeat(
+				"0,",
+				200000,
+			) + `{"properties": {"late": {}}}]}}}`
+		var v any
+		require.NoError(t, json.Unmarshal([]byte(schema), &v))
+		start := time.Now()
+		node, ok := FromJSONSchema(v)
+		require.True(t, ok)
+		got := node.Describe(64)
+		// 上限が無いと、999 回 × 20 万個の要素を読む。
+		require.Less(t, time.Since(start), 2*time.Second)
+		// 読んだ範囲の枝にフィールドが無いので、名前だけになる。
+		require.Equal(t, "f000, f001, f002, f003, f004, f005, f006, f007, f008, f009, ...", got)
 	})
 
 	// JSON Schema でも同じ（配列の添字は "0" と "00" が同じ要素を指す）。

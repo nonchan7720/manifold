@@ -211,7 +211,7 @@ func TestResultFilter_OpenAPIResultFields(t *testing.T) {
 	cfg := &config.ResultFilterConfig{Enabled: true, Exclude: []string{"delete*"}}
 	registry := buildResultFieldsCatalog(t, resultFieldsOpenAPISpec, api.URL, WithResultFilter(cfg))
 	srv := mcp.NewServer(&mcp.Implementation{Name: "petstore", Version: "0.0.1"}, nil)
-	srv.AddReceivingMiddleware(newResultFilterMiddleware("petstore", cfg))
+	srv.AddReceivingMiddleware(newResultFilterMiddleware("petstore", cfg, true))
 	mediaURL, err := url.Parse("https://media.example.com")
 	require.NoError(t, err)
 	attachTools(srv, registry,

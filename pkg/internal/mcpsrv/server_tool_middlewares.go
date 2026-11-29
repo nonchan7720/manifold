@@ -55,7 +55,11 @@ func ServerToolMiddlewares(
 		out = append(out, m)
 	}
 	if tools != nil {
-		if m := newResultFilterMiddleware(name, tools.ResultFilter, builtin...); m != nil {
+		// 登録時に持たせたフィールド一覧（_meta）を読むのは、ゲートウェイ自身がツールを
+		// 登録する OpenAPI モードのサーバーだけ。
+		if m := newResultFilterMiddleware(
+			name, tools.ResultFilter, server.IsOpenAPI(), builtin...,
+		); m != nil {
 			out = append(out, m)
 		}
 	}
