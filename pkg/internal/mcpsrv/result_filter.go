@@ -435,7 +435,10 @@ type resultFilterRun struct {
 	// 式の結果（structuredContent が無ければ nil）。
 	texts [][]byte
 	// sources は texts の元になったテキスト（同じ位置）。
-	sources    []string
+	sources []string
+	// nullDocs は、texts のうち結果が null だったものの元の JSON（同じ位置。null で
+	// なければ nil）。
+	nullDocs   []*jmespath.Document
 	structured []byte
 }
 
@@ -562,6 +565,11 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		out[i] = &rewritten
 		r.texts = append(r.texts, result)
 		r.sources = append(r.sources, text.Text)
+		var nullDoc *jmespath.Document
+		if string(result) == "null" {
+			nullDoc = r.last
+		}
+		r.nullDocs = append(r.nullDocs, nullDoc)
 	}
 	return nil
 }
@@ -579,7 +587,7 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	// 同じバイト列なら、テキストに適用した結果をそのまま使う（大きな結果を 2 度読み込まない）。
 	for i, source := range r.sources {
 		if source == string(raw) {
-			r.structured = r.texts[i]
+			r.useTextResult(i)
 			return nil
 		}
 	}
@@ -600,18 +608,27 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 		return nil
 	}
 	// structuredContent は、ここへ届くまでに数値が float64 に丸められていることがある
-	// （MCP バックエンドの結果は、SDK が structuredContent を any に復号する）。丸めれば
-	// 同じ値になるテキストがあれば、同じ内容とみなして、桁を失っていないテキスト側の結果を
-	// 使う。別の内容として扱うと、正しい ID のテキストの横に、丸めた ID のテキストを足して
-	// しまう。
-	for _, text := range r.texts {
-		if equalAsFloats(text, out) {
-			r.structured = text
+	// （MCP バックエンドの結果は、SDK が structuredContent を any に復号するので、元の
+	// 表記は残っていない）。式の結果だけでなく元の JSON の全体が、丸めれば同じ値になる
+	// テキストがあれば、同じ内容が丸められたものとみなして、桁を失っていないテキスト側の
+	// 結果を使う。別の内容として扱うと、正しい ID のテキストの横に、丸めた ID のテキストを
+	// 足してしまう。
+	for i, text := range r.texts {
+		if equalAsFloats(text, out) && equalAsFloats([]byte(r.sources[i]), raw) {
+			r.useTextResult(i)
 			return nil
 		}
 	}
 	result.Content = append(result.Content, &mcp.TextContent{Text: string(out)})
 	return nil
+}
+
+// useTextResult は、i 番目のテキストの結果を structuredContent の結果としても使う
+// （テキストと structuredContent が同じ内容のとき）。
+func (r *resultFilterRun) useTextResult(i int) {
+	r.structured = r.texts[i]
+	// 式が null を返したときの案内も、同じ内容のテキストの形で作る。
+	r.structuredNullOf = r.nullDocs[i]
 }
 
 // equalAsFloats は、2 つの JSON が、数値を float64 に丸めれば同じ値になるかを返す。

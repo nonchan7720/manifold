@@ -923,6 +923,38 @@ func TestResultFilterRun_RoundedStructuredContent(t *testing.T) {
 		require.Equal(t, "2", string(run.structured))
 		require.Len(t, content, 2)
 	})
+
+	// 式の結果が丸めれば同じでも、元の JSON が別の内容なら、別の結果として扱う。
+	t.Run("the same result from different documents is still another text", func(t *testing.T) {
+		run, content := apply(t, "id", `{"id": 9007199254740993, "kind": "text"}`,
+			map[string]any{"id": float64(9007199254740992), "kind": "structured"})
+		require.Equal(t, "9007199254740992", string(run.structured))
+		require.Len(t, content, 2)
+	})
+}
+
+// テキストが複数あるとき、structuredContent と同じ内容のテキストの形を、structuredContent の
+// 案内に使う（最初に null になったテキストの形ではなく）。
+func TestResultFilterRun_NullHintOfTheMatchingText(t *testing.T) {
+	query, err := jmespath.Compile("missing", jmespath.Features{})
+	require.NoError(t, err)
+	run := &resultFilterRun{ctx: t.Context(), query: query}
+	const items = `{"items":[1,2]}`
+	result := &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: `{"summary":"ok"}`}, &mcp.TextContent{Text: items},
+		},
+		StructuredContent: json.RawMessage(items),
+	}
+	copied := *result
+	copied.Content = slices.Clone(result.Content)
+	require.NoError(t, run.filterTexts(result.Content, copied.Content))
+	require.NoError(t, run.filterStructured(&copied))
+
+	require.Equal(t, "an object with keys: summary", run.nullOf.Describe())
+	require.NotNil(t, run.structuredNullOf)
+	require.Equal(t, "an object with keys: items", run.structuredNullOf.Describe())
+	require.Equal(t, 2, run.documents)
 }
 
 func TestEqualAsFloats(t *testing.T) {
