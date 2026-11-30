@@ -148,13 +148,34 @@ func (s responseSchema) Properties() []string {
 	}
 	names := make([]string, 0, len(s.schema.Properties))
 	for name, prop := range s.schema.Properties {
-		if prop != nil && prop.Value != nil && prop.Value.WriteOnly {
+		budget := resultshape.MaxWriteOnlySchemas
+		if writeOnly(prop, &budget) {
 			// 書き込み専用のプロパティ（パスワードなど）は、レスポンスには現れない。
 			continue
 		}
 		names = append(names, name)
 	}
 	return names
+}
+
+// writeOnly は、プロパティのスキーマ ref が書き込み専用かを返す。writeOnly は、スキーマ
+// 自身に無くても、必ず重ねて適用される allOf の枝にあれば同じ（$ref は Loader が解決済み）。
+// anyOf / oneOf の枝は、適用されるとは限らないので見ない。確かめるスキーマは budget 個まで
+// （循環する参照でも止まる）。
+func writeOnly(ref *openapi3.SchemaRef, budget *int) bool {
+	if ref == nil || ref.Value == nil || *budget == 0 {
+		return false
+	}
+	*budget--
+	if ref.Value.WriteOnly {
+		return true
+	}
+	for _, branch := range ref.Value.AllOf {
+		if writeOnly(branch, budget) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s responseSchema) Property(name string) (resultshape.Schema, bool) {

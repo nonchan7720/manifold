@@ -188,6 +188,25 @@ func TestFromJSONSchema_Describe(t *testing.T) {
 			want: "id, loop{...}, owner{login}",
 		},
 		{
+			name: "writeOnly in an allOf branch hides the property too",
+			schema: `{"properties": {"id": {},
+				"password": {"allOf": [{"type": "string", "writeOnly": true}]},
+				"token": {"allOf": [{"minLength": 1}, {"$ref": "#/$defs/Secret"}]},
+				"nested": {"allOf": [{"allOf": [{"$ref": "#/$defs/Alias"}]}]},
+				"viaRef": {"$ref": "#/$defs/Wrapped"},
+				"maybe": {"anyOf": [{"writeOnly": true}, {"type": "string"}]},
+				"either": {"oneOf": [{"writeOnly": true}, {"type": "string"}]},
+				"loop": {"allOf": [{"$ref": "#/$defs/Loop"}]},
+				"owner": {"allOf": [{"$ref": "#/$defs/User"}]}},
+				"$defs": {
+					"Secret": {"type": "string", "writeOnly": true},
+					"Alias": {"$ref": "#/$defs/Secret"},
+					"Wrapped": {"allOf": [{"$ref": "#/$defs/Secret"}]},
+					"Loop": {"allOf": [{"$ref": "#/$defs/Loop"}]},
+					"User": {"properties": {"login": {}}}}}`,
+			want: "either, id, loop{...}, maybe, owner{login}",
+		},
+		{
 			name: "type decides between properties and items",
 			schema: `{"properties": {
 				"tags": {"type": "array", "properties": {"bogus": {}},
@@ -214,8 +233,10 @@ func TestFromJSONSchema_Describe(t *testing.T) {
 	}
 }
 
-// writeOnly は、$ref を maxRefHops 回たどった先のスキーマまで確かめる。
+// writeOnly は、プロパティのスキーマを含めて MaxWriteOnlySchemas 個のスキーマまで確かめる
+// （$ref なら MaxWriteOnlySchemas - 1 回たどった先まで）。
 func TestFromJSONSchema_WriteOnlyBehindRefs(t *testing.T) {
+	const maxRefHops = MaxWriteOnlySchemas - 1
 	// chain(n) は、プロパティから $ref を n 回たどった先に writeOnly があるスキーマ。
 	chain := func(n int) string {
 		defs := make([]string, 0, n)
@@ -231,6 +252,22 @@ func TestFromJSONSchema_WriteOnlyBehindRefs(t *testing.T) {
 	}
 	// 上限より先は確かめない（名前は載る）。
 	require.Equal(t, "id, secret", describe(t, chain(maxRefHops+1)))
+
+	// allOf の枝も同じ上限で数える。枝が多くても、読むのは上限まで。
+	wide := func(n int) string {
+		branches := make([]string, 0, n)
+		for range n - 1 {
+			branches = append(branches, `{"minLength": 1}`)
+		}
+		branches = append(branches, `{"writeOnly": true}`)
+		return `{"properties": {"id": {}, "secret": {"allOf": [` + strings.Join(
+			branches,
+			",",
+		) + `]}}}`
+	}
+	// プロパティのスキーマ自身で 1 個なので、枝は MaxWriteOnlySchemas - 1 個まで読む。
+	require.Equal(t, "id", describe(t, wide(MaxWriteOnlySchemas-1)))
+	require.Equal(t, "id, secret", describe(t, wide(MaxWriteOnlySchemas)))
 }
 
 // フィールドが分からない形は、一覧にしない。
