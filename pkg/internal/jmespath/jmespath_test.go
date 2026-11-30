@@ -718,7 +718,9 @@ func TestEqual(t *testing.T) {
 		{"scalars", `null`, `null`, true},
 		{"null and false", `null`, `false`, false},
 		{"not JSON", `{"a":1}`, `nope`, false},
-		{"neither is JSON", `nope`, `nope`, true},
+		// 同じバイト列は読まない（JSON かどうかは確かめない）。
+		{"same bytes are not read", `nope`, `nope`, true},
+		{"neither is JSON", `nope`, `nah`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
