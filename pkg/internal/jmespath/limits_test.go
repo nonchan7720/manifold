@@ -2,6 +2,7 @@ package jmespath
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -109,6 +110,81 @@ func TestSearch_StepCeiling(t *testing.T) {
 	require.ErrorIs(t, it.charge(1), ErrTooExpensive)
 }
 
+// 空の配列も、展開するときに 1 つずつ調べる。数えないと、空の配列ばかりの配列を何度も
+// 展開する式が、作業量の上限にもキャンセルにもかからずに走る（200 万個の空の配列に
+// 800 回の展開で 11 秒かかった）。
+func TestSearch_ChargesEmptyArraysInFlatten(t *testing.T) {
+	const n = 200_000
+	d, err := Decode([]byte(`{"a":[` + strings.Repeat("[],", n-1) + `[]]}`))
+	require.NoError(t, err)
+
+	// 1 回の展開は通る。
+	q, err := Compile("a[]", Features{})
+	require.NoError(t, err)
+	out, err := q.Search(t.Context(), d)
+	require.NoError(t, err)
+	require.Equal(t, "[]", string(out))
+
+	// 何度も展開する式は、作業量の上限で止まる。
+	parts := make([]string, 800)
+	for i := range parts {
+		parts[i] = "a[]"
+	}
+	q, err = Compile("["+strings.Join(parts, ",")+"]", Features{})
+	require.NoError(t, err)
+	_, err = q.Search(t.Context(), d)
+	require.ErrorIs(t, err, ErrTooExpensive)
+
+	// 取り消しにも気づく。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = q.Search(ctx, d)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// スライスは、要素を写す前に作業量とメモリを数える。
+func TestSlice_ChargesBeforeCopying(t *testing.T) {
+	t.Run("a slice over the step budget is not copied", func(t *testing.T) {
+		it := &interp{limit: 10, memLimit: 1 << 30}
+		_, err := it.slice(make([]any, 1000), [3]*int{})
+		require.ErrorIs(t, err, ErrTooExpensive)
+		require.Zero(t, it.mem)
+	})
+
+	t.Run("a slice over the memory budget is not copied", func(t *testing.T) {
+		it := &interp{limit: 1 << 30, memLimit: 100 * slotBytes}
+		_, err := it.slice(make([]any, 1000), [3]*int{})
+		require.ErrorIs(t, err, ErrTooExpensive)
+	})
+
+	// 先に数える要素数は、実際に取り出す数と同じ。
+	t.Run("the count matches the result", func(t *testing.T) {
+		bounds := []*int{nil}
+		for i := -7; i <= 7; i++ {
+			bounds = append(bounds, &i)
+		}
+		for length := range 6 {
+			arr := make([]any, length)
+			for _, start := range bounds {
+				for _, stop := range bounds {
+					for _, step := range bounds {
+						if step != nil && *step == 0 {
+							continue
+						}
+						it := &interp{limit: 1 << 30, memLimit: 1 << 30}
+						out, err := it.slice(arr, [3]*int{start, stop, step})
+						require.NoError(t, err)
+						got := out.([]any)
+						require.Equal(t, len(got), it.steps)
+						require.Equal(t, arrayBytes+len(got)*slotBytes, it.mem)
+						require.Equal(t, len(got), cap(got))
+					}
+				}
+			}
+		}
+	})
+}
+
 // 呼び出し元が取り消したら、評価を途中でやめる。
 func TestSearch_StopsWhenCanceled(t *testing.T) {
 	d, err := Decode([]byte("[" + strings.Repeat("0,", 1<<18) + "0]"))
@@ -214,9 +290,12 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("identity failed on a document that decodes: %v", err)
 		}
-		// 書き出した結果は読み直せて、元と同じ値になる。
-		if !Equal(out, out) {
+		// 書き出した結果は JSON として読み直せて、元と同じ値になる。
+		if !json.Valid(out) {
 			t.Fatalf("the output is not valid JSON: %q", out)
+		}
+		if _, err := Decode(out); err != nil {
+			t.Fatalf("the output does not decode: %v: %q", err, out)
 		}
 		if !Equal(doc, out) {
 			t.Fatalf("the output differs from the document: %q vs %q", doc, out)
