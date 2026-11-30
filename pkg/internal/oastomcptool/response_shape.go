@@ -160,17 +160,26 @@ func (s responseSchema) Properties() []string {
 
 // writeOnly は、プロパティのスキーマ ref が書き込み専用かを返す。writeOnly は、スキーマ
 // 自身に無くても、必ず重ねて適用される allOf の枝にあれば同じ（$ref は Loader が解決済み）。
-// anyOf / oneOf の枝は、適用されるとは限らないので見ない。確かめるスキーマは budget 個まで
-// （循環する参照でも止まる）。
+// anyOf / oneOf の枝は、適用されるとは限らないので見ない。
+//
+// budget は残りの確かめられる数で、中身の無い枝も 1 個に数える（循環する参照でも止まり、
+// 長い allOf を多くのプロパティが共有していても、プロパティごとの作業が budget で収まる）。
 func writeOnly(ref *openapi3.SchemaRef, budget *int) bool {
-	if ref == nil || ref.Value == nil || *budget == 0 {
+	if *budget == 0 {
 		return false
 	}
 	*budget--
+	if ref == nil || ref.Value == nil {
+		return false
+	}
 	if ref.Value.WriteOnly {
 		return true
 	}
 	for _, branch := range ref.Value.AllOf {
+		if *budget == 0 {
+			// 残りの枝は見ない。
+			break
+		}
 		if writeOnly(branch, budget) {
 			return true
 		}

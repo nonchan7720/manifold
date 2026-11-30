@@ -1,9 +1,12 @@
 package oastomcptool
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/nonchan7720/manifold/pkg/internal/resultshape"
 	"github.com/stretchr/testify/require"
 )
 
@@ -137,6 +140,38 @@ func TestResponseShape(t *testing.T) {
 	require.False(t, ok)
 	_, _, ok = ResponseShape(&openapi3.Operation{})
 	require.False(t, ok)
+}
+
+// writeOnly を確かめる数には、中身の無い枝も数える。数えないと、長い allOf を多くの
+// プロパティが共有する spec で、プロパティごとに枝をすべて走査する。
+func TestResponseSchema_WriteOnlyBudgetCountsEveryBranch(t *testing.T) {
+	writeOnlyBranch := &openapi3.SchemaRef{Value: &openapi3.Schema{WriteOnly: true}}
+	behind := func(fillers int) *openapi3.SchemaRef {
+		branches := make(openapi3.SchemaRefs, fillers, fillers+1)
+		return &openapi3.SchemaRef{
+			Value: &openapi3.Schema{AllOf: append(branches, writeOnlyBranch)},
+		}
+	}
+	// プロパティのスキーマ自身で 1 個、中身の無い枝で fillers 個を数える。
+	s := responseSchema{schema: &openapi3.Schema{Properties: openapi3.Schemas{
+		"near": behind(resultshape.MaxWriteOnlySchemas - 2),
+		"far":  behind(resultshape.MaxWriteOnlySchemas - 1),
+	}}}
+	require.Equal(t, []string{"far"}, s.Properties())
+
+	// 100 万個の枝を持つ allOf を 2000 個のプロパティが共有していても、プロパティごとに
+	// 読むのは上限まで（上限で止まらないと、20 億回の走査になる）。
+	wide := &openapi3.SchemaRef{
+		Value: &openapi3.Schema{AllOf: make(openapi3.SchemaRefs, 1_000_000)},
+	}
+	props := make(openapi3.Schemas, 2000)
+	for i := range 2000 {
+		props[fmt.Sprintf("p%04d", i)] = wide
+	}
+	start := time.Now()
+	names := responseSchema{schema: &openapi3.Schema{Properties: props}}.Properties()
+	require.Len(t, names, 2000)
+	require.Less(t, time.Since(start), time.Second)
 }
 
 func TestResponseShapeSwagger(t *testing.T) {

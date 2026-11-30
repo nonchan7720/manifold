@@ -102,18 +102,24 @@ func (s jsonSchema) Properties() []string {
 // 無くても、v に必ず重ねて適用されるスキーマ（$ref の参照先、allOf の枝）にあれば同じ。
 // anyOf / oneOf の枝は、適用されるとは限らないので見ない（プロパティは結果に現れうる）。
 //
-// 確かめるスキーマは v を含めて MaxWriteOnlySchemas 個まで（循環する参照でも止まる）。
+// 確かめるのは v を含めて MaxWriteOnlySchemas 個まで（循環する参照でも止まる）。
 func (s jsonSchema) writeOnly(v any) bool {
 	budget := MaxWriteOnlySchemas
 	return s.writeOnlyWithin(v, &budget)
 }
 
+// writeOnlyWithin は writeOnly の本体。budget は残りの確かめられる数で、スキーマでない
+// 要素（true / false など）も 1 個に数える。数えないと、長い allOf を多くのプロパティが
+// 共有するスキーマで、プロパティごとに枝をすべて走査することになる。
 func (s jsonSchema) writeOnlyWithin(v any, budget *int) bool {
-	schema, ok := v.(map[string]any)
-	if !ok || *budget == 0 {
+	if *budget == 0 {
 		return false
 	}
 	*budget--
+	schema, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
 	if schema["writeOnly"] == true {
 		return true
 	}
@@ -124,6 +130,10 @@ func (s jsonSchema) writeOnlyWithin(v any, budget *int) bool {
 	}
 	branches, _ := schema["allOf"].([]any)
 	for _, branch := range branches {
+		if *budget == 0 {
+			// 残りの枝は見ない。
+			break
+		}
 		if s.writeOnlyWithin(branch, budget) {
 			return true
 		}

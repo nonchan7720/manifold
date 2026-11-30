@@ -270,6 +270,38 @@ func TestFromJSONSchema_WriteOnlyBehindRefs(t *testing.T) {
 	require.Equal(t, "id, secret", describe(t, wide(MaxWriteOnlySchemas)))
 }
 
+// writeOnly を確かめる数には、スキーマでない枝（true / false）も数える。数えないと、長い
+// allOf を多くのプロパティが共有するスキーマで、プロパティごとに枝をすべて走査する。
+func TestFromJSONSchema_WriteOnlyBudgetCountsEveryBranch(t *testing.T) {
+	behind := func(fillers int) string {
+		return `{"properties": {"id": {}, "secret": {"allOf": [` +
+			strings.Repeat("true,", fillers) + `{"writeOnly": true}]}}}`
+	}
+	// プロパティのスキーマ自身で 1 個、true の枝で fillers 個を数える。
+	require.Equal(t, "id", describe(t, behind(MaxWriteOnlySchemas-2)))
+	require.Equal(t, "id, secret", describe(t, behind(MaxWriteOnlySchemas-1)))
+
+	// 100 万個の枝を持つ allOf を 2000 個のプロパティが共有していても、プロパティごとに
+	// 読むのは上限まで（上限で止まらないと、20 億回の走査になる）。
+	branches := make([]any, 1_000_000)
+	for i := range branches {
+		branches[i] = true
+	}
+	props := make(map[string]any, 2000)
+	for i := range 2000 {
+		props[fmt.Sprintf("p%04d", i)] = map[string]any{"$ref": "#/$defs/Wide"}
+	}
+	schema := map[string]any{
+		"properties": props,
+		"$defs":      map[string]any{"Wide": map[string]any{"allOf": branches}},
+	}
+	start := time.Now()
+	node, ok := FromJSONSchema(schema)
+	require.True(t, ok)
+	require.Len(t, node.Fields, maxFields)
+	require.Less(t, time.Since(start), time.Second)
+}
+
 // フィールドが分からない形は、一覧にしない。
 func TestFromJSONSchema_NothingToDescribe(t *testing.T) {
 	for _, schema := range []string{
