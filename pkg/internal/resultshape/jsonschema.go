@@ -98,31 +98,37 @@ func (s jsonSchema) Properties() []string {
 	return names
 }
 
-// maxRefHops は、writeOnly を確かめるためにたどる $ref の数の上限（循環する参照でも止まる）。
-const maxRefHops = 16
-
-// writeOnly は、プロパティのスキーマ v が書き込み専用かを返す。$ref は参照先のスキーマを
-// 適用するものなので、参照先に writeOnly があっても同じ。$ref を maxRefHops 回たどった先の
-// スキーマまでを確かめる。
+// writeOnly は、プロパティのスキーマ v が書き込み専用かを返す。writeOnly は、v 自身に
+// 無くても、v に必ず重ねて適用されるスキーマ（$ref の参照先、allOf の枝）にあれば同じ。
+// anyOf / oneOf の枝は、適用されるとは限らないので見ない（プロパティは結果に現れうる）。
+//
+// 確かめるスキーマは v を含めて MaxWriteOnlySchemas 個まで（循環する参照でも止まる）。
 func (s jsonSchema) writeOnly(v any) bool {
-	for hops := 0; ; hops++ {
-		schema, ok := v.(map[string]any)
-		if !ok {
-			return false
-		}
-		if schema["writeOnly"] == true {
+	budget := MaxWriteOnlySchemas
+	return s.writeOnlyWithin(v, &budget)
+}
+
+func (s jsonSchema) writeOnlyWithin(v any, budget *int) bool {
+	schema, ok := v.(map[string]any)
+	if !ok || *budget == 0 {
+		return false
+	}
+	*budget--
+	if schema["writeOnly"] == true {
+		return true
+	}
+	if ref, ok := schema["$ref"].(string); ok {
+		if target, ok := resolvePointer(s.root, ref); ok && s.writeOnlyWithin(target, budget) {
 			return true
 		}
-		ref, ok := schema["$ref"].(string)
-		if !ok || hops == maxRefHops {
-			return false
-		}
-		target, ok := resolvePointer(s.root, ref)
-		if !ok {
-			return false
-		}
-		v = target
 	}
+	branches, _ := schema["allOf"].([]any)
+	for _, branch := range branches {
+		if s.writeOnlyWithin(branch, budget) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s jsonSchema) Property(name string) (Schema, bool) {

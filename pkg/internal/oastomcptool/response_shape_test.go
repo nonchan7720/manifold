@@ -26,6 +26,9 @@ func TestResponseShape(t *testing.T) {
 	  "/account":{"get":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"object","properties":{
 	    "id":{"type":"integer"},
 	    "password":{"type":"string","writeOnly":true},
+	    "secret":{"allOf":[{"$ref":"#/components/schemas/Secret"}]},
+	    "token":{"allOf":[{"allOf":[{"type":"string","writeOnly":true}]}]},
+	    "maybe":{"anyOf":[{"type":"string","writeOnly":true},{"type":"string"}]},
 	    "tags":{"type":"array","properties":{"bogus":{"type":"string"}},"items":{"type":"object","properties":{"name":{"type":"string"}}}},
 	    "note":{"type":"string","properties":{"bogus":{"type":"string"}}}}}}}}}}},
 	  "/statuses":{"post":{"responses":{
@@ -52,6 +55,7 @@ func TestResponseShape(t *testing.T) {
 	    "parent":{"$ref":"#/components/schemas/Pet"}}},
 	  "Category":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}}},
 	  "Person":{"type":"object","properties":{"name":{"type":"string"}}},
+	  "Secret":{"type":"string","writeOnly":true},
 	  "Employee":{"allOf":[{"$ref":"#/components/schemas/Person"}],"type":"object","properties":{
 	    "manager":{"$ref":"#/components/schemas/Person"},
 	    "reports":{"type":"array","items":{"$ref":"#/components/schemas/Employee"}}}}
@@ -98,7 +102,7 @@ func TestResponseShape(t *testing.T) {
 			"write-only properties are not listed, and type decides between properties and items",
 			"/account",
 			"GET",
-			"id, note, tags[]{name}",
+			"id, maybe, note, tags[]{name}",
 			"application/json",
 		},
 		{
