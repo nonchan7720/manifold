@@ -421,14 +421,15 @@ type resultFilterRun struct {
 	// documents は式を適用した JSON の数、before / after はその前後の長さの合計。
 	documents     int
 	before, after int
-	// nulls は式の結果が null になった JSON の数、nullOf はその最初のもの。
-	nulls  int
-	nullOf *jmespath.Document
-	// last は、最後に式を適用した JSON。
-	last *jmespath.Document
-	// structuredNullOf は、structuredContent をテキストとは別に評価して null になったときの、
-	// structuredContent の JSON。
-	structuredNullOf *jmespath.Document
+	// nulls は式の結果が null になった JSON の数。nullShape はその最初のものの形の説明、
+	// lastNullShape は最後のものの形の説明（Document.Describe）。JSON そのものは持たない
+	// （null になった JSON が多いと、読み込んだ木を呼び出しの終わりまで抱え続けるため）。
+	nulls         int
+	nullShape     string
+	lastNullShape string
+	// structuredNullShape は、structuredContent の結果が null のときの、その元の JSON の
+	// 形の説明（テキストの結果を使い回したときは、そのテキストの形）。
+	structuredNullShape string
 	// failedOn は評価に失敗した JSON（読めていれば）。
 	failedOn *jmespath.Document
 	// texts はテキストに適用した式の結果。structured は structuredContent に適用した
@@ -436,9 +437,9 @@ type resultFilterRun struct {
 	texts [][]byte
 	// sources は texts の元になったテキスト（同じ位置）。
 	sources []string
-	// nullDocs は、texts のうち結果が null だったものの元の JSON（同じ位置。null で
-	// なければ nil）。
-	nullDocs   []*jmespath.Document
+	// nullShapes は、texts のうち結果が null だったものの、元の JSON の形の説明（同じ
+	// 位置。null でなければ空）。
+	nullShapes []string
 	structured []byte
 }
 
@@ -460,13 +461,13 @@ func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 		return nil, false, err
 	}
 	r.documents++
-	r.last = document
 	r.before += len(doc)
 	r.after += len(out)
 	if string(out) == "null" {
 		r.nulls++
-		if r.nullOf == nil {
-			r.nullOf = document
+		r.lastNullShape = document.Describe()
+		if r.nullShape == "" {
+			r.nullShape = r.lastNullShape
 		}
 	}
 	return out, true, nil
@@ -505,17 +506,17 @@ func (f *resultFilter) apply(
 	case run.nulls == run.documents:
 		// 式が null しか返さないのは、たいてい最上位のキーの見当が外れているとき。形を
 		// 添えて、全体を取り直さずに式を直せるようにする。
-		hint = f.nullHint(run.nullOf)
+		hint = f.nullHint(run.nullShape)
 	}
 	if hint != "" {
 		copied.Content = append(copied.Content, &mcp.TextContent{Text: hint})
 	}
 	if run.structured != nil {
 		structuredHint := hint
-		if hint != "" && run.structuredNullOf != nil {
+		if hint != "" && run.structuredNullShape != "" {
 			// テキストと structuredContent が別の内容なら、structuredContent しか読まない
 			// 呼び出し元には、structuredContent の形を伝える。
-			structuredHint = f.nullHint(run.structuredNullOf)
+			structuredHint = f.nullHint(run.structuredNullShape)
 		}
 		copied.StructuredContent = structuredResult(run.structured, structuredHint)
 	}
@@ -526,9 +527,10 @@ func (f *resultFilter) apply(
 	return &copied, nil
 }
 
-// nullHint は、式が null を返したときに添える、結果 doc の形の説明を返す。
-func (f *resultFilter) nullHint(doc *jmespath.Document) string {
-	return fmt.Sprintf("%s returned null. The result is %s.", f.argument, doc.Describe())
+// nullHint は、式が null を返したときに添える案内を返す。shape は結果の形の説明
+// （Document.Describe）。
+func (f *resultFilter) nullHint(shape string) string {
+	return fmt.Sprintf("%s returned null. The result is %s.", f.argument, shape)
 }
 
 func resultTooLargeError(size int) error {
@@ -565,11 +567,11 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		out[i] = &rewritten
 		r.texts = append(r.texts, result)
 		r.sources = append(r.sources, text.Text)
-		var nullDoc *jmespath.Document
+		shape := ""
 		if string(result) == "null" {
-			nullDoc = r.last
+			shape = r.lastNullShape
 		}
-		r.nullDocs = append(r.nullDocs, nullDoc)
+		r.nullShapes = append(r.nullShapes, shape)
 	}
 	return nil
 }
@@ -597,7 +599,7 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	}
 	r.structured = out
 	if string(out) == "null" {
-		r.structuredNullOf = r.last
+		r.structuredNullShape = r.lastNullShape
 	}
 	// テキストと structuredContent はキーの順序や数値の表記が違うことがあるので、
 	// バイト列ではなく値で比べる。
@@ -628,7 +630,7 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 func (r *resultFilterRun) useTextResult(i int) {
 	r.structured = r.texts[i]
 	// 式が null を返したときの案内も、同じ内容のテキストの形で作る。
-	r.structuredNullOf = r.nullDocs[i]
+	r.structuredNullShape = r.nullShapes[i]
 }
 
 // equalAsFloats は、2 つの JSON が、数値を float64 に丸めれば同じ値になるかを返す。

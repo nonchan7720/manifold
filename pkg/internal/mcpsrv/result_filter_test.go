@@ -951,9 +951,10 @@ func TestResultFilterRun_NullHintOfTheMatchingText(t *testing.T) {
 	require.NoError(t, run.filterTexts(result.Content, copied.Content))
 	require.NoError(t, run.filterStructured(&copied))
 
-	require.Equal(t, "an object with keys: summary", run.nullOf.Describe())
-	require.NotNil(t, run.structuredNullOf)
-	require.Equal(t, "an object with keys: items", run.structuredNullOf.Describe())
+	require.Equal(t, "an object with keys: summary", run.nullShape)
+	require.Equal(t, "an object with keys: items", run.structuredNullShape)
+	require.Equal(t, []string{"an object with keys: summary", "an object with keys: items"},
+		run.nullShapes)
 	require.Equal(t, 2, run.documents)
 }
 
