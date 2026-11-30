@@ -273,17 +273,31 @@ func (it *interp) slice(v any, parts [3]*int) (any, error) {
 		start, stop = bound(parts[0], length-1), bound(parts[1], -1)
 	}
 
-	if err := it.grow(arrayBytes); err != nil {
+	// 写す前に作業量とメモリを数える（上限を超えるスライスは写さない）。
+	count := sliceLen(start, stop, step)
+	if err := it.charge(count); err != nil {
 		return nil, err
 	}
-	out := []any{}
+	if err := it.grow(arrayBytes + count*slotBytes); err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, count)
 	for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); i += step {
-		if err := it.grow(slotBytes); err != nil {
-			return nil, err
-		}
 		out = append(out, arr[i])
 	}
-	return out, it.charge(len(out))
+	return out, nil
+}
+
+// sliceLen は、start から step ずつ進んで stop の手前までに取り出す要素の数を返す。
+// step は 0 でなく、配列の長さ + 1 以下に丸めてあること（計算が桁あふれしない）。
+func sliceLen(start, stop, step int) int {
+	switch {
+	case step > 0 && start < stop:
+		return (stop-start-1)/step + 1
+	case step < 0 && start > stop:
+		return (start-stop-1)/(-step) + 1
+	}
+	return 0
 }
 
 // projection は左辺の配列（nValueProjection ではオブジェクトの値）の各要素に右辺を
@@ -354,8 +368,10 @@ func (it *interp) flatten(n *node, v any) (any, error) {
 		if !ok {
 			inner = []any{elem}
 		}
-		// 展開で要素が倍々に増える式があるので、足す前に数える。
-		if err := it.charge(len(inner)); err != nil {
+		// 展開で要素が倍々に増える式があるので、足す前に数える。空の配列も、要素を 1 つ
+		// 調べる作業はあるので 1 手に数える（数えないと、空の配列ばかりの配列を何度も
+		// 展開する式が、作業量の上限にもキャンセルにもかからずに走る）。
+		if err := it.charge(max(len(inner), 1)); err != nil {
 			return nil, err
 		}
 		if err := it.grow(len(inner) * slotBytes); err != nil {
@@ -514,7 +530,10 @@ func (it *interp) equalObjects(a, b *object, bothObjects bool) (bool, error) {
 }
 
 // Equal は 2 つの JSON が同じ値を表すかを返す。オブジェクトのキーの順序と、数値の表記
-// （1 と 1.0）の違いは問わない。どちらかが JSON として読めなければ false。
+// （1 と 1.0）の違いは問わない。
+//
+// バイト列が同じなら、読まずに true を返す（JSON かどうかは確かめない。大きな結果を
+// 2 回読むのを避けるため）。バイト列が違うときは、どちらかが JSON として読めなければ false。
 func Equal(a, b []byte) bool {
 	if bytes.Equal(a, b) {
 		return true
