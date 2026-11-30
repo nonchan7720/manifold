@@ -54,7 +54,7 @@ const MaxAlternatives = 64
 
 // MaxWriteOnlySchemas は、あるプロパティが書き込み専用（writeOnly）かを確かめるために
 // 読むスキーマの数の上限。プロパティのスキーマ自身と、それに必ず重ねて適用される
-// スキーマ（$ref の参照先、allOf の枝）を数える。
+// スキーマ（$ref の参照先、allOf の枝）を数える。allOf の枝は、スキーマでない要素も数える。
 const MaxWriteOnlySchemas = 17
 
 const (
