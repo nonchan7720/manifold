@@ -1,8 +1,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,6 +33,8 @@ func (b *resultFilterMCPBackend) lastArgs(tool string) string {
 const backendIssuesJSON = `{"total": 2, "items": [` +
 	`{"id": 1, "title": "Fix login", "user": {"login": "alice"}}, ` +
 	`{"id": 2, "title": "Add docs", "user": {"login": "bob"}}]}`
+
+const backendAccountJSON = `{"id": 9007199254740993, "name": "alice"}`
 
 func newResultFilterMCPBackend(t *testing.T) (*httptest.Server, *resultFilterMCPBackend) {
 	t.Helper()
@@ -68,6 +72,14 @@ func newResultFilterMCPBackend(t *testing.T) (*httptest.Server, *resultFilterMCP
 		Name: "show_issues", InputSchema: inputSchema, OutputSchema: outputSchema,
 		Meta: mcp.Meta{"ui": map[string]any{"resourceUri": testAppResourceURI}},
 	}, issues)
+	// 2^53 を超える整数の ID を、テキストと structuredContent の両方で返す。
+	srv.AddTool(&mcp.Tool{Name: "get_account", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: backendAccountJSON}},
+				StructuredContent: json.RawMessage(backendAccountJSON),
+			}, nil
+		})
 	srv.AddTool(&mcp.Tool{Name: "ping", InputSchema: map[string]any{"type": "object"}},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil
@@ -80,11 +92,9 @@ func newResultFilterMCPBackend(t *testing.T) (*httptest.Server, *resultFilterMCP
 	return httpSrv, b
 }
 
-// connectResultFilterGateway は、backendURL を MCP バックエンドに持ち、結果の絞り込みを
-// 有効にしたゲートウェイを本番と同じ Stateless な Streamable HTTP で立てて接続する。
-func connectResultFilterGateway(
-	t *testing.T, backendURL string, uiCapable bool,
-) *mcp.ClientSession {
+// newResultFilterGateway は、backendURL を MCP バックエンドに持ち、結果の絞り込みを有効に
+// したゲートウェイを、本番と同じ Stateless な Streamable HTTP で立てる。
+func newResultFilterGateway(t *testing.T, backendURL string) *httptest.Server {
 	t.Helper()
 	servers := config.Servers{
 		"backend": &config.Server{
@@ -112,6 +122,15 @@ func connectResultFilterGateway(
 		&mcp.StreamableHTTPOptions{Stateless: true},
 	))
 	t.Cleanup(gateway.Close)
+	return gateway
+}
+
+// connectResultFilterGateway は、newResultFilterGateway のゲートウェイに接続する。
+func connectResultFilterGateway(
+	t *testing.T, backendURL string, uiCapable bool,
+) *mcp.ClientSession {
+	t.Helper()
+	gateway := newResultFilterGateway(t, backendURL)
 
 	var opts *mcp.ClientOptions
 	if uiCapable {
@@ -186,6 +205,59 @@ func TestResultFilter_MCPBackend(t *testing.T) {
 	res = callTool(t, cs, "export_issues", map[string]any{name: "total"})
 	require.JSONEq(t, backendIssuesJSON, structuredJSON(t, res))
 	require.JSONEq(t, `{"_jmespath": "total"}`, b.lastArgs("export_issues"))
+}
+
+// rawToolsCall は、ゲートウェイへ tools/call を HTTP で直接送り、応答の本文をそのまま返す
+// （SDK のクライアントは structuredContent の数値を float64 に復号するので、桁を確かめる
+// には応答の本文を見る）。
+func rawToolsCall(t *testing.T, endpoint, tool string, args map[string]any) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": args},
+	})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		endpoint,
+		bytes.NewReader(body),
+	)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// MCP バックエンドの structuredContent は、ゲートウェイに届くまでに数値が float64 に丸め
+// られる（SDK が any に復号する）。絞り込んだ結果は、桁を失っていないテキストから作り、
+// 丸めた ID を別のテキストとして足さない。
+func TestResultFilter_MCPBackend_LargeIntegers(t *testing.T) {
+	t.Setenv("TEST", "true")
+	backend, _ := newResultFilterMCPBackend(t)
+	gateway := newResultFilterGateway(t, backend.URL)
+	const name = config.DefaultResultFilterArgument
+
+	for _, tt := range []struct {
+		expression string
+		text       string
+		structured string
+	}{
+		{"id", `9007199254740993`, `"structuredContent":{"result":9007199254740993}`},
+		{"{id: id}", `{\"id\":9007199254740993}`, `"structuredContent":{"id":9007199254740993}`},
+	} {
+		raw := rawToolsCall(t, gateway.URL, "get_account", map[string]any{name: tt.expression})
+		require.Contains(t, raw, `"content":[{"type":"text","text":"`+tt.text+`"}]`, raw)
+		require.Contains(t, raw, tt.structured, raw)
+		require.NotContains(t, raw, "9007199254740992", raw)
+	}
 }
 
 // MCP Apps の UI を持つツールは、UI を描画するホストには引数を足さない。それでも式の引数が

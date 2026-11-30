@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -267,9 +268,39 @@ func (f *resultFilter) withArgument(
 	out["properties"] = properties
 	if shadows {
 		// 置き換えた引数が必須だと、呼び出し元は式を渡さずにはツールを呼べなくなる。
-		out["required"] = withoutRequired(out["required"], f.argument)
+		// required が無いスキーマには足さない（"required": null は不正なスキーマになる）。
+		if required, has := out["required"]; has {
+			out["required"] = withoutRequired(required, f.argument)
+		}
+	} else {
+		allowOneMoreProperty(out)
 	}
 	return out, shadows, true
+}
+
+// allowOneMoreProperty は、schema に maxProperties があれば 1 増やす。式の引数は
+// バックエンドへ渡らないので、足した引数の分だけ上限を広げないと、引数を検証する
+// 呼び出し元が「元の引数を上限まで + 式」の呼び出しを送る前に断ってしまう。
+//
+// minProperties は変えない。式の引数だけの呼び出しは広告したスキーマを満たすが、
+// バックエンドには足りない引数が届き、バックエンド自身が断る（引数の妥当性を決めるのは
+// バックエンド）。
+func allowOneMoreProperty(schema map[string]any) {
+	limit, has := schema["maxProperties"]
+	if !has {
+		return
+	}
+	// 値の型は作り手によって違う（float64、int、json.Number など）ので、JSON の表記で読む。
+	raw, err := json.Marshal(limit)
+	if err != nil {
+		return
+	}
+	n, err := strconv.ParseUint(string(raw), 10, 62)
+	if err != nil {
+		// 整数でない maxProperties はスキーマとして不正なので、触らない。
+		return
+	}
+	schema["maxProperties"] = n + 1
 }
 
 // withoutRequired は JSON Schema の required から name を除いたものを返す。
@@ -393,6 +424,11 @@ type resultFilterRun struct {
 	// nulls は式の結果が null になった JSON の数、nullOf はその最初のもの。
 	nulls  int
 	nullOf *jmespath.Document
+	// last は、最後に式を適用した JSON。
+	last *jmespath.Document
+	// structuredNullOf は、structuredContent をテキストとは別に評価して null になったときの、
+	// structuredContent の JSON。
+	structuredNullOf *jmespath.Document
 	// failedOn は評価に失敗した JSON（読めていれば）。
 	failedOn *jmespath.Document
 	// texts はテキストに適用した式の結果。structured は structuredContent に適用した
@@ -421,6 +457,7 @@ func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 		return nil, false, err
 	}
 	r.documents++
+	r.last = document
 	r.before += len(doc)
 	r.after += len(out)
 	if string(out) == "null" {
@@ -465,20 +502,30 @@ func (f *resultFilter) apply(
 	case run.nulls == run.documents:
 		// 式が null しか返さないのは、たいてい最上位のキーの見当が外れているとき。形を
 		// 添えて、全体を取り直さずに式を直せるようにする。
-		hint = fmt.Sprintf("%s returned null. The result is %s.",
-			f.argument, run.nullOf.Describe())
+		hint = f.nullHint(run.nullOf)
 	}
 	if hint != "" {
 		copied.Content = append(copied.Content, &mcp.TextContent{Text: hint})
 	}
 	if run.structured != nil {
-		copied.StructuredContent = structuredResult(run.structured, hint)
+		structuredHint := hint
+		if hint != "" && run.structuredNullOf != nil {
+			// テキストと structuredContent が別の内容なら、structuredContent しか読まない
+			// 呼び出し元には、structuredContent の形を伝える。
+			structuredHint = f.nullHint(run.structuredNullOf)
+		}
+		copied.StructuredContent = structuredResult(run.structured, structuredHint)
 	}
 	slog.DebugContext(ctx, "tool result filtered",
 		slog.String("server", f.server), slog.String("tool", tool),
 		slog.Int("documents", run.documents),
 		slog.Int("bytes_before", run.before), slog.Int("bytes_after", run.after))
 	return &copied, nil
+}
+
+// nullHint は、式が null を返したときに添える、結果 doc の形の説明を返す。
+func (f *resultFilter) nullHint(doc *jmespath.Document) string {
+	return fmt.Sprintf("%s returned null. The result is %s.", f.argument, doc.Describe())
 }
 
 func resultTooLargeError(size int) error {
@@ -495,7 +542,12 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 			continue
 		}
 		if len(text.Text) > maxResultFilterBytes {
-			// 大きすぎるテキストは、複製する前に断る。
+			if !startsAsJSON(text.Text) {
+				// JSON でないテキスト（"[INFO] ..." で始まるログなど）は、大きくても
+				// そのまま返す。
+				continue
+			}
+			// 大きすぎる JSON は、複製する前に断る。
 			return resultTooLargeError(len(text.Text))
 		}
 		result, ok, err := r.filter([]byte(text.Text))
@@ -536,15 +588,42 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 		return err
 	}
 	r.structured = out
+	if string(out) == "null" {
+		r.structuredNullOf = r.last
+	}
 	// テキストと structuredContent はキーの順序や数値の表記が違うことがあるので、
 	// バイト列ではなく値で比べる。
 	inText := slices.ContainsFunc(r.texts, func(text []byte) bool {
 		return jmespath.Equal(text, out)
 	})
-	if !inText {
-		result.Content = append(result.Content, &mcp.TextContent{Text: string(out)})
+	if inText {
+		return nil
 	}
+	// structuredContent は、ここへ届くまでに数値が float64 に丸められていることがある
+	// （MCP バックエンドの結果は、SDK が structuredContent を any に復号する）。丸めれば
+	// 同じ値になるテキストがあれば、同じ内容とみなして、桁を失っていないテキスト側の結果を
+	// 使う。別の内容として扱うと、正しい ID のテキストの横に、丸めた ID のテキストを足して
+	// しまう。
+	for _, text := range r.texts {
+		if equalAsFloats(text, out) {
+			r.structured = text
+			return nil
+		}
+	}
+	result.Content = append(result.Content, &mcp.TextContent{Text: string(out)})
 	return nil
+}
+
+// equalAsFloats は、2 つの JSON が、数値を float64 に丸めれば同じ値になるかを返す。
+func equalAsFloats(a, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	// map のキーは Marshal が並べ替えるので、キーの順序は問わない。
+	normalizedA, errA := json.Marshal(x)
+	normalizedB, errB := json.Marshal(y)
+	return errA == nil && errB == nil && bytes.Equal(normalizedA, normalizedB)
 }
 
 // structuredResult は式の結果 out を structuredContent に載せる形で返す。
@@ -585,6 +664,25 @@ func structuredContentJSON(structured any) ([]byte, error) {
 func startsLikeJSONContainer(text string) bool {
 	trimmed := strings.TrimLeft(text, " \t\r\n")
 	return strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
+}
+
+// jsonProbeBytes は、大きすぎるテキストが JSON かを確かめるために読む、先頭の長さ。
+const jsonProbeBytes = 64 << 10
+
+// startsAsJSON は、text の先頭（jsonProbeBytes まで）が JSON として読めるかを返す。
+// 上限を超えるテキストの全体を読まずに、JSON（大きすぎるので断る）と、JSON に見える
+// 文字で始まるだけの文章（そのまま返す）を分けるために使う。
+func startsAsJSON(text string) bool {
+	head := text[:min(len(text), jsonProbeBytes)]
+	dec := json.NewDecoder(strings.NewReader(head))
+	for {
+		if _, err := dec.Token(); err != nil {
+			// 構文の誤りなら JSON ではない。それ以外（先頭だけを読んだための途中終了）は
+			// JSON とみなす。
+			var syntax *json.SyntaxError
+			return !errors.As(err, &syntax)
+		}
+	}
 }
 
 // evaluationError は、バックエンドの呼び出しは成功したが式を評価できなかったことを

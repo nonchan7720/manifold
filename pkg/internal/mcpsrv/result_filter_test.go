@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +101,16 @@ func newResultFilterBackend(t *testing.T, cfg *config.ResultFilterConfig) *resul
 		return &mcp.CallToolResult{
 			Content:           []mcp.Content{&mcp.TextContent{Text: `{"summary": "ok"}`}},
 			StructuredContent: json.RawMessage(`{"items": [1, 2]}`),
+		}
+	})
+	// バックエンドの SDK を通った結果のように、structuredContent の数値だけが float64 に
+	// 丸められている（テキストは 9007199254740993 のまま）。
+	b.add(&mcp.Tool{Name: "rounded_structured"}, func() *mcp.CallToolResult {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: `{"id": 9007199254740993, "name": "x"}`},
+			},
+			StructuredContent: map[string]any{"id": float64(9007199254740992), "name": "x"},
 		}
 	})
 	b.add(&mcp.Tool{Name: "plain_text"}, textResult("just some text"))
@@ -453,6 +464,72 @@ func TestResultFilterMiddleware_ToolsList_ShadowsExistingArgument(t *testing.T) 
 	require.Empty(t, logs.String())
 }
 
+// 引数を足しても、input schema のほかの制約を壊さない。
+func TestResultFilterMiddleware_ToolsList_KeepsSchemaConstraints(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+	handler := func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return textResult(`{"id": 1}`)(), nil
+	}
+	id := map[string]any{"type": "integer"}
+	theirs := map[string]any{"type": "string"}
+	// 同じ名前の引数を持つが、required は無い。
+	srv.AddTool(&mcp.Tool{Name: "shadow_without_required", InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"_jmespath": theirs},
+	}}, handler)
+	// 引数の数に上限・下限がある。
+	srv.AddTool(&mcp.Tool{Name: "limited", InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"id": id},
+		"required": []any{"id"}, "minProperties": 1, "maxProperties": 1,
+	}}, handler)
+	// 同じ名前の引数を置き換えるだけなら、引数の数は変わらない。
+	srv.AddTool(&mcp.Tool{Name: "limited_shadow", InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"id": id, "_jmespath": theirs},
+		"maxProperties": 2,
+	}}, handler)
+	srv.AddReceivingMiddleware(
+		newResultFilterMiddleware("test", &config.ResultFilterConfig{Enabled: true}, false),
+	)
+	cs := connectTestClient(t, t.Context(), srv)
+	tools := listedTools(t, cs)
+	schemaOf := func(tool string) map[string]any {
+		schema, ok := tools[tool].InputSchema.(map[string]any)
+		require.True(t, ok)
+		require.Contains(t, toolProperties(t, tools[tool]), "_jmespath")
+		return schema
+	}
+
+	// required が無ければ、足さない（"required": null は不正なスキーマ）。
+	require.NotContains(t, schemaOf("shadow_without_required"), "required")
+
+	// 足した引数の分だけ上限を広げる。下限と required は変えない。
+	limited := schemaOf("limited")
+	require.EqualValues(t, 2, limited["maxProperties"])
+	require.EqualValues(t, 1, limited["minProperties"])
+	require.Equal(t, []any{"id"}, limited["required"])
+	require.EqualValues(t, 2, schemaOf("limited_shadow")["maxProperties"])
+}
+
+func TestAllowOneMoreProperty(t *testing.T) {
+	for _, limit := range []any{1, int64(1), uint64(1), float64(1), json.Number("1")} {
+		schema := map[string]any{"maxProperties": limit}
+		allowOneMoreProperty(schema)
+		require.EqualValues(t, 2, schema["maxProperties"], "%T", limit)
+	}
+	// 整数でない値や、無いものには触らない。
+	for _, schema := range []map[string]any{
+		{}, {"maxProperties": 1.5}, {"maxProperties": "1"}, {"maxProperties": -1}, {"maxProperties": nil},
+	} {
+		before := maps.Clone(schema)
+		allowOneMoreProperty(schema)
+		require.Equal(t, before, schema)
+	}
+}
+
 func TestResultFilterMiddleware_Call(t *testing.T) {
 	b := newResultFilterBackend(t, allResultFilterFeatures())
 	cs := connectTestClient(t, t.Context(), b.srv)
@@ -538,6 +615,17 @@ func TestResultFilterMiddleware_Call(t *testing.T) {
 		require.JSONEq(t, `{"result":[1,2]}`, structuredJSON(t, res))
 	})
 
+	// 丸めれば同じ値になるなら同じ内容なので、丸めた ID のテキストを足さない。
+	t.Run(
+		"structuredContent rounded to float64 is not returned as another text",
+		func(t *testing.T) {
+			res := callTool(t, cs, "rounded_structured", map[string]any{"_jmespath": "id"})
+			require.Equal(t, []string{"9007199254740993"}, contentTexts(t, res))
+			res = callTool(t, cs, "rounded_structured", map[string]any{"_jmespath": "{id: id}"})
+			require.Equal(t, []string{`{"id":9007199254740993}`}, contentTexts(t, res))
+		},
+	)
+
 	t.Run("every JSON text is filtered on its own", func(t *testing.T) {
 		res := callTool(t, cs, "per_item", map[string]any{"_jmespath": "{id: id, name: name}"})
 		require.Equal(t, []string{`{"id":1,"name":"a"}`, "a note", `{"id":2,"name":"b"}`},
@@ -573,6 +661,14 @@ func TestResultFilterMiddleware_Call(t *testing.T) {
 		res = callTool(t, cs, "structured", map[string]any{"_jmespath": "issues[].id"})
 		require.Equal(t, []string{"null", hint}, contentTexts(t, res))
 		require.JSONEq(t, `{"result":null,"hint":"`+hint+`"}`, structuredJSON(t, res))
+
+		// テキストと structuredContent が別の内容なら、それぞれの形を伝える。
+		res = callTool(t, cs, "different_documents", map[string]any{"_jmespath": "missing"})
+		require.Equal(t, []string{
+			"null", "_jmespath returned null. The result is an object with keys: summary.",
+		}, contentTexts(t, res))
+		require.JSONEq(t, `{"result":null,"hint":"_jmespath returned null. `+
+			`The result is an object with keys: items."}`, structuredJSON(t, res))
 	})
 
 	t.Run("an empty or null expression is removed and nothing is filtered", func(t *testing.T) {
@@ -745,6 +841,98 @@ func TestResultFilterRun_ResultTooLarge(t *testing.T) {
 	require.Zero(t, run.documents)
 }
 
+// 上限を超えるテキストは、JSON なら断り、JSON に見える文字で始まるだけの文章ならそのまま返す
+// （上限の内のテキストと同じ扱い）。
+func TestResultFilterRun_TextOverTheLimit(t *testing.T) {
+	query, err := jmespath.Compile("@", jmespath.Features{})
+	require.NoError(t, err)
+	padding := strings.Repeat("x", maxResultFilterBytes)
+
+	t.Run("a log that starts like JSON is kept", func(t *testing.T) {
+		run := &resultFilterRun{ctx: t.Context(), query: query}
+		content := []mcp.Content{&mcp.TextContent{Text: "[INFO] started\n" + padding}}
+		out := slices.Clone(content)
+		require.NoError(t, run.filterTexts(content, out))
+		require.Same(t, content[0], out[0])
+		require.Zero(t, run.documents)
+	})
+
+	t.Run("JSON is rejected", func(t *testing.T) {
+		run := &resultFilterRun{ctx: t.Context(), query: query}
+		content := []mcp.Content{&mcp.TextContent{Text: `{"log": "` + padding + `"}`}}
+		err := run.filterTexts(content, slices.Clone(content))
+		require.ErrorContains(t, err, "the result is too large to filter")
+	})
+}
+
+func TestStartsAsJSON(t *testing.T) {
+	long := `{"items": [` + strings.Repeat(`{"id": 1, "title": "a title"}, `, jsonProbeBytes/16)
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"an object", `{"a": 1}`, true},
+		{"an array", ` [1, "two", {"three": null}]`, true},
+		{"cut in the middle", `{"a": [1, 2`, true},
+		{"cut inside a string", `{"a": "unterminated`, true},
+		{"longer than the probe", long, true},
+		{"a log line", "[INFO] started", false},
+		{"a bracketed word", "[ok]", false},
+		{"a template", "{name} is ready", false},
+		{"single quotes", `{'a': 1}`, false},
+		{"a missing comma", `[1 2]`, false},
+		{"a missing colon", `{"a" 1}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, startsAsJSON(tt.text))
+		})
+	}
+}
+
+// structuredContent の数値が float64 に丸められていても（MCP バックエンドの結果は SDK が
+// any に復号する）、丸めれば同じ値になるテキストがあれば、桁を失っていないテキストの結果を
+// structuredContent にも使い、丸めた値のテキストは足さない。
+func TestResultFilterRun_RoundedStructuredContent(t *testing.T) {
+	apply := func(t *testing.T, expression, text string, structured any) (*resultFilterRun, []mcp.Content) {
+		t.Helper()
+		query, err := jmespath.Compile(expression, jmespath.Features{})
+		require.NoError(t, err)
+		run := &resultFilterRun{ctx: t.Context(), query: query}
+		result := &mcp.CallToolResult{
+			Content:           []mcp.Content{&mcp.TextContent{Text: text}},
+			StructuredContent: structured,
+		}
+		copied := *result
+		copied.Content = slices.Clone(result.Content)
+		require.NoError(t, run.filterTexts(result.Content, copied.Content))
+		require.NoError(t, run.filterStructured(&copied))
+		return run, copied.Content
+	}
+
+	t.Run("the precise text result is used", func(t *testing.T) {
+		run, content := apply(t, "{id: id}", `{"name": "x", "id": 9007199254740993}`,
+			map[string]any{"id": float64(9007199254740992), "name": "x"})
+		require.Equal(t, `{"id":9007199254740993}`, string(run.structured))
+		require.Len(t, content, 1)
+	})
+
+	t.Run("a different value is still another text", func(t *testing.T) {
+		run, content := apply(t, "id", `{"id": 1}`, map[string]any{"id": float64(2)})
+		require.Equal(t, "2", string(run.structured))
+		require.Len(t, content, 2)
+	})
+}
+
+func TestEqualAsFloats(t *testing.T) {
+	require.True(t, equalAsFloats([]byte(`9007199254740993`), []byte(`9007199254740992`)))
+	require.True(t, equalAsFloats([]byte(`{"a":1,"b":[1.0]}`), []byte(`{"b":[1],"a":1e0}`)))
+	require.False(t, equalAsFloats([]byte(`1`), []byte(`2`)))
+	require.False(t, equalAsFloats([]byte(`{"a":1}`), []byte(`{"a":1,"b":2}`)))
+	require.False(t, equalAsFloats([]byte(`nope`), []byte(`nope`)))
+}
+
 // バックエンドが同じ JSON をテキストと structuredContent の両方に入れているときは、読み込みと
 // 評価を 1 度で済ませる。
 func TestResultFilterRun_ReusesTheTextResult(t *testing.T) {
@@ -772,7 +960,8 @@ func TestStructuredResult(t *testing.T) {
 	require.JSONEq(t, `{"id":1}`, string(structuredResult([]byte(`{"id":1}`), "a hint")))
 	// それ以外は包む。
 	require.JSONEq(t, `{"result":[1,2]}`, string(structuredResult([]byte(`[1,2]`), "")))
-	require.JSONEq(t, `{"result":12345678901234567890}`,
+	// 大きな整数は桁を保つ（JSONEq は float64 で比べるので、文字列で確かめる）。
+	require.Equal(t, `{"result":12345678901234567890}`,
 		string(structuredResult([]byte(`12345678901234567890`), "")))
 	require.JSONEq(t, `{"result":null,"hint":"a \"hint\""}`,
 		string(structuredResult([]byte(`null`), `a "hint"`)))

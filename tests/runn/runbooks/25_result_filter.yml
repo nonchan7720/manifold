@@ -227,7 +227,9 @@ steps:
       && rpc.result.isError != true
       && rpc.result.content[0].text == '"doggie"'
   authz_denies_before_the_filter:
-    desc: "A denied tool stays denied whatever the expression"
+    # 不正な式を送る。認可が先なら拒否のエラーが返り、式の検証が先に動くようになると
+    # isError の結果（rpc.result）が返るので、順序が変わればこのテストが落ちる。
+    desc: "A denied tool is denied before the expression is looked at (an invalid one is not reported)"
     req:
       /mcp/petstore:
         post:
@@ -235,7 +237,7 @@ steps:
             <<: [*mcp, *readers]
           body:
             application/json:
-              {jsonrpc: "2.0", id: 41, method: tools/call, params: {name: findpetsbytags, arguments: {tags: [a], _jmespath: "items[].id"}}}
+              {jsonrpc: "2.0", id: 41, method: tools/call, params: {name: findpetsbytags, arguments: {tags: [a], _jmespath: "items["}}}
     test: |
       let rpc = fromJSON(trimPrefix(filter(split(current.res.rawBody, "\n"), hasPrefix(#, "data:"))[0], "data:"));
       rpc.result == nil
