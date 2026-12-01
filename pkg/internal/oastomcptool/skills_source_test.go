@@ -158,7 +158,12 @@ func TestSkillRefReader_LimitsBytesRead(t *testing.T) {
 	_, err := source.skillRefReader()(t.Context(), "big.md", 10)
 	require.ErrorContains(t, err, "exceeds the remaining 10 byte limit")
 	var fe *skills.FetchError
-	require.NotErrorAs(t, err, &fe, "an oversized $ref is a spec error, not a transient fetch error")
+	require.NotErrorAs(
+		t,
+		err,
+		&fe,
+		"an oversized $ref is a spec error, not a transient fetch error",
+	)
 	require.Less(t, written.Load(), int64(64<<20), "the body must not be read in full")
 
 	// ローカルファイルも同じ。
@@ -198,7 +203,11 @@ func TestSkillRefReader_AbsoluteRefCannotReachPrivateNetwork(t *testing.T) {
 	_, err := read(t.Context(), internal.URL+"/x.md", skills.MaxTotalSize)
 	require.ErrorContains(t, err, "not allowed")
 	// スキームを省いた別オリジンへの相対参照も同じ。
-	_, err = read(t.Context(), "//"+strings.TrimPrefix(internal.URL, "http://")+"/x.md", skills.MaxTotalSize)
+	_, err = read(
+		t.Context(),
+		"//"+strings.TrimPrefix(internal.URL, "http://")+"/x.md",
+		skills.MaxTotalSize,
+	)
 	require.ErrorContains(t, err, "not allowed")
 	// ローカルファイルの spec の絶対 URL も同じ。
 	local := &SpecSource{SpecPath: filepath.Join(t.TempDir(), "openapi.yaml")}

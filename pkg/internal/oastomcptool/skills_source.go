@@ -161,8 +161,7 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 
 // unwrapURLError は *url.Error の URL（クエリに秘匿値を含み得る）を落とし、原因だけにする。
 func unwrapURLError(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
 		return ue.Err
 	}
 	return err

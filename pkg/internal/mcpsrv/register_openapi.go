@@ -96,8 +96,11 @@ func RegisterOpenAPI(
 	case errors.As(err, &fetchErr):
 		// $ref のリモート取得の失敗は一時的。ツールは通常どおり登録し、スキルだけ見送る。
 		// リフレッシュのループが次回再試行する。エラーの文面は $ref のクエリなどを含まない。
-		slog.WarnContext(ctx, "skills are not served: fetching a skill $ref failed; will retry on refresh",
-			slog.String("error", err.Error()))
+		slog.WarnContext(
+			ctx,
+			"skills are not served: fetching a skill $ref failed; will retry on refresh",
+			slog.String("error", err.Error()),
+		)
 		registry.setSkillsPending()
 	case err != nil:
 		return nil, err

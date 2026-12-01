@@ -398,9 +398,9 @@ func TestOpenAPISkills_RefreshRemovingAllSkillsKeepsMethods(t *testing.T) {
 	cs := skillsClient(t, url, "")
 	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
 
-	start := strings.Index(skillsTestSpec, "x-mcp:")
-	end := strings.Index(skillsTestSpec, "paths:")
-	writeFile(t, spec, skillsTestSpec[:start]+skillsTestSpec[end:])
+	head, rest, _ := strings.Cut(skillsTestSpec, "x-mcp:")
+	_, tail, _ := strings.Cut(rest, "paths:")
+	writeFile(t, spec, head+"paths:"+tail)
 	refreshed, err := s.refreshServer(context.Background(), "petstore")
 	require.NoError(t, err)
 	require.True(t, refreshed)

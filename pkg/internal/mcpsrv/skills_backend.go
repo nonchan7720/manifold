@@ -266,7 +266,9 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 				copied.Resources = make([]*mcp.Resource, len(list.Resources))
 				for i, r := range list.Resources {
 					if r == nil {
-						return nil, errInvalidBackendResponse("resources/list contains a null resource")
+						return nil, errInvalidBackendResponse(
+							"resources/list contains a null resource",
+						)
 					}
 					rc := *r
 					rc.URI = mapper.outbound(r.URI)
@@ -285,7 +287,10 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 				// 展開後の URI が resources/read の inbound で上流の URI に戻るよう、
 				// skill:// のテンプレートにも接頭辞を付ける。他のスキームは変えない。
 				copied := *list
-				copied.ResourceTemplates = make([]*mcp.ResourceTemplate, len(list.ResourceTemplates))
+				copied.ResourceTemplates = make(
+					[]*mcp.ResourceTemplate,
+					len(list.ResourceTemplates),
+				)
 				for i, t := range list.ResourceTemplates {
 					if t == nil {
 						return nil, errInvalidBackendResponse(
@@ -320,7 +325,9 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 				copied.Contents = make([]*mcp.ResourceContents, len(read.Contents))
 				for i, c := range read.Contents {
 					if c == nil {
-						return nil, errInvalidBackendResponse("resources/read contains a null content")
+						return nil, errInvalidBackendResponse(
+							"resources/read contains a null content",
+						)
 					}
 					cc := *c
 					cc.URI = mapper.outbound(c.URI)
@@ -337,7 +344,10 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 // errInvalidBackendResponse は上流の応答が仕様に反している（null の要素など）ことを表すエラー。
 // 外部から来る応答で panic しないために、要素を触る前に返す。
 func errInvalidBackendResponse(msg string) error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "invalid backend response: " + msg}
+	return &jsonrpc.Error{
+		Code:    jsonrpc.CodeInternalError,
+		Message: "invalid backend response: " + msg,
+	}
 }
 
 // withReadResourceURI は resources/read のリクエスト req の URI だけを uri にした複製を返す。

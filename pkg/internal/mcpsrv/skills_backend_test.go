@@ -132,7 +132,11 @@ func TestMCPBackendSkills_PassThroughWithPrefix(t *testing.T) {
 	// 上流が付けた項目は落とさない。
 	require.Equal(t, "kept", entry["frontmatter"].(map[string]any)["x-extra"])
 	// 数値は丸めずに転送する（float64 にすると 9007199254740992 になる）。
-	require.Equal(t, json.Number("9007199254740993"), entry["frontmatter"].(map[string]any)["x-build"])
+	require.Equal(
+		t,
+		json.Number("9007199254740993"),
+		entry["frontmatter"].(map[string]any)["x-build"],
+	)
 	resources := entry["resources"].([]any)
 	require.Equal(t, skillURI, resources[0].(map[string]any)["uri"])
 	require.Equal(t, formsURI, resources[1].(map[string]any)["uri"])
@@ -179,7 +183,10 @@ func TestMCPBackendSkills_PassThroughWithPrefix(t *testing.T) {
 		[]string{"skill://backend/pdf-processing/{file}", "github://o/r/{path}"},
 		templates,
 	)
-	read, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "skill://backend/pdf-processing/other.md"})
+	read, err = cs.ReadResource(
+		ctx,
+		&mcp.ReadResourceParams{URI: "skill://backend/pdf-processing/other.md"},
+	)
 	require.NoError(t, err)
 	require.Equal(t, "template body of skill://pdf-processing/other.md", read.Contents[0].Text)
 	require.Equal(t, "skill://backend/pdf-processing/other.md", read.Contents[0].URI)
@@ -195,11 +202,24 @@ func TestBackendSkillURIsMiddleware_NullElements(t *testing.T) {
 	}
 	require.ErrorContains(t, call(authzMethodResourcesList, &mcp.ListResourcesRequest{},
 		&mcp.ListResourcesResult{Resources: []*mcp.Resource{nil}}), "null resource")
-	require.ErrorContains(t, call(authzMethodResourcesTemplatesList, &mcp.ListResourceTemplatesRequest{},
-		&mcp.ListResourceTemplatesResult{ResourceTemplates: []*mcp.ResourceTemplate{nil}}), "null template")
-	require.ErrorContains(t, call(authzMethodResourcesRead,
-		&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "skill://backend/a/SKILL.md"}},
-		&mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{nil}}), "null content")
+	require.ErrorContains(
+		t,
+		call(
+			authzMethodResourcesTemplatesList,
+			&mcp.ListResourceTemplatesRequest{},
+			&mcp.ListResourceTemplatesResult{
+				ResourceTemplates: []*mcp.ResourceTemplate{nil},
+			},
+		),
+		"null template",
+	)
+	require.ErrorContains(t, call(
+		authzMethodResourcesRead,
+		&mcp.ReadResourceRequest{
+			Params: &mcp.ReadResourceParams{URI: "skill://backend/a/SKILL.md"},
+		},
+		&mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{nil}},
+	), "null content")
 }
 
 // 上流が Skills 拡張を宣言していなければ、skills/list は空、skills/get は invalid params。

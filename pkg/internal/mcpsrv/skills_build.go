@@ -58,8 +58,7 @@ func BuildSkills(
 ) ([]SkillBundle, error) {
 	bundles, err := buildSkills(ctx, registry, source, toolsCfg, catalog)
 	if err != nil {
-		var fetchErr *skills.FetchError
-		if errors.As(err, &fetchErr) {
+		if _, ok := errors.AsType[*skills.FetchError](err); ok {
 			return nil, err
 		}
 		return nil, &skillsError{err: err}
