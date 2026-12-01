@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,4 +137,100 @@ x-mcp:
 paths: {}
 `), 0o600))
 	return path
+}
+
+func TestSkillRefReader_LimitsBytesRead(t *testing.T) {
+	t.Setenv("TEST", "true")
+	var written atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		chunk := bytes.Repeat([]byte("x"), 1<<20)
+		for range 512 { // 上限を無視して全部読むなら 512 MiB を送らせられる。
+			n, err := w.Write(chunk)
+			written.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	source := &SpecSource{SpecPath: ts.URL + "/openapi.yaml"}
+	_, err := source.skillRefReader()(t.Context(), "big.md", 10)
+	require.ErrorContains(t, err, "exceeds the remaining 10 byte limit")
+	var fe *skills.FetchError
+	require.NotErrorAs(t, err, &fe, "an oversized $ref is a spec error, not a transient fetch error")
+	require.Less(t, written.Load(), int64(64<<20), "the body must not be read in full")
+
+	// ローカルファイルも同じ。
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.md"), []byte("0123456789ab"), 0o600))
+	local := &SpecSource{SpecPath: filepath.Join(dir, "openapi.yaml")}
+	_, err = local.skillRefReader()(t.Context(), "a.md", 11)
+	require.ErrorContains(t, err, "exceeds the remaining 11 byte limit")
+	raw, err := local.skillRefReader()(t.Context(), "a.md", 12)
+	require.NoError(t, err)
+	require.Equal(t, "0123456789ab", string(raw))
+}
+
+// spec 内の絶対 URL の $ref は、SKIP_SECURE_CLIENT でも内部ネットワークへ接続しない。
+func TestSkillRefReader_AbsoluteRefCannotReachPrivateNetwork(t *testing.T) {
+	t.Setenv("TEST", "true")
+	t.Setenv("SKIP_SECURE_CLIENT", "true")
+	var hits atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("internal secret"))
+	}))
+	t.Cleanup(internal.Close)
+	specServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect.md":
+			http.Redirect(w, r, internal.URL+"/x.md", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("same origin"))
+		}
+	}))
+	t.Cleanup(specServer.Close)
+	source := &SpecSource{SpecPath: specServer.URL + "/api/openapi.yaml"}
+	read := source.skillRefReader()
+
+	// 絶対 URL（別オリジン）: 拒否される。
+	_, err := read(t.Context(), internal.URL+"/x.md", skills.MaxTotalSize)
+	require.ErrorContains(t, err, "not allowed")
+	// スキームを省いた別オリジンへの相対参照も同じ。
+	_, err = read(t.Context(), "//"+strings.TrimPrefix(internal.URL, "http://")+"/x.md", skills.MaxTotalSize)
+	require.ErrorContains(t, err, "not allowed")
+	// ローカルファイルの spec の絶対 URL も同じ。
+	local := &SpecSource{SpecPath: filepath.Join(t.TempDir(), "openapi.yaml")}
+	_, err = local.skillRefReader()(t.Context(), internal.URL+"/x.md", skills.MaxTotalSize)
+	require.ErrorContains(t, err, "not allowed")
+	require.Zero(t, hits.Load(), "the private server must not be reached")
+
+	// spec と同じオリジンの相対 $ref は、spec と同じクライアントで取得できる。
+	raw, err := read(t.Context(), "skills/a.md", skills.MaxTotalSize)
+	require.NoError(t, err)
+	require.Equal(t, "same origin", string(raw))
+	// 同じオリジンからのリダイレクトでも、別オリジンへは出ない。
+	_, err = read(t.Context(), "../redirect.md", skills.MaxTotalSize)
+	require.ErrorContains(t, err, "different origin")
+	require.Zero(t, hits.Load())
+}
+
+// 取得失敗のエラーに、$ref の URL のクエリ（署名付き URL の秘匿値）を出さない。
+func TestSkillRefReader_FetchErrorRedactsQuery(t *testing.T) {
+	t.Setenv("TEST", "true")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	source := &SpecSource{SpecPath: ts.URL + "/openapi.yaml"}
+	_, err := source.skillRefReader()(t.Context(), "a.md?token=s3cret", 100)
+	var fe *skills.FetchError
+	require.ErrorAs(t, err, &fe)
+	require.NotContains(t, err.Error(), "s3cret")
+
+	ts.Close()
+	_, err = source.skillRefReader()(t.Context(), "a.md?token=s3cret", 100)
+	require.ErrorAs(t, err, &fe)
+	require.NotContains(t, err.Error(), "s3cret")
 }

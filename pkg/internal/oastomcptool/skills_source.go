@@ -2,11 +2,17 @@ package oastomcptool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/n-creativesystem/go-packages/lib/trace"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/skills"
 )
 
@@ -40,22 +46,137 @@ func (s *SpecSource) ResolveSkills(
 // 相対 $ref を URL として解決して取得し、ファイルなら spec のあるディレクトリからの
 // パスとして読む。configmap:// の spec は、キーにディレクトリが無く相対 $ref を解決できないので、
 // $ref を使えない。
+//
+// 読み込みは limit バイトまでに抑える（全体を読んでから判定しない）。
 func (s *SpecSource) skillRefReader() skills.RefReader {
-	return func(ctx context.Context, ref string) ([]byte, error) {
+	return func(ctx context.Context, ref string, limit int64) (_ []byte, rErr error) {
+		ctx = trace.StartSpan(ctx, "oastomcptool/readSkillRef")
+		defer func() { trace.EndSpan(ctx, rErr) }()
+
 		target, err := resolveSkillRef(s.SpecPath, ref)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := FetchSpecBytes(ctx, target)
-		if err != nil {
-			return nil, fmt.Errorf("read $ref %q: %w", ref, err)
+		if !isHTTPURL(target) {
+			raw, err := readFileLimited(target, limit)
+			if err != nil {
+				return nil, fmt.Errorf("read $ref %q: %w", ref, err)
+			}
+			return raw, nil
 		}
-		if len(raw) > skills.MaxTotalSize {
-			return nil, fmt.Errorf("$ref %q: %d bytes exceeds the %d byte limit",
-				ref, len(raw), skills.MaxTotalSize)
+		raw, err := fetchLimited(ctx, s.skillRefClient(target), target, limit)
+		switch {
+		case errors.Is(err, errRefTooLarge):
+			return nil, fmt.Errorf("$ref %q: exceeds the remaining %d byte limit",
+				redactRef(target), limit)
+		case err != nil:
+			return nil, &skills.FetchError{Ref: redactRef(target), Err: unwrapURLError(err)}
 		}
 		return raw, nil
 	}
+}
+
+var errRefTooLarge = errors.New("$ref exceeds the size limit")
+
+func isHTTPURL(u string) bool {
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")
+}
+
+// skillRefClient は target（http(s) の URL）の取得に使うクライアントを返す。
+//
+// $ref の宛先は spec の作者が決めるので、運用者が設定した URL 向けのクライアントを
+// そのまま使うと、SKIP_SECURE_CLIENT で IP フィルタが外れた環境で内部ネットワークの内容を
+// resources/read で返し得る（SSRF）。そこで次のように分ける。
+//
+//   - spec と同じオリジン（スキーム・ホスト・ポート）の相対 $ref: 運用者が spec の取得先として
+//     選んだオリジンなので、spec 自体と同じクライアントで取得する（クラスタ内のプライベートな
+//     spec サーバーでも使える）。リダイレクトは同じオリジン内に限る。
+//   - それ以外（spec 内の絶対 URL、別オリジンになる "//host/..." など）: StrictHTTPClient。
+//     SKIP_SECURE_CLIENT でも無効にできず、プライベート・ループバック・リンクローカルへは
+//     接続しない。
+func (s *SpecSource) skillRefClient(target string) *http.Client {
+	specURL, err1 := url.Parse(s.SpecPath)
+	targetURL, err2 := url.Parse(target)
+	if err1 != nil || err2 != nil || !isHTTPURL(s.SpecPath) || !sameOrigin(specURL, targetURL) {
+		return client.StrictHTTPClient()
+	}
+	c := client.HTTPClient()
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if !sameOrigin(specURL, req.URL) {
+			return errors.New("redirect to a different origin is not allowed for a skill $ref")
+		}
+		return nil
+	}
+	return c
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+// fetchLimited は c で target を GET し、limit バイトまでを読む。超えるなら errRefTooLarge。
+func fetchLimited(ctx context.Context, c *http.Client, target string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close() //nolint: errcheck
+	if res.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP error: %s", res.Status)
+	}
+	return readLimited(res.Body, limit)
+}
+
+func readFileLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path) //nolint: gosec // spec の作者（運用者の設定した spec）が指す相対パス
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint: errcheck
+	raw, err := readLimited(f, limit)
+	if errors.Is(err, errRefTooLarge) {
+		return nil, fmt.Errorf("file exceeds the remaining %d byte limit", limit)
+	}
+	return raw, err
+}
+
+// readLimited は r を limit バイトまで読む。それを超える内容があれば errRefTooLarge。
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, errRefTooLarge
+	}
+	return raw, nil
+}
+
+// unwrapURLError は *url.Error の URL（クエリに秘匿値を含み得る）を落とし、原因だけにする。
+func unwrapURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// redactRef は $ref のクエリ・フラグメント・ユーザー情報を落とす（署名付き URL などの秘匿値を
+// ログやエラーに出さないため）。
+func redactRef(ref string) string {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
 }
 
 // resolveSkillRef は spec の場所 specPath を基準に ref を取得先（ファイルパスか http(s) の URL）にする。

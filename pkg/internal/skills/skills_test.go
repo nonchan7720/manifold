@@ -123,7 +123,7 @@ func TestParseDeclarations_Invalid(t *testing.T) {
 }
 
 func mapReader(files map[string]string) RefReader {
-	return func(_ context.Context, ref string) ([]byte, error) {
+	return func(_ context.Context, ref string, _ int64) ([]byte, error) {
 		s, ok := files[ref]
 		if !ok {
 			return nil, errors.New("not found: " + ref)
@@ -237,6 +237,33 @@ func TestRender_Limits(t *testing.T) {
 	big := []ResourceFile{{Path: "big.bin", Content: bytes.Repeat([]byte("x"), MaxTotalSize)}}
 	_, err = Skill{Name: "a", Description: "d", Instructions: "x", Files: big}.Render(identityTool)
 	require.ErrorContains(t, err, "exceeds the limit")
+}
+
+// Resolve は残りの合計サイズの予算（スキルごとに MaxTotalSize から始まる）を read に渡す。
+func TestResolve_PassesRemainingBudgetToReader(t *testing.T) {
+	decls, err := ParseDeclarations(map[string]any{"skills": []any{map[string]any{
+		"name": "a", "description": "d",
+		"instructions": map[string]any{"$ref": "i.md"},
+		"files": map[string]any{
+			"a.bin": map[string]any{"$ref": "a"},
+			"b.bin": map[string]any{"$ref": "b"},
+		},
+	}, map[string]any{
+		"name": "b", "description": "d",
+		"instructions": map[string]any{"$ref": "i.md"},
+	}}})
+	require.NoError(t, err)
+	var limits []int64
+	read := func(_ context.Context, ref string, limit int64) ([]byte, error) {
+		limits = append(limits, limit)
+		return bytes.Repeat([]byte("x"), map[string]int{"i.md": 10, "a": 100, "b": 1000}[ref]), nil
+	}
+	_, err = Resolve(context.Background(), decls, read)
+	require.NoError(t, err)
+	require.Equal(t, []int64{
+		MaxTotalSize, MaxTotalSize - 10, MaxTotalSize - 110, // 1 つ目のスキル
+		MaxTotalSize, // 2 つ目のスキルは予算が戻る
+	}, limits)
 }
 
 func TestResolve_ReadError(t *testing.T) {

@@ -304,8 +304,22 @@ func NormalizeFrontmatter(m map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-// RefReader は $ref の参照先の内容を返す。
-type RefReader func(ctx context.Context, ref string) ([]byte, error)
+// RefReader は $ref の参照先の内容を返す。limit は読んでよい最大バイト数で、参照先が
+// それを超えるなら、全体を読み込まずにエラーを返す（メモリを上限で抑えるため）。
+// リモートの取得に失敗した場合は *FetchError を返す。
+type RefReader func(ctx context.Context, ref string, limit int64) ([]byte, error)
+
+// FetchError は $ref のリモート取得（ネットワーク）に失敗したことを表す。宣言や設定の誤りと
+// 違い、時間をおけば直る可能性がある。呼び出し側は、これを起動を止める理由にせず、
+// スキルだけ配信を見送って次回の取得で再試行できる。
+type FetchError struct {
+	// Ref は秘匿値（クエリ・ユーザー情報）を除いた $ref。
+	Ref string
+	Err error
+}
+
+func (e *FetchError) Error() string { return fmt.Sprintf("fetch $ref %q: %v", e.Ref, e.Err) }
+func (e *FetchError) Unwrap() error { return e.Err }
 
 // Skill は $ref を解決した、レンダリング前のスキル。
 type Skill struct {
@@ -329,6 +343,9 @@ type ResourceFile struct {
 func Resolve(ctx context.Context, decls []Declaration, read RefReader) ([]Skill, error) {
 	out := make([]Skill, 0, len(decls))
 	for _, d := range decls {
+		// 合計サイズの上限はスキルごと。残りの予算を各 read に渡し、レンダリング前に
+		// 上限を超える量をメモリに載せないようにする。
+		remaining := int64(MaxTotalSize)
 		s := Skill{
 			Name:         d.Name,
 			Description:  d.Description,
@@ -336,10 +353,11 @@ func Resolve(ctx context.Context, decls []Declaration, read RefReader) ([]Skill,
 			Instructions: d.Instructions.Text,
 		}
 		if d.Instructions.Ref != "" {
-			body, err := read(ctx, d.Instructions.Ref)
+			body, err := read(ctx, d.Instructions.Ref, remaining)
 			if err != nil {
 				return nil, fmt.Errorf("skill %q: instructions: %w", d.Name, err)
 			}
+			remaining -= int64(len(body))
 			if !utf8.Valid(body) {
 				return nil, fmt.Errorf("skill %q: instructions %q is not valid UTF-8",
 					d.Name, d.Instructions.Ref)
@@ -351,10 +369,11 @@ func Resolve(ctx context.Context, decls []Declaration, read RefReader) ([]Skill,
 			s.Instructions = string(body)
 		}
 		for _, f := range d.Files {
-			content, err := read(ctx, f.Ref)
+			content, err := read(ctx, f.Ref, remaining)
 			if err != nil {
 				return nil, fmt.Errorf("skill %q: file %q: %w", d.Name, f.Path, err)
 			}
+			remaining -= int64(len(content))
 			s.Files = append(s.Files, ResourceFile{Path: f.Path, Content: content})
 		}
 		out = append(out, s)
