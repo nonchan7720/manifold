@@ -177,7 +177,7 @@ func TestSkillRefReader_LimitsBytesRead(t *testing.T) {
 	require.Equal(t, "0123456789ab", string(raw))
 }
 
-// spec 内の絶対 URL の $ref は、SKIP_SECURE_CLIENT でも内部ネットワークへ接続しない。
+// spec と別オリジンになる $ref は、SKIP_SECURE_CLIENT でも内部ネットワークへ接続しない。
 func TestSkillRefReader_AbsoluteRefCannotReachPrivateNetwork(t *testing.T) {
 	t.Setenv("TEST", "true")
 	t.Setenv("SKIP_SECURE_CLIENT", "true")
@@ -217,6 +217,10 @@ func TestSkillRefReader_AbsoluteRefCannotReachPrivateNetwork(t *testing.T) {
 
 	// spec と同じオリジンの相対 $ref は、spec と同じクライアントで取得できる。
 	raw, err := read(t.Context(), "skills/a.md", skills.MaxTotalSize)
+	require.NoError(t, err)
+	require.Equal(t, "same origin", string(raw))
+	// 同じオリジンを指す絶対 URL も、相対 $ref と同じ扱いになる（判定は解決後のオリジン）。
+	raw, err = read(t.Context(), specServer.URL+"/skills/b.md", skills.MaxTotalSize)
 	require.NoError(t, err)
 	require.Equal(t, "same origin", string(raw))
 	// 同じオリジンからのリダイレクトでも、別オリジンへは出ない。
