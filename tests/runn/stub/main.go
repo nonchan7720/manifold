@@ -35,9 +35,12 @@ func main() {
 		_, _ = w.Write(specBytes)
 	})
 	mux.HandleFunc("GET /api/v3/pet/findByStatus", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, []map[string]any{{
-			"id": 1, "name": "doggie", "status": r.URL.Query().Get("status"),
-		}})
+		// 1 件目は問い合わせの status をそのまま返す（ゲートウェイ経由で届いたことの確認用）。
+		// 2 件目は status が違うので、条件や件数で絞る式が実際に効いたかを区別できる。
+		writeJSON(w, []map[string]any{
+			{"id": 1, "name": "doggie", "status": r.URL.Query().Get("status")},
+			{"id": 2, "name": "kitty", "status": "pending"},
+		})
 	})
 	mux.HandleFunc("GET /api/v3/pet/findByTags", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, []map[string]any{})
