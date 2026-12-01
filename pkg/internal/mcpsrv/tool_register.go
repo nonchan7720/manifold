@@ -61,6 +61,8 @@ type MCPToolRegistry struct {
 	// configured mcpServers.<name>.baseURL, or the one derived from the spec
 	// when that is unset (see BaseURL).
 	baseURL string
+	// skills are the x-mcp.skills of the spec, rendered (see BuildSkills).
+	skills []SkillBundle
 }
 
 func NewMCPToolRegistry() *MCPToolRegistry {

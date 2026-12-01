@@ -86,6 +86,12 @@ func RegisterOpenAPI(
 			return nil, fmt.Errorf(`%w (run "manifold openapi generate")`, err)
 		}
 	}
+	// x-mcp.skills（Skills over MCP）。宣言が無い spec では何もしない。
+	bundles, err := BuildSkills(ctx, registry, source, opt.toolsCfg, catalog)
+	if err != nil {
+		return nil, err
+	}
+	registry.setSkills(bundles)
 	return registry, nil
 }
 
@@ -227,7 +233,7 @@ func swagger(
 	for path, pathItem := range spec.Paths {
 		for method, operation := range pathItem.Operations() {
 			operationId := operationIDOrDerived(operation.OperationID, method, path)
-			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
+			baseToolName := toolNameForOperation(operationId)
 			if exclude(operationId, baseToolName, method, path) {
 				continue
 			}
@@ -309,7 +315,7 @@ func openapi(
 	for path, pathItem := range spec.Paths.Map() {
 		for method, operation := range pathItem.Operations() {
 			operationId := operationIDOrDerived(operation.OperationID, method, path)
-			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
+			baseToolName := toolNameForOperation(operationId)
 			if exclude(operationId, baseToolName, method, path) {
 				continue
 			}
@@ -360,6 +366,13 @@ func openapi(
 		}
 	}
 	return nil
+}
+
+// toolNameForOperation returns the tool name derived from an operation's
+// operationId (or the derived id for operations without one), before any
+// tools.overrides rename.
+func toolNameForOperation(operationID string) string {
+	return strings.ToLower(strings.ReplaceAll(operationID, " ", "_"))
 }
 
 // operationIDOrDerived returns the operation's operationId, or the

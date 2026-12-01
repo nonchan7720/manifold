@@ -43,6 +43,7 @@ flowchart TD
 - **A2A エージェントの MCP サーバー化**: [A2A（Agent2Agent）](https://a2a-protocol.org/)エージェントの Agent Card のスキルを MCP ツールとして公開。単独で公開（`agents`）することも、サービスにぶら下げる（`mcpServers.<name>.agents`。スキルはサービス自身のツールと並んで `<agent>__<skill>` のツールになる）こともできる。呼び出し元のセッション ID を A2A の `contextId` として渡し、レスポンスのコンテキストを `_meta.a2a` で返す
 - **OAuth 2.1 サーバー**: PKCE (S256) 対応の認証サーバーを内蔵。下流クライアントは DCR（RFC 7591）または Client ID Metadata Document（CIMD）で登録でき、上流の OAuth クライアントへ 1 対 1 にマッピングできる
 - **バックエンド認証方式の選択**: 静的ヘッダー（`authValue`）/ OAuth 2.0（`oauth2`）/ API キーの Token Exchange（`tokenExchange`）/ Google サービスアカウント（`googleServiceAccount`）から 1 つを選択
+- **Skills over MCP**: OpenAPI の spec に宣言した [Agent Skills](https://agentskills.io/)（`x-mcp.skills`）を、MCP の [Skills 拡張](https://modelcontextprotocol.io/seps/2640-skills-extension)（`io.modelcontextprotocol/skills`、SEP-2640）で `skill://` のリソースとして配信する。本文のツール名は `operationId` から描画し、MCP バックエンドのスキルもパススルーする
 - **MCP Apps 対応**: MCP バックエンドの [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps)（`io.modelcontextprotocol/ui`）の UI（ツールの `_meta.ui` と、`resources/list`・`resources/read` で取得する `ui://` リソース）を対応ホストへそのまま通し、非対応ホストには取り除いて返す（`mcpServers.<name>.apps`）
 - **リソースリンク対応**: ツールのレスポンスに含まれるバイナリ等（JSON レスポンス内の `format: binary` のフィールドを含む）を S3 へ保存し、ダウンロード URL（リソースリンク）として返却
 - **遅延接続（stdio）/ ステートレス接続（http）**: stdio バックエンドは初回リクエスト時に接続を確立（ゲートウェイ起動時のバックエンド依存性を排除）。http バックエンドはリクエストごとに接続を確立し、呼び出し元をまたいでセッションを共有しない
@@ -300,6 +301,36 @@ paths:
 ```
 
 未知の `kind` やキー、型の合わない値があると、その operation の `x-mcp.annotations` 全体を無視し、operation 名入りの警告ログを出します。ツールにはメソッドから決まる annotations が付きます。
+
+#### Skills over MCP（`x-mcp.skills`）
+
+「複数のツールをどう組み合わせて使うか」をツールの `description` に詰め込むと、`tools/list` が肥大化します。OpenAPI の spec のルートに `x-mcp.skills` で [Agent Skills](https://agentskills.io/) を宣言すると、Manifold が MCP の [Skills 拡張](https://modelcontextprotocol.io/seps/2640-skills-extension)（SEP-2640、`io.modelcontextprotocol/skills`）で配信します。スキルはツールではなくリソースとして公開するので、`tools/list` は増えません。
+
+```yaml
+openapi: 3.1.0
+info: { title: Petstore, version: 1.0.0 }
+x-mcp:
+  skills:
+    - name: adopt-pet                # 小文字英数と単一のハイフン、1〜64 文字
+      description: ペットを検索して注文まで進める手順   # 1〜1024 文字
+      instructions: |                # SKILL.md の本文。文字列か { $ref: ./SKILL.md }
+        1. {{tool "findPetsByStatus"}} で available を探す
+        2. {{tool "getPetById"}} で詳細を確認する
+        3. {{tool "placeOrder"}} で注文する
+      files:                         # 任意。補助ファイル: パス -> { $ref }
+        references/status.md: { $ref: ./skills/adopt-pet/status.md }
+      frontmatter:                   # 任意。frontmatter の追加項目（license・metadata など）
+        license: Apache-2.0
+```
+
+- **ツールの参照**: `instructions` の中で `{{tool "<operationId>"}}` と書くと、`tools.overrides` を適用した後の、最終的に公開するツール名に置き換わります。本文は Go の [`text/template`](https://pkg.go.dev/text/template) なので、`{{` を文字として出すには `{{"{{"}}` と書きます。存在しない `operationId`、または `tools.exclude` や `tools.include` でカタログから外れた `operationId` を参照すると、`manifold openapi generate` と起動時にエラーになります。
+- **`$ref`** は spec の場所を基準に解決します。ファイルの spec なら相対パス、http(s) の spec なら spec の URL を基準にした URL、または絶対の http(s) URL です。`configmap://` の spec では使えません（`instructions` を直接書いてください）。
+- **検証**（generate と起動時）: Agent Skills 仕様の `name` の規約、1024 文字以内で空でない `description`、相対パスとして正規なファイルのパス（`SKILL.md` は予約）、`name` と `description` を `frontmatter` に重ねて書かないこと、SEP-2640 の上限（1 スキルあたり 512 ファイル・合計 16 MiB、`SKILL.md` を含む）。宣言が不正なら、`tools.file` が無くても起動を止めます。
+- **配信するもの**: `SKILL.md` は `name`・`description`・`frontmatter` と、描画した `instructions` から組み立てます。各ファイルは `skill://<サーバー名>/<スキル名>/<パス>`（スキル自体は `.../SKILL.md`）のリソースで、`resources/read` で読めます。`skills/list` と `skills/get` は、スキルの frontmatter と、全ファイルの `sha256` の digest と size を配列で返します（ホストが検証・キャッシュできます）。`capabilities.extensions["io.modelcontextprotocol/skills"]` と `resources` は、サーバーが 1 つ以上のスキルを配信している間だけ宣言します。`x-mcp.skills` の無い spec のサーバーは変わりません。`resources/directory/read` は実装していません。
+- **生成物**: `manifold openapi generate` は `$ref` を解決し、`tools.file` に `skills` 節（instructions のテンプレート、ファイルの内容、描画後の各ファイルの digest と size）を書きます。ゲートウェイは起動時に spec も `$ref` 先も必要としません。digest は起動時に照合します。`tools.overrides`・`tools.include`・`tools.exclude` を変えて描画後のツール名が変わった場合や、ファイルを手で編集した場合は、`generated skills are stale ... (run "manifold openapi generate")` で起動に失敗します。`manifold openapi generate --check` はスキルの追加・削除・変更（`$ref` 先のファイルだけの変更も）を差分として報告し、`manifold openapi diff` は参考情報の行として並べます（スキルは API ではないので `--fail-on` には影響しません）。
+- **`tools.file` が無いとき**は、稼働中の spec からスキルを読み、`specRefresh` が spec や `$ref` 先のファイルの変更を取り込みます。
+- **MCP バックエンド**: 上流の MCP サーバーのスキルをパススルーします（`skills/list`・`skills/get`、`skill://` の URI の `resources/list`・`resources/read`）。別のサーバーのスキルと衝突しないよう、URI にサーバー名を挟み（`skill://pdf/SKILL.md` は `skill://<サーバー名>/pdf/SKILL.md`）、上流へ渡すときは元に戻します。別のスキームの URI は書き換えません。上流が拡張を宣言していなければ、`skills/list` は空の一覧を返します。
+- スキルのリソースは、MCP Apps のリソースと同じく `authz` の対象外で、エンドポイントの認証だけが掛かります。
 
 #### 破壊的変更の検出（`openapi diff`）
 
@@ -902,6 +933,7 @@ mcpServers:
 - `tools.file` と正の値の `specRefreshInterval` は排他。`tools.file` を持つサーバーは `gateway.specRefresh` の対象からも除外される — 取り直す元の spec が無いため
 - `tools.file` はローカルパスのみ指定可能。URL は拒否される
 - OpenAPI 3.x と Swagger 2.x の spec に対応する。Swagger 2.x の spec は OpenAPI 3.x に変換せず、そのまま埋め込む（`format: swagger2`）。ゲートウェイは `spec` を読むときと同じ方法でここからツールを作り直すので、`tools.file` を使わない場合と同じツールになる。`spec` を直接読む場合と同様、Swagger 2.x の `$ref` は文書内（`#/definitions/...`、`#/parameters/...`）だけを解決する。`format: swagger2` のファイルを読むには 1.26.0 以降が必要（[1.25.x 以前からのアップグレード](#125x-以前からのアップグレード)を参照）
+- `x-mcp.skills` を書くと、ファイルに `skills` 節が加わる（[Skills over MCP](#skills-over-mcpx-mcpskills) を参照）。`version` は `1` のまま。
 - 生成物ファイルには解決済みの spec がそのまま埋め込まれるため、内部ホスト名や spec 中の例示値も含まれる。公開リポジトリへコミットする前に内容を確認すること
 
 #### `mcpServers.<name>.oauth2`
@@ -1287,6 +1319,14 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### 1.27.x 以前からのアップグレード
+
+1.28.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+
+- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.27.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.28.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。spec が宣言しているスキルがファイルに無いと、`generated skills are stale` で起動に失敗します。
+- **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
+- **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
 
 ### 1.26.x 以前からのアップグレード
 
