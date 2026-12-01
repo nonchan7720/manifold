@@ -315,11 +315,11 @@ type Skill struct {
 	// Instructions は SKILL.md の本文（{{tool "..."}} を含むテンプレート）。
 	Instructions string
 	// Files は SKILL.md 以外のファイル。パスの昇順。
-	Files []File
+	Files []ResourceFile
 }
 
-// File はスキル内の 1 ファイル。
-type File struct {
+// ResourceFile はスキル内の 1 ファイル。
+type ResourceFile struct {
 	Path    string
 	Content []byte
 }
@@ -354,7 +354,7 @@ func Resolve(ctx context.Context, decls []Declaration, read RefReader) ([]Skill,
 			if err != nil {
 				return nil, fmt.Errorf("skill %q: file %q: %w", d.Name, f.Path, err)
 			}
-			s.Files = append(s.Files, File{Path: f.Path, Content: content})
+			s.Files = append(s.Files, ResourceFile{Path: f.Path, Content: content})
 		}
 		out = append(out, s)
 	}
@@ -401,7 +401,7 @@ func (s Skill) Render(tool ToolNameFunc) (*Rendered, error) {
 	r := &Rendered{Name: s.Name, Frontmatter: frontmatter}
 	r.Files = append(r.Files, newRenderedFile(SkillFile, skillMD))
 	files := slices.Clone(s.Files)
-	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(files, func(a, b ResourceFile) int { return strings.Compare(a.Path, b.Path) })
 	for _, f := range files {
 		r.Files = append(r.Files, newRenderedFile(f.Path, f.Content))
 	}

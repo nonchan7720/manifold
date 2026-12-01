@@ -129,7 +129,7 @@ func (g Generated) Skill() (Skill, error) {
 		if err != nil {
 			return Skill{}, fmt.Errorf("skill %q: file %q: %w", g.Name, f.Path, err)
 		}
-		s.Files = append(s.Files, File{Path: f.Path, Content: content})
+		s.Files = append(s.Files, ResourceFile{Path: f.Path, Content: content})
 	}
 	return s, nil
 }

@@ -211,9 +211,9 @@ func TestRender_ToolErrors(t *testing.T) {
 }
 
 func TestRender_Limits(t *testing.T) {
-	files := make([]File, MaxFiles) // SKILL.md と合わせて 513 個
+	files := make([]ResourceFile, MaxFiles) // SKILL.md と合わせて 513 個
 	for i := range files {
-		files[i] = File{Path: fmt.Sprintf("f%d.md", i), Content: []byte("x")}
+		files[i] = ResourceFile{Path: fmt.Sprintf("f%d.md", i), Content: []byte("x")}
 	}
 	_, err := Skill{
 		Name:         "a",
@@ -234,7 +234,7 @@ func TestRender_Limits(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	big := []File{{Path: "big.bin", Content: bytes.Repeat([]byte("x"), MaxTotalSize)}}
+	big := []ResourceFile{{Path: "big.bin", Content: bytes.Repeat([]byte("x"), MaxTotalSize)}}
 	_, err = Skill{Name: "a", Description: "d", Instructions: "x", Files: big}.Render(identityTool)
 	require.ErrorContains(t, err, "exceeds the limit")
 }
@@ -259,7 +259,7 @@ func TestGenerated_RoundTrip(t *testing.T) {
 		Description:  "d",
 		Frontmatter:  map[string]any{"license": "MIT", "metadata": map[string]any{"n": float64(1)}},
 		Instructions: "step {{tool \"x\"}}\r\nwith CRLF\n\n  \n",
-		Files: []File{
+		Files: []ResourceFile{
 			{Path: "plain.md", Content: []byte("# plain\n")},
 			{Path: "crlf.txt", Content: []byte("a\r\nb\r\n")},
 			{Path: "bin/data.bin", Content: []byte{0xff, 0xfe, 0x00}},
