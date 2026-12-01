@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,6 +329,65 @@ func TestOpenAPISkills_RefreshPicksUpChangedFiles(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Contains(t, read.Contents[0].Text, "changed")
+}
+
+// リモートの $ref の一時的な取得失敗は、起動を止めない。ツールは通常どおり登録し、スキルだけ
+// 見送って警告を出す。リフレッシュで取得できたらスキルを載せ、その後の失敗では配信中のスキルを残す。
+func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
+	t.Setenv("TEST", "true") // httptest (127.0.0.1) への接続を許可する。
+	var failRefs atomic.Bool
+	failRefs.Store(true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(skillsTestSpec))
+	})
+	mux.HandleFunc("/api/skills/adopt-pet/", func(w http.ResponseWriter, r *http.Request) {
+		if failRefs.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "SKILL.md") {
+			_, _ = w.Write([]byte(skillsTestBody))
+			return
+		}
+		_, _ = w.Write([]byte("# Status\n"))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	s, url := serveServers(t, skillsTestServer(ts.URL+"/api/openapi.yaml", nil), "petstore")
+	ctx := context.Background()
+
+	// 起動できて、ツールは登録済み。スキルはまだ配信しない。
+	cs := skillsClient(t, url, "")
+	tools, err := cs.ListTools(ctx, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, tools.Tools)
+	require.NotContains(t, cs.InitializeResult().Capabilities.Extensions, skills.Extension)
+	_, err = mcp.CallCustomMethod[*skillsListParams, *skillsRawResult](
+		ctx, cs, skillsMethodList, &skillsListParams{})
+	require.Error(t, err)
+
+	// 取得できない間のリフレッシュは何も変えない。
+	refreshed, err := s.refreshServer(ctx, "petstore")
+	require.NoError(t, err)
+	require.False(t, refreshed)
+
+	// 取得できるようになれば、次回のリフレッシュでスキルが載る。
+	failRefs.Store(false)
+	refreshed, err = s.refreshServer(ctx, "petstore")
+	require.NoError(t, err)
+	require.True(t, refreshed)
+	cs = skillsClient(t, url, "")
+	require.Contains(t, cs.InitializeResult().Capabilities.Extensions, skills.Extension)
+	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
+
+	// 配信中に取得が失敗しても、今のスキルは消さない。
+	failRefs.Store(true)
+	refreshed, err = s.refreshServer(ctx, "petstore")
+	require.NoError(t, err)
+	require.False(t, refreshed)
+	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
 }
 
 // 一度スキルを配信した後、リフレッシュで全スキルが消えても、広告済みのセッションに対して

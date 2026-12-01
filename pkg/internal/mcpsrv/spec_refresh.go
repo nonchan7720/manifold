@@ -45,9 +45,12 @@ func (st *openAPIServerState) adopt(
 	ctx context.Context, register *MCPToolRegistry, toolInfos []ToolInfo,
 ) {
 	st.toolInfos = toolInfos
-	st.skillsFingerprint = register.skillsFingerprint()
-	if st.skills != nil {
-		st.skills.set(ctx, register.Skills())
+	// スキルの取得に失敗した registry は、配信中のスキルをそのまま残す（取得できた次回に入れ替える）。
+	if !register.SkillsPending() {
+		st.skillsFingerprint = register.skillsFingerprint()
+		if st.skills != nil {
+			st.skills.set(ctx, register.Skills())
+		}
 	}
 	st.specHash = register.SpecHash()
 	st.spec = register.OpenAPISpec()
@@ -101,7 +104,9 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	}
 
 	newHash := register.SpecHash()
-	if newHash == baseHash && register.skillsFingerprint() == baseSkillsFP {
+	// スキルを取得できなかった間は、スキルに変更が無いものとして扱う。
+	skillsUnchanged := register.SkillsPending() || register.skillsFingerprint() == baseSkillsFP
+	if newHash == baseHash && skillsUnchanged {
 		return false, nil
 	}
 	if newHash == rejectedHash {

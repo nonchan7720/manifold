@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -26,8 +27,9 @@ type SkillBundle struct {
 }
 
 // skillsError は x-mcp.skills の組み立てに失敗したことを表す。spec の取得失敗のように
-// リフレッシュで直る一時的な失敗とは違い、spec か設定の誤りなので、起動時は
-// ツール 0 個で起動せずに止める。
+// リフレッシュで直る一時的な失敗とは違い、宣言・名前・operationId・上限・レンダリングといった
+// spec か設定の誤りなので、起動時はツール 0 個で起動せずに止める。$ref のリモート取得の失敗
+// （skills.FetchError）は一時的なので、これで包まない（BuildSkills を参照）。
 type skillsError struct{ err error }
 
 func (e *skillsError) Error() string { return e.err.Error() }
@@ -43,6 +45,10 @@ func (e *skillsError) Unwrap() error { return e.err }
 // registry は公開するツールの名前の確定に使い、toolsCfg の include / overrides を
 // 反映して {{tool "..."}} をレンダリングする。存在しない operationId や、tools.exclude・
 // tools.include で公開されない operationId を参照していたらエラーにする。
+//
+// 宣言・名前・operationId・上限・レンダリングの誤りは *skillsError にする。$ref のリモート取得の
+// 失敗は一時的なので *skills.FetchError のまま返す（errors.As で判別する）。呼び出し側は
+// ツールは登録したうえでスキルだけ見送り、次回のリフレッシュで再試行する。
 func BuildSkills(
 	ctx context.Context,
 	registry *MCPToolRegistry,
@@ -52,6 +58,10 @@ func BuildSkills(
 ) ([]SkillBundle, error) {
 	bundles, err := buildSkills(ctx, registry, source, toolsCfg, catalog)
 	if err != nil {
+		var fetchErr *skills.FetchError
+		if errors.As(err, &fetchErr) {
+			return nil, err
+		}
 		return nil, &skillsError{err: err}
 	}
 	return bundles, nil
@@ -224,6 +234,24 @@ func (r *MCPToolRegistry) setSkills(bundles []SkillBundle) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.skills = bundles
+	r.skillsPending = false
+}
+
+// setSkillsPending は、$ref の取得に失敗してスキルを組み立てられなかったことを記録する。
+// ツールは通常どおり使える。リフレッシュは、この registry を採用してもスキルの配信を
+// 入れ替えず（今のスキルを残す）、取得が通る次回に入れ替える。
+func (r *MCPToolRegistry) setSkillsPending() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.skills = nil
+	r.skillsPending = true
+}
+
+// SkillsPending は x-mcp.skills の $ref を取得できず、スキルを組み立てていないかを返す。
+func (r *MCPToolRegistry) SkillsPending() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.skillsPending
 }
 
 // Skills は spec の x-mcp.skills を組み立てたスキルを、名前順に返す。

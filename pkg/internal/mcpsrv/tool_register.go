@@ -63,6 +63,9 @@ type MCPToolRegistry struct {
 	baseURL string
 	// skills are the x-mcp.skills of the spec, rendered (see BuildSkills).
 	skills []SkillBundle
+	// skillsPending is true when the skills' $refs could not be fetched (a
+	// transient failure); the tools are registered, the skills are not.
+	skillsPending bool
 }
 
 func NewMCPToolRegistry() *MCPToolRegistry {

@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/internal/resultshape"
+	"github.com/nonchan7720/manifold/pkg/internal/skills"
 )
 
 // RegisterOpenAPI fetches and loads specPath, then builds an MCPToolRegistry
@@ -89,10 +91,19 @@ func RegisterOpenAPI(
 	}
 	// x-mcp.skills（Skills over MCP）。宣言が無い spec では何もしない。
 	bundles, err := BuildSkills(ctx, registry, source, opt.toolsCfg, catalog)
-	if err != nil {
+	var fetchErr *skills.FetchError
+	switch {
+	case errors.As(err, &fetchErr):
+		// $ref のリモート取得の失敗は一時的。ツールは通常どおり登録し、スキルだけ見送る。
+		// リフレッシュのループが次回再試行する。エラーの文面は $ref のクエリなどを含まない。
+		slog.WarnContext(ctx, "skills are not served: fetching a skill $ref failed; will retry on refresh",
+			slog.String("error", err.Error()))
+		registry.setSkillsPending()
+	case err != nil:
 		return nil, err
+	default:
+		registry.setSkills(bundles)
 	}
-	registry.setSkills(bundles)
 	return registry, nil
 }
 
