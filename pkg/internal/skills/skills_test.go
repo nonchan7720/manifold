@@ -24,11 +24,11 @@ func TestValidateName(t *testing.T) {
 }
 
 func TestValidateFilePath(t *testing.T) {
-	for _, p := range []string{"a.md", "references/status.md", "a/b/c.txt"} {
+	for _, p := range []string{"a.md", "references/status.md", "a/b/c.txt", "..a", "a..", "a/..b.md"} {
 		require.NoError(t, ValidateFilePath(p), p)
 	}
 	for _, p := range []string{
-		"", "SKILL.md", "/abs.md", "../x.md", "a/../b.md", "./a.md", "a//b.md", "a\\b.md", ".", "a/",
+		"", "SKILL.md", "/abs.md", "../x.md", "a/../b.md", "./a.md", "a//b.md", "a\\b.md", ".", "a/", "..", "a/..",
 	} {
 		require.Error(t, ValidateFilePath(p), p)
 	}

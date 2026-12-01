@@ -177,6 +177,12 @@ func newSkillToolNamer(
 			return "", fmt.Errorf("unknown operationId %q", operationID)
 		}
 		base := toolNameForOperation(operationID)
+		// 参照された operationId 自体が除外対象なら、正規化後の名前が同じ別の operation
+		// （"Foo" と "foo" など）が残っていても、そのツール名には解決しない。
+		// 判定は newOperationExcluder と同じ（operationId と導出名のどちらかに一致）。
+		if toolsCfg.Excluded(operationID) || toolsCfg.Excluded(base) {
+			return "", fmt.Errorf("operationId %q is excluded by tools.exclude", operationID)
+		}
 		if _, ok := registered[base]; !ok {
 			return "", fmt.Errorf("operationId %q is excluded by tools.exclude", operationID)
 		}
@@ -308,13 +314,18 @@ func sameGeneratedSkill(a, b skills.Generated) bool {
 			return false
 		}
 	}
+	// digest と size はレンダリング後の内容のものなので、手編集で content や instructions だけが
+	// 変わっていても一致し得る。生成物は決定的なので、本文と符号化も含めて比べる。
+	if a.Instructions != b.Instructions || a.InstructionsEncoding != b.InstructionsEncoding {
+		return false
+	}
 	return slices.Equal(generatedFileKeys(a), generatedFileKeys(b))
 }
 
 func generatedFileKeys(g skills.Generated) []string {
 	keys := make([]string, len(g.Files))
 	for i, f := range g.Files {
-		keys[i] = fmt.Sprintf("%s|%s|%d", f.Path, f.Digest, f.Size)
+		keys[i] = fmt.Sprintf("%q|%q|%d|%q|%q", f.Path, f.Digest, f.Size, f.Encoding, f.Content)
 	}
 	sort.Strings(keys)
 	return keys

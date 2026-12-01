@@ -444,3 +444,55 @@ func TestDiffGeneratedSkills(t *testing.T) {
 	require.Equal(t, []string{"edit"}, diff.Changed)
 	require.True(t, DiffGeneratedSkills(nil, nil).Empty())
 }
+
+func TestDiffGeneratedSkills_DetectsContentOnlyEdits(t *testing.T) {
+	mk := func(instructions, content string) skills.Generated {
+		return skills.Generated{
+			Name: "s", Description: "d", Instructions: instructions,
+			Files: []skills.GeneratedFile{
+				{Path: "SKILL.md", Digest: "sha256:a", Size: 1},
+				{Path: "a.md", Digest: "sha256:b", Size: 2, Content: content},
+			},
+		}
+	}
+	base := []skills.Generated{mk("body", "x")}
+	require.True(t, DiffGeneratedSkills(base, []skills.Generated{mk("body", "x")}).Empty())
+	// digest と size はそのままで content だけ違う（手編集）。
+	require.Equal(t, []string{"s"},
+		DiffGeneratedSkills(base, []skills.Generated{mk("body", "y")}).Changed)
+	// instructions だけ違う。
+	require.Equal(t, []string{"s"},
+		DiffGeneratedSkills(base, []skills.Generated{mk("edited", "x")}).Changed)
+}
+
+func TestSkillToolNamer_RejectsExcludedOperationIDWithSameNormalizedName(t *testing.T) {
+	spec := `openapi: 3.0.3
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      operationId: Foo
+      responses: {"200": {description: ok}}
+  /b:
+    get:
+      operationId: foo
+      responses: {"200": {description: ok}}
+`
+	path := filepath.Join(t.TempDir(), "openapi.yaml")
+	writeFile(t, path, spec)
+	source, err := oastomcptool.LoadSpecSource(context.Background(), path)
+	require.NoError(t, err)
+	cfg := &config.ToolsConfig{Exclude: []string{"Foo"}}
+	registry, err := BuildCatalog(
+		context.Background(), http.DefaultClient, source, "https://example.com", nil,
+		WithToolsConfig(cfg),
+	)
+	require.NoError(t, err)
+	namer := newSkillToolNamer(source, registry, cfg)
+
+	_, err = namer("Foo")
+	require.ErrorContains(t, err, `operationId "Foo" is excluded by tools.exclude`)
+	name, err := namer("foo")
+	require.NoError(t, err)
+	require.Equal(t, "foo", name)
+}

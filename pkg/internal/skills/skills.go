@@ -77,7 +77,8 @@ func ValidateFilePath(p string) error {
 		return fmt.Errorf("file path %q is reserved for instructions", SkillFile)
 	case strings.ContainsAny(p, "\\\x00"):
 		return fmt.Errorf("file path %q contains an invalid character", p)
-	case strings.HasPrefix(p, "/") || path.Clean(p) != p || p == "." || strings.HasPrefix(p, "../"):
+	case strings.HasPrefix(p, "/") || path.Clean(p) != p || p == "." || p == ".." ||
+		strings.HasPrefix(p, "../"):
 		return fmt.Errorf("file path %q must be a clean relative path", p)
 	}
 	return nil
