@@ -2,11 +2,13 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -182,7 +184,7 @@ func TestOpenAPISkills_Serve(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, read.Contents, 1)
 				require.Equal(t, skills.Digest([]byte(read.Contents[0].Text)), res["digest"])
-				require.EqualValues(t, len(read.Contents[0].Text), res["size"])
+				require.Equal(t, json.Number(strconv.Itoa(len(read.Contents[0].Text))), res["size"])
 			}
 			read, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: adoptPetURI})
 			require.NoError(t, err)
@@ -326,6 +328,53 @@ func TestOpenAPISkills_RefreshPicksUpChangedFiles(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Contains(t, read.Contents[0].Text, "changed")
+}
+
+// 一度スキルを配信した後、リフレッシュで全スキルが消えても、広告済みのセッションに対して
+// skills/list は空の一覧、skills/get は未知の URI（invalid params）を返す。
+func TestOpenAPISkills_RefreshRemovingAllSkillsKeepsMethods(t *testing.T) {
+	spec := writeSkillsFixture(t, skillsTestSpec, skillsTestBody)
+	s, url := serveServers(t, skillsTestServer(spec, nil), "petstore")
+	cs := skillsClient(t, url, "")
+	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
+
+	start := strings.Index(skillsTestSpec, "x-mcp:")
+	end := strings.Index(skillsTestSpec, "paths:")
+	writeFile(t, spec, skillsTestSpec[:start]+skillsTestSpec[end:])
+	refreshed, err := s.refreshServer(context.Background(), "petstore")
+	require.NoError(t, err)
+	require.True(t, refreshed)
+
+	list := callSkills(t, cs, skillsMethodList, &skillsListParams{})
+	skillsList, ok := list["skills"].([]any)
+	require.True(t, ok, "skills must be an empty array, not null")
+	require.Empty(t, skillsList)
+	_, err = mcp.CallCustomMethod[*skillsGetParams, *skillsRawResult](
+		context.Background(), cs, skillsMethodGet, &skillsGetParams{URI: adoptPetURI})
+	require.ErrorContains(t, err, "unknown skill")
+	_, err = cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: adoptPetURI})
+	require.Error(t, err)
+}
+
+// 空のファイルも resources/read で本文のフィールド（"blob": ""）を持つ。
+func TestSkillServer_ReadEmptyFileHasBody(t *testing.T) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	ss := newSkillServer("petstore", srv)
+	const uri = "skill://petstore/a/empty.txt"
+	ss.set(context.Background(), []SkillBundle{{Rendered: &skills.Rendered{
+		Name: "a",
+		Files: []skills.RenderedFile{
+			{Path: "SKILL.md", Content: []byte("x"), MIMEType: "text/markdown"},
+			{Path: "empty.txt", Content: nil, MIMEType: "text/plain"},
+		},
+	}}})
+	res, err := ss.read(context.Background(), &mcp.ReadResourceRequest{
+		Params: &mcp.ReadResourceParams{URI: uri},
+	})
+	require.NoError(t, err)
+	raw, err := json.Marshal(res.Contents)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"uri":"`+uri+`","mimeType":"text/plain","blob":""}]`, string(raw))
 }
 
 // generateSkillsFile は spec から tools.file を作る（"manifold openapi generate" と同じ手順）。

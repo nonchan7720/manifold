@@ -207,14 +207,16 @@ func (s *skillServer) set(ctx context.Context, bundles []SkillBundle) {
 func (s *skillServer) list(
 	_ context.Context, ss *mcp.ServerSession, params *skillsListParams,
 ) (*skillsListResult, error) {
+	// このハンドラは一度でもスキルを配信した後にだけ登録される。その後リフレッシュで
+	// 全スキルが消えても、広告済みのセッションに method not found を返さず、空の一覧を返す。
 	cur := s.current.Load()
-	if cur == nil || len(cur.entries) == 0 {
-		return nil, methodNotFoundError(skillsMethodList)
+	if cur == nil {
+		cur = &servedSkills{}
 	}
 	if params != nil && params.Cursor != "" {
 		return nil, invalidParamsError("invalid cursor")
 	}
-	res := &skillsListResult{Skills: slices.Clone(cur.entries)}
+	res := &skillsListResult{Skills: append([]skillEntry{}, cur.entries...)}
 	if sessionRequiresResultType(ss) {
 		ttl := 0
 		res.ResultType, res.TTLMs, res.CacheScope = resultTypeComplete, &ttl, "public"
@@ -225,9 +227,10 @@ func (s *skillServer) list(
 func (s *skillServer) get(
 	_ context.Context, ss *mcp.ServerSession, params *skillsGetParams,
 ) (*skillsGetResult, error) {
+	// list と同じく、全スキルが消えた後は未知の URI として扱う（SEP-2640 は invalid params）。
 	cur := s.current.Load()
-	if cur == nil || len(cur.entries) == 0 {
-		return nil, methodNotFoundError(skillsMethodGet)
+	if cur == nil {
+		cur = &servedSkills{}
 	}
 	if params == nil || params.URI == "" {
 		return nil, invalidParamsError("uri is required")
@@ -262,11 +265,12 @@ func (s *skillServer) read(
 	} else {
 		contents.Blob = f.file.Content
 	}
+	if len(f.file.Content) == 0 {
+		// 空ファイルは text も blob も JSON から省かれ、本文を持たない内容になる。
+		// SEP-2640 のクライアントが取得できるよう、空の blob（"blob": ""）で返す。
+		contents.Text, contents.Blob = "", []byte{}
+	}
 	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{contents}}, nil
-}
-
-func methodNotFoundError(method string) error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found: " + method}
 }
 
 func invalidParamsError(msg string) error {
