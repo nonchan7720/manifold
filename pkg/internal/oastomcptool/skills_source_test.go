@@ -2,6 +2,7 @@ package oastomcptool
 
 import (
 	"bytes"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -296,4 +297,25 @@ func TestResolveSkills_EmptyAndInvalidBodyRedactQuery(t *testing.T) {
 		require.Error(t, err, ref)
 		require.NotContains(t, err.Error(), "s3cret", ref)
 	}
+}
+
+// 絶対パスの $ref にクエリが付いていても、ファイル読み込みのエラー文に秘匿値を出さない。
+func TestSkillRefReader_AbsoluteFileRefErrorRedactsQuery(t *testing.T) {
+	dir := t.TempDir()
+	source := &SpecSource{SpecPath: filepath.Join(dir, "openapi.yaml")}
+	missing := filepath.ToSlash(filepath.Join(dir, "missing", "SKILL.md")) + "?token=s3cret#frag"
+	_, err := source.skillRefReader()(t.Context(), missing, skills.MaxTotalSize)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cret")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	// クエリはパスとして扱わないので、実在するファイルはクエリ付きでも読める。
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.md"), []byte("ok"), 0o600))
+	raw, err := source.skillRefReader()(
+		t.Context(),
+		filepath.ToSlash(filepath.Join(dir, "a.md"))+"?token=s3cret",
+		skills.MaxTotalSize,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(raw))
 }

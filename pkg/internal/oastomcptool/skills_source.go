@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,6 +61,10 @@ func (s *SpecSource) skillRefReader() skills.RefReader {
 		if !isHTTPURL(target) {
 			raw, err := readFileLimited(target, limit)
 			if err != nil {
+				// *fs.PathError はパスをそのまま文面に含めるので、原因（err.Err）だけを残す。
+				if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+					err = pathErr.Err
+				}
 				return nil, fmt.Errorf("read $ref %q: %w", skills.RedactRef(ref), err)
 			}
 			return raw, nil
@@ -211,8 +216,10 @@ func resolveSkillRef(specPath, ref string) (string, error) {
 		}
 		return base.ResolveReference(refURL).String(), nil
 	default:
-		if filepath.IsAbs(ref) {
-			return filepath.Clean(ref), nil
+		// 相対パスと同じく、クエリや fragment を除いたパス部分だけを使う（ファイルパスに
+		// クエリは意味を持たず、残すとエラー文に秘匿値が載り得る）。
+		if filepath.IsAbs(refURL.Path) {
+			return filepath.Clean(filepath.FromSlash(refURL.Path)), nil
 		}
 		return filepath.Join(filepath.Dir(specPath), filepath.FromSlash(refURL.Path)), nil
 	}
