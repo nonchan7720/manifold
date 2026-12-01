@@ -323,3 +323,28 @@ func TestGenerated_RoundTrip(t *testing.T) {
 	// plain なテキストはそのまま書く。
 	require.Equal(t, "# plain\n", g.Files[3].Content) // SKILL.md の後はパスの昇順（bin, crlf, plain）
 }
+
+// 空の本文・不正な UTF-8 のエラーに、$ref のクエリ・ユーザー情報（署名付き URL の秘匿値）を出さない。
+func TestResolve_ErrorsRedactRef(t *testing.T) {
+	const ref = "https://user:pw@example.com/SKILL.md?token=s3cret#frag"
+	decls := []Declaration{{Name: "a", Instructions: Source{Ref: ref}}}
+	for name, body := range map[string][]byte{
+		"empty body":    []byte("  \n"),
+		"invalid UTF-8": {0xff, 0xfe},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Resolve(
+				t.Context(),
+				decls,
+				func(context.Context, string, int64) ([]byte, error) {
+					return body, nil
+				},
+			)
+			require.Error(t, err)
+			for _, secret := range []string{"s3cret", "pw", "frag"} {
+				require.NotContains(t, err.Error(), secret)
+			}
+			require.Contains(t, err.Error(), "https://example.com/SKILL.md")
+		})
+	}
+}

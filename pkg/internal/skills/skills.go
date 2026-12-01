@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"mime"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -321,6 +322,17 @@ type FetchError struct {
 func (e *FetchError) Error() string { return fmt.Sprintf("fetch $ref %q: %v", e.Ref, e.Err) }
 func (e *FetchError) Unwrap() error { return e.Err }
 
+// RedactRef は $ref のクエリ・フラグメント・ユーザー情報を落とす（署名付き URL などの秘匿値を
+// ログやエラーに出さないため）。$ref 由来の URL をエラー文やログに出すときは必ずこれを通す。
+func RedactRef(ref string) string {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
+}
+
 // Skill は $ref を解決した、レンダリング前のスキル。
 type Skill struct {
 	Name        string
@@ -360,11 +372,11 @@ func Resolve(ctx context.Context, decls []Declaration, read RefReader) ([]Skill,
 			remaining -= int64(len(body))
 			if !utf8.Valid(body) {
 				return nil, fmt.Errorf("skill %q: instructions %q is not valid UTF-8",
-					d.Name, d.Instructions.Ref)
+					d.Name, RedactRef(d.Instructions.Ref))
 			}
 			if strings.TrimSpace(string(body)) == "" {
 				return nil, fmt.Errorf("skill %q: instructions %q is empty",
-					d.Name, d.Instructions.Ref)
+					d.Name, RedactRef(d.Instructions.Ref))
 			}
 			s.Instructions = string(body)
 		}

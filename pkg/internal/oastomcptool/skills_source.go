@@ -60,7 +60,7 @@ func (s *SpecSource) skillRefReader() skills.RefReader {
 		if !isHTTPURL(target) {
 			raw, err := readFileLimited(target, limit)
 			if err != nil {
-				return nil, fmt.Errorf("read $ref %q: %w", ref, err)
+				return nil, fmt.Errorf("read $ref %q: %w", skills.RedactRef(ref), err)
 			}
 			return raw, nil
 		}
@@ -68,9 +68,9 @@ func (s *SpecSource) skillRefReader() skills.RefReader {
 		switch {
 		case errors.Is(err, errRefTooLarge):
 			return nil, fmt.Errorf("$ref %q: exceeds the remaining %d byte limit",
-				redactRef(target), limit)
+				skills.RedactRef(target), limit)
 		case err != nil:
-			return nil, &skills.FetchError{Ref: redactRef(target), Err: unwrapURLError(err)}
+			return nil, &skills.FetchError{Ref: skills.RedactRef(target), Err: unwrapURLError(err)}
 		}
 		return raw, nil
 	}
@@ -163,36 +163,30 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 }
 
 // unwrapURLError は *url.Error の URL（クエリに秘匿値を含み得る）を落とし、原因だけにする。
+// 不正なリダイレクト先の Location は net/http が原因の文面にそのまま入れるので（クエリに
+// 秘匿値を含み得る）、その場合は文面ごと固定の文に置き換える。
 func unwrapURLError(err error) error {
 	if ue, ok := errors.AsType[*url.Error](err); ok {
-		return ue.Err
+		err = ue.Err
+	}
+	if strings.Contains(err.Error(), "Location header") {
+		return errors.New("invalid redirect Location header")
 	}
 	return err
-}
-
-// redactRef は $ref のクエリ・フラグメント・ユーザー情報を落とす（署名付き URL などの秘匿値を
-// ログやエラーに出さないため）。
-func redactRef(ref string) string {
-	u, err := url.Parse(ref)
-	if err != nil {
-		return "(invalid URL)"
-	}
-	u.User, u.RawQuery, u.Fragment = nil, "", ""
-	return u.String()
 }
 
 // resolveSkillRef は spec の場所 specPath を基準に ref を取得先（ファイルパスか http(s) の URL）にする。
 func resolveSkillRef(specPath, ref string) (string, error) {
 	refURL, err := url.Parse(ref)
 	if err != nil {
-		return "", fmt.Errorf("invalid $ref %q: %w", ref, err)
+		return "", fmt.Errorf("invalid $ref %q: %w", skills.RedactRef(ref), unwrapURLError(err))
 	}
 	switch refURL.Scheme {
 	case "", "http", "https":
 	default:
 		return "", fmt.Errorf(
 			"$ref %q: scheme %q is not supported (use a relative path or http(s) URL)",
-			ref,
+			skills.RedactRef(ref),
 			refURL.Scheme,
 		)
 	}
@@ -203,10 +197,13 @@ func resolveSkillRef(specPath, ref string) (string, error) {
 	case strings.HasPrefix(specPath, configMapSpecPrefix):
 		return "", fmt.Errorf(
 			"$ref %q: not supported for a configmap:// spec; inline the instructions or use a file or URL spec",
-			ref,
+			skills.RedactRef(ref),
 		)
 	case specPath == "":
-		return "", fmt.Errorf("$ref %q: the spec has no location to resolve it against", ref)
+		return "", fmt.Errorf(
+			"$ref %q: the spec has no location to resolve it against",
+			skills.RedactRef(ref),
+		)
 	case strings.HasPrefix(specPath, "http://"), strings.HasPrefix(specPath, "https://"):
 		base, err := url.Parse(specPath)
 		if err != nil {

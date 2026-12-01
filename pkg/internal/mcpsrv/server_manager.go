@@ -142,6 +142,15 @@ func (s *MCPServer) registerOpenAPIServer(
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(ctx, register, toolInfos)
+		if fetchErr := register.SkillsFetchError(); fetchErr != nil {
+			// $ref のリモート取得の失敗は一時的だが、再試行の仕組みは specRefresh だけ。
+			// 無効（既定）のままなら、再起動するまでスキルは配信されない。
+			slog.WarnContext(ctx,
+				"skills are not served: fetching a skill $ref failed; the tools are registered. "+
+					"If specRefresh is disabled (the default), the skills stay unavailable until "+
+					"the gateway restarts; if it is enabled, the next refresh retries",
+				slog.String("server", name), slog.Any("error", fetchErr))
+		}
 	}
 	s.openAPIStates[name] = state
 	return nil

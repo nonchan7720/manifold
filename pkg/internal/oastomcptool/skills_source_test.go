@@ -247,3 +247,53 @@ func TestSkillRefReader_FetchErrorRedactsQuery(t *testing.T) {
 	require.ErrorAs(t, err, &fe)
 	require.NotContains(t, err.Error(), "s3cret")
 }
+
+// 不正なリダイレクト先の Location（クエリに秘匿値を含み得る）を、エラーに出さない。
+func TestSkillRefReader_InvalidRedirectLocationRedacted(t *testing.T) {
+	t.Setenv("TEST", "true")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://[::1/x.md?token=s3cret")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(ts.Close)
+	source := &SpecSource{SpecPath: ts.URL + "/openapi.yaml"}
+	_, err := source.skillRefReader()(t.Context(), "a.md?sig=s3cret", 100)
+	var fe *skills.FetchError
+	require.ErrorAs(t, err, &fe)
+	require.NotContains(t, err.Error(), "s3cret")
+	require.Contains(t, err.Error(), "redirect")
+
+	// 別オリジンへのリダイレクトの拒否も、Location を出さない。
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	redirecting := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+"/x.md?token=s3cret", http.StatusFound)
+		}),
+	)
+	t.Cleanup(redirecting.Close)
+	source = &SpecSource{SpecPath: redirecting.URL + "/openapi.yaml"}
+	_, err = source.skillRefReader()(t.Context(), "a.md", 100)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cret")
+}
+
+// 本文が空・不正な UTF-8 のときの ResolveSkills のエラーに、$ref のクエリの秘匿値を出さない。
+func TestResolveSkills_EmptyAndInvalidBodyRedactQuery(t *testing.T) {
+	t.Setenv("TEST", "true")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/empty") {
+			return
+		}
+		_, _ = w.Write([]byte{0xff, 0xfe})
+	}))
+	t.Cleanup(ts.Close)
+	source := &SpecSource{SpecPath: ts.URL + "/openapi.yaml"}
+	for _, ref := range []string{"empty.md?token=s3cret", "bad.md?token=s3cret"} {
+		_, err := source.ResolveSkills(t.Context(), []skills.Declaration{
+			{Name: "a", Instructions: skills.Source{Ref: ref}},
+		})
+		require.Error(t, err, ref)
+		require.NotContains(t, err.Error(), "s3cret", ref)
+	}
+}

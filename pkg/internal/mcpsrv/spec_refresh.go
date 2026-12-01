@@ -45,12 +45,9 @@ func (st *openAPIServerState) adopt(
 	ctx context.Context, register *MCPToolRegistry, toolInfos []ToolInfo,
 ) {
 	st.toolInfos = toolInfos
-	// スキルの取得に失敗した registry は、配信中のスキルをそのまま残す（取得できた次回に入れ替える）。
-	if !register.SkillsPending() {
-		st.skillsFingerprint = register.skillsFingerprint()
-		if st.skills != nil {
-			st.skills.set(ctx, register.Skills())
-		}
+	st.skillsFingerprint = register.skillsFingerprint()
+	if st.skills != nil {
+		st.skills.set(ctx, register.Skills())
 	}
 	st.specHash = register.SpecHash()
 	st.spec = register.OpenAPISpec()
@@ -103,10 +100,19 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		return false, err
 	}
 
+	// スキルの $ref を取得できなかったら、このリフレッシュ全体を不成立にする。ツールだけ
+	// 入れ替えると、改名・削除されたツールを参照する古いスキルを配信してしまうため。
+	// ツールもスキルも前回のまま、指紋・ハッシュも更新せず、次回のリフレッシュで再試行する
+	// （spec の取得失敗と同じ扱い）。
+	if fetchErr := register.SkillsFetchError(); fetchErr != nil {
+		return false, fmt.Errorf(
+			"skills are not refreshed; keeping the previous tools and skills: %w",
+			fetchErr,
+		)
+	}
+
 	newHash := register.SpecHash()
-	// スキルを取得できなかった間は、スキルに変更が無いものとして扱う。
-	skillsUnchanged := register.SkillsPending() || register.skillsFingerprint() == baseSkillsFP
-	if newHash == baseHash && skillsUnchanged {
+	if newHash == baseHash && register.skillsFingerprint() == baseSkillsFP {
 		return false, nil
 	}
 	if newHash == rejectedHash {

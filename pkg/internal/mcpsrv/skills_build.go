@@ -233,24 +233,25 @@ func (r *MCPToolRegistry) setSkills(bundles []SkillBundle) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.skills = bundles
-	r.skillsPending = false
+	r.skillsFetchErr = nil
 }
 
-// setSkillsPending は、$ref の取得に失敗してスキルを組み立てられなかったことを記録する。
-// ツールは通常どおり使える。リフレッシュは、この registry を採用してもスキルの配信を
-// 入れ替えず（今のスキルを残す）、取得が通る次回に入れ替える。
-func (r *MCPToolRegistry) setSkillsPending() {
+// setSkillsFetchError は、$ref の取得に失敗してスキルを組み立てられなかったことを記録する。
+// 起動時はツールを通常どおり登録しスキルだけ見送る。リフレッシュは、この registry を
+// 採用せず、ツールもスキルも前回の状態のまま次回に持ち越す（refreshServer を参照）。
+func (r *MCPToolRegistry) setSkillsFetchError(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.skills = nil
-	r.skillsPending = true
+	r.skillsFetchErr = err
 }
 
-// SkillsPending は x-mcp.skills の $ref を取得できず、スキルを組み立てていないかを返す。
-func (r *MCPToolRegistry) SkillsPending() bool {
+// SkillsFetchError は x-mcp.skills の $ref を取得できず、スキルを組み立てていないときの
+// エラーを返す。取得できていれば nil。文面は $ref のクエリなどの秘匿値を含まない。
+func (r *MCPToolRegistry) SkillsFetchError() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.skillsPending
+	return r.skillsFetchErr
 }
 
 // Skills は spec の x-mcp.skills を組み立てたスキルを、名前順に返す。

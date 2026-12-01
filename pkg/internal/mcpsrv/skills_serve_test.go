@@ -1,8 +1,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -332,14 +335,17 @@ func TestOpenAPISkills_RefreshPicksUpChangedFiles(t *testing.T) {
 }
 
 // リモートの $ref の一時的な取得失敗は、起動を止めない。ツールは通常どおり登録し、スキルだけ
-// 見送って警告を出す。リフレッシュで取得できたらスキルを載せ、その後の失敗では配信中のスキルを残す。
+// 見送って警告を出す（警告に $ref のクエリの秘匿値は出さず、specRefresh が無効なら再起動まで
+// 配信されないことを明示する）。リフレッシュで取得できたらスキルを載せ、その後の失敗では、
+// そのリフレッシュ全体を不成立にして配信中のスキルを残す。
 func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 	t.Setenv("TEST", "true") // httptest (127.0.0.1) への接続を許可する。
 	var failRefs atomic.Bool
 	failRefs.Store(true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(skillsTestSpec))
+		_, _ = w.Write([]byte(strings.Replace(skillsTestSpec,
+			"./skills/adopt-pet/SKILL.md", "./skills/adopt-pet/SKILL.md?token=s3cret", 1)))
 	})
 	mux.HandleFunc("/api/skills/adopt-pet/", func(w http.ResponseWriter, r *http.Request) {
 		if failRefs.Load() {
@@ -355,8 +361,15 @@ func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
+	logs := captureLogs(t)
 	s, url := serveServers(t, skillsTestServer(ts.URL+"/api/openapi.yaml", nil), "petstore")
 	ctx := context.Background()
+
+	// 警告は、specRefresh が無効なら再起動までスキルが配信されないことを伝え、秘匿値を含まない。
+	require.Contains(t, logs.String(), "skills are not served")
+	require.Contains(t, logs.String(), "specRefresh is disabled")
+	require.Contains(t, logs.String(), "until the gateway restarts")
+	require.NotContains(t, logs.String(), "s3cret")
 
 	// 起動できて、ツールは登録済み。スキルはまだ配信しない。
 	cs := skillsClient(t, url, "")
@@ -368,9 +381,10 @@ func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 		ctx, cs, skillsMethodList, &skillsListParams{})
 	require.Error(t, err)
 
-	// 取得できない間のリフレッシュは何も変えない。
+	// 取得できない間のリフレッシュは不成立（何も変えず、エラーで次回に持ち越す）。
 	refreshed, err := s.refreshServer(ctx, "petstore")
-	require.NoError(t, err)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cret")
 	require.False(t, refreshed)
 
 	// 取得できるようになれば、次回のリフレッシュでスキルが載る。
@@ -385,9 +399,117 @@ func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 	// 配信中に取得が失敗しても、今のスキルは消さない。
 	failRefs.Store(true)
 	refreshed, err = s.refreshServer(ctx, "petstore")
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.False(t, refreshed)
 	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
+}
+
+// captureLogs は slog の既定のロガーの出力を、テストの間だけ文字列に集める。
+func captureLogs(t *testing.T) *lockedBuffer {
+	t.Helper()
+	buf := &lockedBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(
+		slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	)
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// readAdoptPetSkillMD は新しいセッションで adopt-pet の SKILL.md の本文を読む。
+func readAdoptPetSkillMD(t *testing.T, endpoint string) string {
+	t.Helper()
+	cs := skillsClient(t, endpoint, "")
+	res, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: adoptPetURI})
+	require.NoError(t, err)
+	return res.Contents[0].Text
+}
+
+// リフレッシュ中にスキルの $ref の取得に失敗したら、そのリフレッシュ全体を不成立にする。
+// ツールが改名されていても、ツールもスキルも前回のまま（スキルが存在しないツール名を
+// 参照しない）。前回の成功を記録する指紋は更新しないので、次回の成功で両方が新しくなる。
+func TestOpenAPISkills_RefreshFetchFailureKeepsToolsAndSkillsConsistent(t *testing.T) {
+	t.Setenv("TEST", "true") // httptest (127.0.0.1) への接続を許可する。
+	var (
+		failRefs atomic.Bool
+		renamed  atomic.Bool
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		spec := skillsTestSpec
+		if renamed.Load() {
+			spec = strings.ReplaceAll(spec, "getPetById", "getPet")
+		}
+		_, _ = w.Write([]byte(spec))
+	})
+	mux.HandleFunc("/api/skills/adopt-pet/", func(w http.ResponseWriter, r *http.Request) {
+		if failRefs.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "SKILL.md") {
+			body := skillsTestBody
+			if renamed.Load() {
+				body = strings.ReplaceAll(body, "getPetById", "getPet")
+			}
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		_, _ = w.Write([]byte("# Status\n"))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	s, url := serveServers(t, skillsTestServer(ts.URL+"/api/openapi.yaml", nil), "petstore")
+	ctx := context.Background()
+	skillText := func() string { return readAdoptPetSkillMD(t, url) }
+	toolNames := func() []string {
+		srv, err := s.Server("petstore")
+		require.NoError(t, err)
+		return listToolNames(t, srv)
+	}
+	require.Contains(t, toolNames(), "getpetbyid")
+	require.Contains(t, skillText(), "getpetbyid")
+
+	// ツールの改名と $ref の失敗が同時に起きる。
+	renamed.Store(true)
+	failRefs.Store(true)
+	refreshed, err := s.refreshServer(ctx, "petstore")
+	require.Error(t, err)
+	require.False(t, refreshed)
+	require.Contains(t, toolNames(), "getpetbyid", "the old tools are kept")
+	require.NotContains(t, toolNames(), "getpet")
+	require.Contains(t, skillText(), "getpetbyid", "the old skill is kept")
+	// 失敗を繰り返しても同じ（指紋・ハッシュを更新していない）。
+	_, err = s.refreshServer(ctx, "petstore")
+	require.Error(t, err)
+
+	// 取得できれば、次回で両方が新しくなる。
+	failRefs.Store(false)
+	refreshed, err = s.refreshServer(ctx, "petstore")
+	require.NoError(t, err)
+	require.True(t, refreshed)
+	require.Contains(t, toolNames(), "getpet")
+	require.NotContains(t, toolNames(), "getpetbyid")
+	require.Contains(t, skillText(), "getpet")
+	require.NotContains(t, skillText(), "getpetbyid")
 }
 
 // 一度スキルを配信した後、リフレッシュで全スキルが消えても、広告済みのセッションに対して
