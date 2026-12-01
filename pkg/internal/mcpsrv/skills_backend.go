@@ -1,11 +1,13 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/internal/skills"
 )
@@ -31,7 +33,11 @@ type skillsRawResult struct {
 }
 
 func (r *skillsRawResult) UnmarshalJSON(b []byte) error {
-	return json.Unmarshal(b, &r.Body)
+	// 数値は json.Number のまま持つ。float64 にすると、frontmatter の大きな整数
+	// （2^53 を超えるもの）が転送で丸まる。
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(&r.Body)
 }
 
 func (r *skillsRawResult) MarshalJSON() ([]byte, error) {
@@ -259,9 +265,35 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 				copied := *list
 				copied.Resources = make([]*mcp.Resource, len(list.Resources))
 				for i, r := range list.Resources {
+					if r == nil {
+						return nil, errInvalidBackendResponse("resources/list contains a null resource")
+					}
 					rc := *r
 					rc.URI = mapper.outbound(r.URI)
 					copied.Resources[i] = &rc
+				}
+				return &copied, nil
+			case authzMethodResourcesTemplatesList:
+				res, err := next(ctx, method, req)
+				if err != nil {
+					return nil, err
+				}
+				list, ok := res.(*mcp.ListResourceTemplatesResult)
+				if !ok {
+					return res, nil
+				}
+				// 展開後の URI が resources/read の inbound で上流の URI に戻るよう、
+				// skill:// のテンプレートにも接頭辞を付ける。他のスキームは変えない。
+				copied := *list
+				copied.ResourceTemplates = make([]*mcp.ResourceTemplate, len(list.ResourceTemplates))
+				for i, t := range list.ResourceTemplates {
+					if t == nil {
+						return nil, errInvalidBackendResponse(
+							"resources/templates/list contains a null template")
+					}
+					tc := *t
+					tc.URITemplate = mapper.outbound(t.URITemplate)
+					copied.ResourceTemplates[i] = &tc
 				}
 				return &copied, nil
 			case authzMethodResourcesRead:
@@ -287,6 +319,9 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 				copied := *read
 				copied.Contents = make([]*mcp.ResourceContents, len(read.Contents))
 				for i, c := range read.Contents {
+					if c == nil {
+						return nil, errInvalidBackendResponse("resources/read contains a null content")
+					}
 					cc := *c
 					cc.URI = mapper.outbound(c.URI)
 					copied.Contents[i] = &cc
@@ -297,6 +332,12 @@ func newBackendSkillURIsMiddleware(server string) mcp.Middleware {
 			}
 		}
 	}
+}
+
+// errInvalidBackendResponse は上流の応答が仕様に反している（null の要素など）ことを表すエラー。
+// 外部から来る応答で panic しないために、要素を触る前に返す。
+func errInvalidBackendResponse(msg string) error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "invalid backend response: " + msg}
 }
 
 // withReadResourceURI は resources/read のリクエスト req の URI だけを uri にした複製を返す。

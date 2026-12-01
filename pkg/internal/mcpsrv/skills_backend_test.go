@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -39,6 +40,7 @@ func newSkillsBackendServer(t *testing.T, declareExtension bool) *httptest.Serve
 			"name":        "pdf-processing",
 			"description": "PDF",
 			"x-extra":     "kept",
+			"x-build":     json.Number("9007199254740993"),
 		},
 		"resources": []any{
 			map[string]any{"uri": upstreamSkillURI, "digest": "sha256:aa", "size": 3},
@@ -64,6 +66,24 @@ func newSkillsBackendServer(t *testing.T, declareExtension bool) *httptest.Serve
 				}, nil
 			},
 		))
+		srv.AddResourceTemplate(
+			&mcp.ResourceTemplate{
+				URITemplate: "skill://pdf-processing/{file}", Name: "skill-file",
+			},
+			func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+					{URI: req.Params.URI, Text: "template body of " + req.Params.URI},
+				}}, nil
+			},
+		)
+		srv.AddResourceTemplate(
+			&mcp.ResourceTemplate{URITemplate: "github://o/r/{path}", Name: "gh"},
+			func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+					{URI: req.Params.URI, Text: "gh"},
+				}}, nil
+			},
+		)
 		for _, uri := range []string{upstreamSkillURI, upstreamFormsURI} {
 			srv.AddResource(
 				&mcp.Resource{URI: uri, Name: uri, MIMEType: "text/markdown"},
@@ -111,6 +131,8 @@ func TestMCPBackendSkills_PassThroughWithPrefix(t *testing.T) {
 	require.Equal(t, skillURI, entry["uri"])
 	// 上流が付けた項目は落とさない。
 	require.Equal(t, "kept", entry["frontmatter"].(map[string]any)["x-extra"])
+	// 数値は丸めずに転送する（float64 にすると 9007199254740992 になる）。
+	require.Equal(t, json.Number("9007199254740993"), entry["frontmatter"].(map[string]any)["x-build"])
 	resources := entry["resources"].([]any)
 	require.Equal(t, skillURI, resources[0].(map[string]any)["uri"])
 	require.Equal(t, formsURI, resources[1].(map[string]any)["uri"])
@@ -143,6 +165,41 @@ func TestMCPBackendSkills_PassThroughWithPrefix(t *testing.T) {
 		uris = append(uris, r.URI)
 	}
 	require.ElementsMatch(t, []string{skillURI, formsURI}, uris)
+
+	// skill:// のテンプレートにも接頭辞を付け、展開後の URI を上流の URI に戻して読めるようにする。
+	// 他のスキームのテンプレートは変えない。
+	tl, err := cs.ListResourceTemplates(ctx, nil)
+	require.NoError(t, err)
+	var templates []string
+	for _, tpl := range tl.ResourceTemplates {
+		templates = append(templates, tpl.URITemplate)
+	}
+	require.ElementsMatch(
+		t,
+		[]string{"skill://backend/pdf-processing/{file}", "github://o/r/{path}"},
+		templates,
+	)
+	read, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "skill://backend/pdf-processing/other.md"})
+	require.NoError(t, err)
+	require.Equal(t, "template body of skill://pdf-processing/other.md", read.Contents[0].Text)
+	require.Equal(t, "skill://backend/pdf-processing/other.md", read.Contents[0].URI)
+}
+
+// 上流が null の要素を返しても panic せず、不正な応答としてエラーにする。
+func TestBackendSkillURIsMiddleware_NullElements(t *testing.T) {
+	mw := newBackendSkillURIsMiddleware("backend")
+	call := func(method string, req mcp.Request, res mcp.Result) error {
+		h := mw(func(context.Context, string, mcp.Request) (mcp.Result, error) { return res, nil })
+		_, err := h(context.Background(), method, req)
+		return err
+	}
+	require.ErrorContains(t, call(authzMethodResourcesList, &mcp.ListResourcesRequest{},
+		&mcp.ListResourcesResult{Resources: []*mcp.Resource{nil}}), "null resource")
+	require.ErrorContains(t, call(authzMethodResourcesTemplatesList, &mcp.ListResourceTemplatesRequest{},
+		&mcp.ListResourceTemplatesResult{ResourceTemplates: []*mcp.ResourceTemplate{nil}}), "null template")
+	require.ErrorContains(t, call(authzMethodResourcesRead,
+		&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "skill://backend/a/SKILL.md"}},
+		&mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{nil}}), "null content")
 }
 
 // 上流が Skills 拡張を宣言していなければ、skills/list は空、skills/get は invalid params。
