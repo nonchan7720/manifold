@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.26.4](https://github.com/nonchan7720/manifold/compare/guardrails/v1.26.3...guardrails/v1.26.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#491](https://github.com/nonchan7720/manifold/issues/491)) ([632eeac](https://github.com/nonchan7720/manifold/commit/632eeac19cef2b2c8b045aa2d888e4f794fe756b))
+* **deps:** update go patch dependencies ([#496](https://github.com/nonchan7720/manifold/issues/496)) ([c79b245](https://github.com/nonchan7720/manifold/commit/c79b245859b013e5b33ad1c0dc753472dbdef79e))
+
 ## [1.26.3](https://github.com/nonchan7720/manifold/compare/guardrails/v1.26.2...guardrails/v1.26.3) (2026-11-30)
 
 
