@@ -44,6 +44,7 @@ flowchart TD
 - **A2A agents as MCP servers**: Expose an [A2A (Agent2Agent)](https://a2a-protocol.org/) agent's Agent Card skills as MCP tools, either served on their own (`agents`) or attached to a service (`mcpServers.<name>.agents`, skills exposed as `<agent>__<skill>` tools next to the service's own tools), with the caller's session id carried as the A2A `contextId` and the response context returned in `_meta.a2a`
 - **Built-in OAuth 2.1 server**: Authorization server with PKCE (S256) support. Downstream clients register through DCR (RFC 7591) or a client ID metadata document (CIMD), and can be mapped one-to-one onto upstream OAuth clients
 - **Pluggable backend authentication**: Choose one of static header (`authValue`) / OAuth 2.0 (`oauth2`) / API key Token Exchange (`tokenExchange`) / Google service account (`googleServiceAccount`)
+- **Skills over MCP**: Serves [Agent Skills](https://agentskills.io/) declared in an OpenAPI spec (`x-mcp.skills`) as `skill://` resources with the [Skills extension](https://modelcontextprotocol.io/seps/2640-skills-extension) (`io.modelcontextprotocol/skills`, SEP-2640), with tool names rendered from `operationId`s, and passes the skills of MCP backends through
 - **MCP Apps**: Passes [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) (`io.modelcontextprotocol/ui`) UIs of MCP backends through to hosts that support them — `_meta.ui` on tools, and the `ui://` resources via `resources/list` / `resources/read` — and strips them for hosts that don't (`mcpServers.<name>.apps`)
 - **Resource links**: Stores binary content from tool responses (including `format: binary` fields inside JSON responses) in S3 and returns download URLs (resource links)
 - **Lazy connection (stdio) / stateless connection (http)**: stdio backends connect on first request (no backend dependency at gateway startup); http backends open a fresh connection per request and never share a session across callers
@@ -245,7 +246,7 @@ Recommended workflow:
 1. Add `tools.file` to the server's config (see [`mcpServers.<name>.tools`](#mcpserversnametools)) and run `manifold openapi generate -c config`.
 2. Commit the generated file. Its `tools` section makes upstream spec changes reviewable as a normal PR diff.
 3. Start the gateway (`manifold gateway -c config`) — it reads the tools from the file, with no network access to `spec` at startup.
-4. After the upstream spec changes, re-run `manifold openapi generate -c config` and commit the update. A stale file (spec changed but the file wasn't regenerated) fails gateway startup with an error telling you to regenerate.
+4. After the upstream spec changes, re-run `manifold openapi generate -c config` and commit the update. The gateway never reads the live spec when `tools.file` is set. It keeps running with the contents of the committed file, and at startup it only checks the file against itself (the `tools` section against the embedded spec). A forgotten regeneration is therefore not caught at startup; step 5 (`generate --check` in CI) catches it.
 5. Add `manifold openapi generate -c config --check` as a CI step, so a PR that changes the upstream spec without regenerating the file fails before merge.
 
 **CI**: `--check` only checks servers with `tools.file` configured — a server without one is skipped with a stderr note, and `--server` restricts the check to a single server. For each, it rebuilds the catalog from the live spec and compares it against the committed file: `source.sha256` (the upstream spec's raw bytes), the `tools` section, and the embedded `spec` section (the internalized document the gateway actually runs from) — `generatedBy` and `source.fetchedAt` are not compared. It exits non-zero on any difference, including a spec change that leaves the tool list untouched, since the embedded spec also drives runtime request building. It never writes. Example GitHub Actions step:
@@ -301,6 +302,36 @@ paths:
 ```
 
 An unknown `kind` or key, or a value of the wrong type, makes the whole `x-mcp.annotations` of that operation ignored with a warning log naming the operation; the tool keeps its method-derived annotations.
+
+#### Skills over MCP (`x-mcp.skills`)
+
+The `description` of a tool is a poor place for "how to combine these tools". An OpenAPI spec can instead declare [Agent Skills](https://agentskills.io/) at the document root under `x-mcp.skills`, and Manifold serves them with the MCP [Skills extension](https://modelcontextprotocol.io/seps/2640-skills-extension) (SEP-2640, `io.modelcontextprotocol/skills`). A skill is served as a resource, not as a tool, so `tools/list` does not grow.
+
+```yaml
+openapi: 3.1.0
+info: { title: Petstore, version: 1.0.0 }
+x-mcp:
+  skills:
+    - name: adopt-pet                # lowercase letters, digits and single hyphens, 1-64 characters
+      description: Find a pet and order it   # 1-1024 characters
+      instructions: |                # the body of SKILL.md; a string or { $ref: ./SKILL.md }
+        1. {{tool "findPetsByStatus"}} to look for available pets
+        2. {{tool "getPetById"}} to check the details
+        3. {{tool "placeOrder"}} to order
+      files:                         # optional supporting files: path -> { $ref }
+        references/status.md: { $ref: ./skills/adopt-pet/status.md }
+      frontmatter:                   # optional extra frontmatter fields (license, metadata, ...)
+        license: Apache-2.0
+```
+
+- **Tool references**: write `{{tool "<operationId>"}}` in `instructions`. It is rendered to the name the tool is finally exposed under, after `tools.overrides`. The body is a Go [`text/template`](https://pkg.go.dev/text/template); write `{{"{{"}}` for a literal `{{`. Referencing an `operationId` that does not exist, or one that `tools.exclude` or `tools.include` keeps out of the catalog, is an error at `manifold openapi generate` and at startup.
+- **`$ref`** is resolved relative to the spec's location: a relative path for a file spec, a URL resolved against the spec URL for an http(s) spec, or an absolute http(s) URL. It is not available for a `configmap://` spec (inline the instructions instead). Each `$ref` is read up to the remaining 16 MiB budget of the skill, never in full first. A `$ref` that resolves to the spec's own origin (scheme, host and port), whether written as a relative or an absolute URL, is fetched like the spec itself (and may only redirect within that origin). Any other http(s) `$ref` (a different origin, or an http(s) URL in a file spec) is fetched with a strict client that never connects to private, loopback or link-local addresses, even with `SKIP_SECURE_CLIENT=true`, because the spec's author, not the operator, chose that URL.
+- **Validation** (at generate and at startup): the `name` rules of the Agent Skills specification, a non-empty `description` of at most 1024 characters, file paths that are clean relative paths (`SKILL.md` is reserved), `name` / `description` not repeated in `frontmatter`, and the SEP-2640 limits of 512 files and 16 MiB in total per skill (`SKILL.md` included). An invalid declaration stops startup, even without `tools.file`.
+- **What is served**: `SKILL.md` is assembled from `name`, `description`, `frontmatter` and the rendered `instructions`. Each file is a resource at `skill://<server name>/<skill name>/<path>` (`.../SKILL.md` for the skill itself) and is read with `resources/read`. `skills/list` and `skills/get` return each skill's frontmatter and the `sha256` digest and size of every file, as an array (so a host can verify and cache them). The gateway declares `capabilities.extensions["io.modelcontextprotocol/skills"]` and `resources` only while a server serves at least one skill; a server whose spec has no `x-mcp.skills` is unchanged. `resources/directory/read` is not implemented.
+- **Generated file**: `manifold openapi generate` resolves the `$ref`s and writes a `skills` section into `tools.file` (the instructions template, the contents of the files, and the digest and size of each rendered file). The gateway then needs neither the spec nor the `$ref` targets at startup. The digests are checked at startup: if `tools.overrides`, `tools.include` or `tools.exclude` changed the rendered tool names, or the file was edited, startup fails with `generated skills are stale ... (run "manifold openapi generate")`. `manifold openapi generate --check` reports an added, removed or changed skill as drift, including a change only to a `$ref`'d file, and `manifold openapi diff` lists them as informational lines (they never affect `--fail-on`, since skills are not part of the API).
+- **Without `tools.file`**, the skills are read from the live spec, and `specRefresh` picks up a change to the spec or to a `$ref`'d file. If fetching a remote `$ref` fails (a transient error), startup is not stopped: the server's tools are registered as usual, the skills are not served, and a warning is logged (without the `$ref`'s query string). Only `specRefresh` retries (it is disabled by default): with it disabled, the skills stay unavailable until the gateway restarts, and the warning says so; with it enabled, the next refresh retries. A refresh whose skill `$ref` fetch fails is discarded as a whole, like a failed spec fetch: neither the tools nor the skills are replaced (so the skills never refer to a tool that was renamed or removed), and the next refresh retries. Declaration, name, `operationId`, limit and rendering errors, and a missing local `$ref` file, still stop startup.
+- **MCP backends**: the skills of an upstream MCP server are passed through (`skills/list`, `skills/get`, and `resources/list` / `resources/read` for its `skill://` URIs). The gateway puts the server name into the URI (`skill://pdf/SKILL.md` becomes `skill://<server name>/pdf/SKILL.md`) so that skills of different servers do not collide, and rewrites it back on the way to the upstream. URIs with another scheme are not rewritten. If the upstream does not declare the extension, `skills/list` returns an empty list.
+- Skill resources, like MCP Apps resources, are not covered by `authz`; the endpoint's authentication applies.
 
 #### Breaking-change detection (`openapi diff`)
 
@@ -1004,6 +1035,7 @@ mcpServers:
 - `tools.file` and a positive `specRefreshInterval` are mutually exclusive, and a server with `tools.file` is excluded from `gateway.specRefresh` — there is no live spec to refresh from.
 - `tools.file` must be a local path; a URL is rejected.
 - Both OpenAPI 3.x and Swagger 2.x specs are supported. A Swagger 2.x spec is embedded as-is (`format: swagger2`), not converted to OpenAPI 3.x, and the gateway rebuilds the tools from it the same way it does from `spec`, so they are identical to the tools served without `tools.file`. As when reading `spec` directly, a Swagger 2.x `$ref` is resolved only within the document (`#/definitions/...`, `#/parameters/...`). A `format: swagger2` file needs 1.26.0 or later (see [Upgrading from 1.25.x or earlier](#upgrading-from-125x-or-earlier)).
+- `x-mcp.skills` adds a `skills` section to the file (see [Skills over MCP](#skills-over-mcp-x-mcpskills)). `version` stays `1`.
 - The generated file embeds the full resolved spec, including any internal hostnames or example values it contains. Review it before committing to a public repository.
 
 `tools.resultFilter` lets callers select which fields of a tool's result to get back, with a JMESPath expression (see [Filtering tool results](#filtering-tool-results-toolsresultfilter)).
@@ -1400,6 +1432,14 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### Upgrading from 1.27.x or earlier
+
+From 1.28.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
+
+- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.27.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.28.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
+- **After changing tool names**: with skills, `tools.overrides`, `tools.include` and `tools.exclude` also change the rendered `SKILL.md`, so regenerate `tools.file` after editing them (as already required for `tools.exclude`).
+- **MCP backends**: the gateway now always declares the `io.modelcontextprotocol/skills` extension for an MCP backend server and answers `skills/list` (an empty list when the upstream has no skills) and `skills/get`. A `skill://` resource of the upstream, which used to be forwarded as-is, is now exposed under `skill://<server name>/...`. A client that read an upstream skill through the gateway by its original URI has to use the new one.
 
 ### Upgrading from 1.26.x or earlier
 

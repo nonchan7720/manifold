@@ -71,6 +71,9 @@ type serverDiff struct {
 	Catalog oasbreaking.CatalogDiff
 	// ToolCount is the number of distinct tool names on either side.
 	ToolCount int
+	// Skills is how x-mcp.skills differ between the committed file and the
+	// live spec. Skills are not part of the API, so they never affect --fail-on.
+	Skills mcpsrv.SkillsDiff
 }
 
 // failLevel is the level --fail-on is compared against: the highest change
@@ -191,7 +194,10 @@ func diffOne(ctx context.Context, srv *config.Server, path string) (serverDiff, 
 		return serverDiff{}, err
 	}
 	catalog, toolCount := catalogDiff(current.Tools, next.Tools)
-	return serverDiff{Changes: changes, Catalog: catalog, ToolCount: toolCount}, nil
+	return serverDiff{
+		Changes: changes, Catalog: catalog, ToolCount: toolCount,
+		Skills: mcpsrv.DiffGeneratedSkills(current.Skills, next.Skills),
+	}, nil
 }
 
 // catalogDiff converts mcpsrv.DiffGeneratedTools' result between current and
@@ -315,6 +321,41 @@ func writeDiffText(w io.Writer, results []serverDiff) {
 		for _, c := range r.Changes {
 			writeChangeLine(w, "  ", c)
 		}
+		writeSkillsText(w, r.Skills)
+	}
+}
+
+// skillChange is the skills a diff added, removed or changed ("added" etc.).
+type skillChange struct {
+	verb  string
+	names []string
+}
+
+func skillChanges(d mcpsrv.SkillsDiff) []skillChange {
+	return []skillChange{
+		{"added", d.Added}, {"removed", d.Removed}, {"changed", d.Changed},
+	}
+}
+
+// writeSkillsText prints one line per added, removed or changed skill.
+func writeSkillsText(w io.Writer, d mcpsrv.SkillsDiff) {
+	for _, c := range skillChanges(d) {
+		for _, name := range c.names {
+			fmt.Fprintf(w, "  skill %s: %s\n", c.verb, name)
+		}
+	}
+}
+
+// writeSkillsMarkdown prints a bullet per added, removed or changed skill.
+func writeSkillsMarkdown(w io.Writer, d mcpsrv.SkillsDiff) {
+	if d.Empty() {
+		return
+	}
+	fmt.Fprintln(w)
+	for _, c := range skillChanges(d) {
+		for _, name := range c.names {
+			fmt.Fprintf(w, "- skill %s: `%s`\n", c.verb, name)
+		}
 	}
 }
 
@@ -325,6 +366,33 @@ type diffJSONEntry struct {
 	Warnings int                  `json:"warnings"`
 	Infos    int                  `json:"infos"`
 	Changes  []oasbreaking.Change `json:"changes"`
+	// Skills is set only when x-mcp.skills differ.
+	Skills *diffSkillsJSON `json:"skills,omitempty"`
+}
+
+// diffSkillsJSON lists the skills added, removed or changed.
+type diffSkillsJSON struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Changed []string `json:"changed"`
+}
+
+// newDiffSkillsJSON returns nil when d has no differences.
+func newDiffSkillsJSON(d mcpsrv.SkillsDiff) *diffSkillsJSON {
+	if d.Empty() {
+		return nil
+	}
+	nonNil := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	return &diffSkillsJSON{
+		Added:   nonNil(d.Added),
+		Removed: nonNil(d.Removed),
+		Changed: nonNil(d.Changed),
+	}
 }
 
 // writeDiffJSON writes results as a JSON object keyed by server name.
@@ -342,6 +410,7 @@ func writeDiffJSON(w io.Writer, results []serverDiff) error {
 			Warnings: c.Warn,
 			Infos:    c.Info,
 			Changes:  changes,
+			Skills:   newDiffSkillsJSON(r.Skills),
 		}
 	}
 	enc := json.NewEncoder(w)
@@ -360,6 +429,7 @@ func writeDiffMarkdown(w io.Writer, results []serverDiff) {
 		}
 		fmt.Fprintf(w, "### %s\n\n", r.Name)
 		fmt.Fprintf(w, "%s\n", summarizeChanges(r.Changes))
+		writeSkillsMarkdown(w, r.Skills)
 		if len(r.Changes) == 0 {
 			continue
 		}
@@ -409,6 +479,7 @@ func writeDiffByToolText(w io.Writer, results []serverDiff) {
 	for _, r := range results {
 		impacts := oasbreaking.GroupByTool(r.Changes, r.Catalog)
 		fmt.Fprintf(w, "%s: %s\n", r.Name, summarizeToolImpacts(r, impacts))
+		writeSkillsText(w, r.Skills)
 		for _, t := range impacts.Tools {
 			fmt.Fprintf(w, "  %-8s %-7s  %s (%s)\n", t.Level, t.Status, t.Name, t.Operation)
 			if t.Note != "" {
@@ -451,6 +522,8 @@ type diffByToolJSONEntry struct {
 	Total    int                  `json:"total"`
 	Tools    []diffToolJSON       `json:"tools"`
 	SpecWide []oasbreaking.Change `json:"specWide"`
+	// Skills is set only when x-mcp.skills differ.
+	Skills *diffSkillsJSON `json:"skills,omitempty"`
 }
 
 // writeDiffByToolJSON writes results grouped by tool as a JSON object keyed
@@ -464,6 +537,7 @@ func writeDiffByToolJSON(w io.Writer, results []serverDiff) error {
 			Total:    r.ToolCount,
 			Tools:    make([]diffToolJSON, 0, len(impacts.Tools)),
 			SpecWide: impacts.SpecWide,
+			Skills:   newDiffSkillsJSON(r.Skills),
 		}
 		if entry.SpecWide == nil {
 			entry.SpecWide = []oasbreaking.Change{}
@@ -500,6 +574,7 @@ func writeDiffByToolMarkdown(w io.Writer, results []serverDiff) {
 		impacts := oasbreaking.GroupByTool(r.Changes, r.Catalog)
 		fmt.Fprintf(w, "### %s\n\n", r.Name)
 		fmt.Fprintf(w, "%s\n", summarizeToolImpacts(r, impacts))
+		writeSkillsMarkdown(w, r.Skills)
 		if len(impacts.Tools) == 0 && len(impacts.SpecWide) == 0 {
 			continue
 		}
