@@ -25,6 +25,10 @@ type openAPIServerState struct {
 	cfg       *config.Server
 	toolInfos []ToolInfo
 	specHash  string
+	// skills は x-mcp.skills（Skills over MCP）の配信。skillsFingerprint は
+	// 今配信しているスキルの内容で、$ref 先のファイルだけが変わった場合も検出する。
+	skills            *skillServer
+	skillsFingerprint string
 	// spec は toolInfos の元になった OpenAPI 3.x ドキュメントで、リフレッシュ時の
 	// 破壊的変更検出の base になる。起動時の取得に失敗した場合や Swagger 2.x の
 	// 場合は nil で、その間は検出しない。
@@ -37,8 +41,14 @@ type openAPIServerState struct {
 }
 
 // adopt は register から作ったツールを現在のものとして記録する。
-func (st *openAPIServerState) adopt(register *MCPToolRegistry, toolInfos []ToolInfo) {
+func (st *openAPIServerState) adopt(
+	ctx context.Context, register *MCPToolRegistry, toolInfos []ToolInfo,
+) {
 	st.toolInfos = toolInfos
+	st.skillsFingerprint = register.skillsFingerprint()
+	if st.skills != nil {
+		st.skills.set(ctx, register.Skills())
+	}
 	st.specHash = register.SpecHash()
 	st.spec = register.OpenAPISpec()
 	st.operations = toolOperations(register)
@@ -65,11 +75,13 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		baseSpec     *openapi3.T
 		baseOps      map[string]string
 		baseHash     string
+		baseSkillsFP string
 		rejectedHash string
 		rejectOn     oasbreaking.Level
 	)
 	if ok {
 		baseSpec, baseOps, baseHash = state.spec, state.operations, state.specHash
+		baseSkillsFP = state.skillsFingerprint
 		rejectedHash = state.rejectedHash
 		rejectOn = state.cfg.EffectiveSpecRefreshRejectOn(s.refreshRejectOn)
 	}
@@ -88,8 +100,19 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		return false, err
 	}
 
+	// スキルの $ref を取得できなかったら、このリフレッシュ全体を不成立にする。ツールだけ
+	// 入れ替えると、改名・削除されたツールを参照する古いスキルを配信してしまうため。
+	// ツールもスキルも前回のまま、指紋・ハッシュも更新せず、次回のリフレッシュで再試行する
+	// （spec の取得失敗と同じ扱い）。
+	if fetchErr := register.SkillsFetchError(); fetchErr != nil {
+		return false, fmt.Errorf(
+			"skills are not refreshed; keeping the previous tools and skills: %w",
+			fetchErr,
+		)
+	}
+
 	newHash := register.SpecHash()
-	if newHash == baseHash {
+	if newHash == baseHash && register.skillsFingerprint() == baseSkillsFP {
 		return false, nil
 	}
 	if newHash == rejectedHash {
@@ -133,7 +156,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	if len(removed) > 0 {
 		state.srv.RemoveTools(removed...)
 	}
-	state.adopt(register, toolInfos)
+	state.adopt(ctx, register, toolInfos)
 	return true, nil
 }
 

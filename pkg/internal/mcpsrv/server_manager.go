@@ -16,6 +16,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
+	"github.com/nonchan7720/manifold/pkg/internal/skills"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -120,14 +121,19 @@ func (s *MCPServer) registerOpenAPIServer(
 		srv,
 		s.mediaUploader,
 		registerOpenAPIOptions(server)...)
+	// x-mcp.skills の誤りは spec か設定の誤りで、リフレッシュでは直らない。
+	// tools.file の有無にかかわらず起動を止める。
+	var skillsErr *skillsError
 	if err != nil {
-		if server.GeneratedToolsFile() != "" {
+		if server.GeneratedToolsFile() != "" || errors.As(err, &skillsErr) {
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		slog.WarnContext(ctx, "openapi spec fetch or parse failed; starting server with no tools",
 			slog.String("server", name), slog.Any("error", err))
 	}
-	state := &openAPIServerState{srv: srv, cfg: server}
+	state := &openAPIServerState{srv: srv, cfg: server, skills: newSkillServer(name, srv)}
+	// Skills 拡張の capability は、スキルを配信している間だけ initialize / server/discover に足す。
+	srv.AddReceivingMiddleware(newSkillsCapabilityMiddleware(state.skills.active))
 	if register != nil {
 		// A fetch failure above is transient (the refresh loop retries), but
 		// a catalog without a usable base URL is a configuration error: every
@@ -135,7 +141,16 @@ func (s *MCPServer) registerOpenAPIServer(
 		if err := checkCatalogBaseURL(register); err != nil {
 			return fmt.Errorf("server %q: %w", name, err)
 		}
-		state.adopt(register, toolInfos)
+		state.adopt(ctx, register, toolInfos)
+		if fetchErr := register.SkillsFetchError(); fetchErr != nil {
+			// $ref のリモート取得の失敗は一時的だが、再試行の仕組みは specRefresh だけ。
+			// 無効（既定）のままなら、再起動するまでスキルは配信されない。
+			slog.WarnContext(ctx,
+				"skills are not served: fetching a skill $ref failed; the tools are registered. "+
+					"If specRefresh is disabled (the default), the skills stay unavailable until "+
+					"the gateway restarts; if it is enabled, the next refresh retries",
+				slog.String("server", name), slog.Any("error", fetchErr))
+		}
 	}
 	s.openAPIStates[name] = state
 	return nil
@@ -190,6 +205,9 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 				// バックエンドの prompts も転送する（newBackendPromptsMiddleware）。
 				// listChanged は tools と同じく転送しないため広告しない。
 				srvOpts.Capabilities.Prompts = &mcp.PromptCapabilities{}
+				// 上流の Skills（SEP-2640）も転送する。上流が拡張を宣言していなければ
+				// skills/list は空の一覧を返す。
+				srvOpts.Capabilities.AddExtension(skills.Extension, map[string]any{})
 			}
 		case server.HasAgents():
 			// エージェントをぶら下げた OpenAPI モードのサーバー。Capabilities を
@@ -228,6 +246,9 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			// パススルーは ServerToolMiddlewares より先に追加して内側に置く。
 			bc := &MCPBackendClient{name: name, cfg: server}
 			s.backendClients[name] = bc
+			if err := registerBackendSkills(srv, name, bc); err != nil {
+				return fmt.Errorf("server %q: %w", name, err)
+			}
 			// MCP Apps: resources/* も転送し、その外側で呼び出し元の UI 対応を
 			// 判定する（バックエンドへの広告と、UI 非対応の呼び出し元向けの調整）。
 			// prompts/* も同じく転送する。
@@ -235,6 +256,7 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			srv.AddReceivingMiddleware(
 				newMCPAppsMiddleware(server),
 				newBackendPassthroughMiddleware(bc),
+				newBackendSkillURIsMiddleware(name),
 				newBackendResourcesMiddleware(bc),
 				newBackendPromptsMiddleware(bc),
 			)

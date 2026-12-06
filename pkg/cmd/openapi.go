@@ -397,7 +397,14 @@ func runOpenAPIGenerate(cmd *cobra.Command, serverFilter, output string) error {
 			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
 			continue
 		}
-		fmt.Fprintf(stdout, "server %q: wrote %s (%d tools)\n", name, outPath, n)
+		fmt.Fprintf(
+			stdout,
+			"server %q: wrote %s (%d tools%s)\n",
+			name,
+			outPath,
+			n.tools,
+			n.skillsSuffix(),
+		)
 	}
 	return errors.Join(errs...)
 }
@@ -446,23 +453,48 @@ func buildGeneratedCatalog(
 		return nil, err
 	}
 
-	return oastomcptool.NewGeneratedCatalog(
+	// x-mcp.skills（Skills over MCP）。$ref を解決し、本文の {{tool "..."}} を
+	// tools.overrides 適用後のツール名にレンダリングして、digest と size を求める。
+	bundles, err := mcpsrv.BuildSkills(ctx, registry, source, srv.Tools, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	g, err := oastomcptool.NewGeneratedCatalog(
 		ctx, source, mcpsrv.GeneratedTools(registry.Definitions()), "manifold "+version.Version,
 		generatedAt,
 	)
+	if err != nil {
+		return nil, err
+	}
+	g.Skills = mcpsrv.GeneratedSkills(bundles)
+	return g, nil
+}
+
+// generated counts what generateOne wrote.
+type generated struct {
+	tools, skills int
+}
+
+// skillsSuffix is ", N skills" when the file has skills, else "".
+func (g generated) skillsSuffix() string {
+	if g.skills == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d skills", g.skills)
 }
 
 // generateOne builds srv's catalog and writes it to outPath, returning the
-// tool count.
-func generateOne(ctx context.Context, srv *config.Server, outPath string) (int, error) {
+// tool and skill counts.
+func generateOne(ctx context.Context, srv *config.Server, outPath string) (generated, error) {
 	g, err := buildGeneratedCatalog(ctx, srv, time.Now())
 	if err != nil {
-		return 0, err
+		return generated{}, err
 	}
 	if err := writeGeneratedFileAtomic(outPath, g); err != nil {
-		return 0, err
+		return generated{}, err
 	}
-	return len(g.Tools), nil
+	return generated{tools: len(g.Tools), skills: len(g.Skills)}, nil
 }
 
 // writeGeneratedFileAtomic writes g to path via a temp file + rename, so a
@@ -515,11 +547,14 @@ type generatedCatalogDrift struct {
 	APIChanges    []oasbreaking.Change
 	APIChangesErr error
 	Tools         mcpsrv.GeneratedToolsDiff
+	// Skills is how x-mcp.skills differ (added / removed / changed skills).
+	Skills mcpsrv.SkillsDiff
 }
 
 // empty reports whether d found no drift at all.
 func (d generatedCatalogDrift) empty() bool {
-	return !d.Missing && !d.SpecChanged && !d.EmbeddedSpecChanged && d.Tools.Empty()
+	return !d.Missing && !d.SpecChanged && !d.EmbeddedSpecChanged && d.Tools.Empty() &&
+		d.Skills.Empty()
 }
 
 // checkOne builds the would-be generated catalog for srv and compares it
@@ -546,7 +581,10 @@ func checkOne(
 		return generatedCatalogDrift{}, fmt.Errorf("read %s: %w", outPath, err)
 	}
 
-	drift := generatedCatalogDrift{Tools: mcpsrv.DiffGeneratedTools(current.Tools, next.Tools)}
+	drift := generatedCatalogDrift{
+		Tools:  mcpsrv.DiffGeneratedTools(current.Tools, next.Tools),
+		Skills: mcpsrv.DiffGeneratedSkills(current.Skills, next.Skills),
+	}
 	if current.Source.SHA256 != next.Source.SHA256 {
 		drift.SpecChanged = true
 		drift.OldSHA256 = current.Source.SHA256
@@ -656,6 +694,16 @@ func writeDriftReport(w io.Writer, name, outPath string, drift generatedCatalogD
 	sort.Slice(changed, func(i, j int) bool { return changed[i].Name < changed[j].Name })
 	for _, c := range changed {
 		fmt.Fprintf(w, "  ~ changed: %s (%s)\n", c.Name, strings.Join(c.Fields, ", "))
+	}
+
+	for _, name := range drift.Skills.Added {
+		fmt.Fprintf(w, "  + added skill: %s\n", name)
+	}
+	for _, name := range drift.Skills.Removed {
+		fmt.Fprintf(w, "  - removed skill: %s\n", name)
+	}
+	for _, name := range drift.Skills.Changed {
+		fmt.Fprintf(w, "  ~ changed skill: %s\n", name)
 	}
 
 	fmt.Fprintln(w, `  run "manifold openapi generate" to update`)

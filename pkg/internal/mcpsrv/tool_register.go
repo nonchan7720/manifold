@@ -61,6 +61,11 @@ type MCPToolRegistry struct {
 	// configured mcpServers.<name>.baseURL, or the one derived from the spec
 	// when that is unset (see BaseURL).
 	baseURL string
+	// skills are the x-mcp.skills of the spec, rendered (see BuildSkills).
+	skills []SkillBundle
+	// skillsFetchErr is set when the skills' $refs could not be fetched (a
+	// transient failure); the tools are registered, the skills are not.
+	skillsFetchErr error
 }
 
 func NewMCPToolRegistry() *MCPToolRegistry {
