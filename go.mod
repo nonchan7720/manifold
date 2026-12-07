@@ -9,9 +9,9 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/aws/aws-sdk-go-v2 v1.48.2
 	github.com/aws/aws-sdk-go-v2/config v1.33.23
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.14
+	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.15
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.2
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.2
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.0
 	github.com/coder/websocket v1.8.15
 	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/fsnotify/fsnotify v1.10.1
