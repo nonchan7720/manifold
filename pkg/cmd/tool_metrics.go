@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
+	domaintoolmetrics "github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/aws"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/queue"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/redis"
@@ -22,7 +23,7 @@ func newToolMetricsRecorder(
 ) (*toolmetrics.Recorder, error) {
 	cfg = cfg.WithDefaults()
 
-	var pub toolmetrics.Publisher
+	var pub domaintoolmetrics.Publisher
 	switch cfg.Type {
 	case config.ToolMetricsTypeSQS:
 		awsCfg, err := aws.NewConfig(ctx)

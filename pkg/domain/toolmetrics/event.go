@@ -1,5 +1,6 @@
-// Package toolmetrics は tools/call 1 回ごとに Event を記録し、キューサービスへ
-// 非同期で送信する。キューが遅い・止まっている場合でもイベントは破棄しない。
+// Package toolmetrics は tools/call 1 回ごとのイベント（Event）と、それをキュー
+// サービスへ送る Publisher のインターフェースを定義する。記録と非同期送信は
+// services/toolmetrics の Recorder、Publisher の実装は infrastructure/queue にある。
 //
 // イベントのスキーマは proto/manifold/toolmetrics/v1/tool_metrics.proto で管理し、
 // Event はそこから生成した型そのものを使う。
@@ -16,9 +17,7 @@ import (
 // Event は tools/call 1 回分の記録（toolmetricsv1.ToolCallEvent）。
 type Event = toolmetricsv1.ToolCallEvent
 
-// Status は tools/call の終わり方の分類。
-type Status = toolmetricsv1.ToolCallStatus
-
+// tools/call の終わり方の分類（Event.Status）。
 const (
 	StatusSuccess   = toolmetricsv1.ToolCallStatus_TOOL_CALL_STATUS_SUCCESS
 	StatusToolError = toolmetricsv1.ToolCallStatus_TOOL_CALL_STATUS_TOOL_ERROR

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
