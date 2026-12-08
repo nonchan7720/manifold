@@ -45,15 +45,15 @@ func NewToolCallEventMiddleware(
 			e := &toolmetrics.Event{
 				MessageId: newMessageID(),
 				Timestamp: timestamppb.New(start),
-				Server:    serverName,
-				Service:   serviceCode,
+				Server:    validUTF8(serverName),
+				Service:   validUTF8(serviceCode),
 				Duration:  durationpb.New(time.Since(start)),
 			}
 			if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
-				e.Tool = params.Name
+				e.Tool = validUTF8(params.Name)
 			}
 			if extra := req.GetExtra(); extra != nil && userHeader != "" {
-				e.User = extra.Header.Get(userHeader)
+				e.User = validUTF8(extra.Header.Get(userHeader))
 			}
 			if sc := trace.SpanContextFromContext(ctx); sc.HasTraceID() {
 				e.TraceId = sc.TraceID().String()
@@ -80,15 +80,15 @@ func setToolCallEventStatus(e *toolmetrics.Event, res mcp.Result, err error) {
 		e.Status = toolmetrics.StatusError
 		if rpcErr, ok := errors.AsType[*jsonrpc.Error](err); ok {
 			e.ErrorCode = int32(rpcErr.Code) //nolint: gosec // JSON-RPC のエラーコードは int32 の範囲
-			e.ErrorMessage = truncateUTF8(rpcErr.Message, toolmetrics.MaxErrorMessageLength)
+			e.ErrorMessage = eventErrorMessage(rpcErr.Message)
 		} else {
-			e.ErrorMessage = truncateUTF8(err.Error(), toolmetrics.MaxErrorMessageLength)
+			e.ErrorMessage = eventErrorMessage(err.Error())
 		}
 		return
 	}
 	if result, ok := res.(*mcp.CallToolResult); ok && result.IsError {
 		e.Status = toolmetrics.StatusToolError
-		e.ErrorMessage = truncateUTF8(callToolResultText(result), toolmetrics.MaxErrorMessageLength)
+		e.ErrorMessage = eventErrorMessage(callToolResultText(result))
 		return
 	}
 	e.Status = toolmetrics.StatusSuccess
@@ -104,6 +104,21 @@ func callToolResultText(r *mcp.CallToolResult) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// validUTF8 は s の不正な UTF-8 のバイト列を U+FFFD に置き換える。ヘッダーや
+// エラー文には呼び出し元・上流が任意のバイト列を入れられるが、proto3 の string は
+// UTF-8 でなければ Marshal できない。Marshal できないイベントは送信が成功する
+// まで再試行され続け、Recorder を止めてしまう（全 tools/call が待たされる）ので、
+// イベントに入れる文字列はすべてここを通す。
+func validUTF8(s string) string {
+	return strings.ToValidUTF8(s, string(utf8.RuneError))
+}
+
+// eventErrorMessage は s を Event.ErrorMessage に入れられる形（正しい UTF-8 で
+// toolmetrics.MaxErrorMessageLength バイト以内）にする。
+func eventErrorMessage(s string) string {
+	return truncateUTF8(validUTF8(s), toolmetrics.MaxErrorMessageLength)
 }
 
 // truncateUTF8 は s を、文字の途中で切らずに最大 n バイトに切り詰める。
