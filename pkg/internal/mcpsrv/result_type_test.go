@@ -119,7 +119,8 @@ func TestRelayedResult_NewProtocolHost_LegacyBackend_AddsResultType(t *testing.T
 	require.Equal(t, resultTypeComplete, resultTypeOf(t, call))
 	require.Len(t, call.Content, 1)
 	require.Equal(t, "1", call.Content[0].(*mcp.TextContent).Text)
-	require.Equal(t, map[string]any{"count": float64(1)}, call.StructuredContent)
+	// go-sdk 1.9 以降、クライアントは structuredContent の数値を精度を保つため json.Number で復号する。
+	require.Equal(t, map[string]any{"count": json.Number("1")}, call.StructuredContent)
 	require.Equal(t, "yes", call.Meta["x-backend"])
 
 	read, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "ui://demo/counter.html"})
