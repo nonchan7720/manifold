@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,6 +15,36 @@ import (
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
 )
+
+// startToolMetrics は cfg が有効なら Recorder を起動し、停止する関数と一緒に返す。
+// 無効なら Recorder は nil、停止する関数は何もしない。停止する関数は、HTTP サーバーが
+// 処理中のリクエストを返し終えた後（runGatewayServer の defer）に呼ぶこと。
+func startToolMetrics(
+	ctx context.Context, cfg config.ToolMetricsConfig, topLevelRedis *config.RedisConfig,
+) (*toolmetrics.Recorder, func(), error) {
+	if !cfg.Enabled {
+		return nil, func() {}, nil
+	}
+	rec, err := newToolMetricsRecorder(ctx, cfg, topLevelRedis)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := func() {
+		// ctx はシャットダウン時点で既にキャンセル済みのため、残りの
+		// イベントを送り切る猶予は独立したコンテキストで与える。
+		// 猶予を超えた分は Recorder が全文を error ログに出す。
+		closeCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx), cfg.WithDefaults().ShutdownTimeout,
+		)
+		defer cancel()
+		if err := rec.Close(closeCtx); err != nil {
+			slog.ErrorContext(closeCtx,
+				"tool metrics: shutdown timed out; undelivered events were logged",
+				slog.Any("error", err))
+		}
+	}
+	return rec, stop, nil
+}
 
 // newToolMetricsRecorder は cfg で設定されたキューへ tools/call のメトリクスを
 // 送る Recorder を作る（cfg は有効であること）。type: redis で
