@@ -11,11 +11,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@mcp-b/global": "4.0.0"
+    "@mcp-b/global": "6.2.0"
   },
   "devDependencies": {
-    "@mcp-b/webmcp-types": "4.0.0",
+    "@mcp-b/webmcp-types": "6.2.0",
     "typescript": "7.0.2",
-    "vite": "8.2.2"
+    "vite": "8.4.0"
   }
 }
