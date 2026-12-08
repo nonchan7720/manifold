@@ -27,6 +27,8 @@ type fakePublisher struct {
 	block    chan struct{}
 	// hang は Publish を ctx が終わるまで返さない（応答しないキューの再現）。
 	hang bool
+	// panics は次の N 回の Publish を panic させる。
+	panics int
 }
 
 func (p *fakePublisher) Publish(ctx context.Context, events []*domain.Event) error {
@@ -40,6 +42,10 @@ func (p *fakePublisher) Publish(ctx context.Context, events []*domain.Event) err
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.attempts++
+	if p.panics > 0 {
+		p.panics--
+		panic("publisher bug")
+	}
 	if p.failAll || p.failures > 0 {
 		p.failures--
 		return errors.New("queue unavailable")
@@ -98,6 +104,12 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func (b *syncBuffer) undelivered() int {
@@ -300,4 +312,23 @@ func TestRecorder_CloseTimeoutNeverLosesBlockedRecords(t *testing.T) {
 		require.Equal(t, 2+blocked, logs.undelivered(), "every event is logged")
 		require.Empty(t, r.ch)
 	}
+}
+
+// Publisher が panic してもワーカー（HTTP ハンドラの外の goroutine）でプロセスが
+// 落ちず、失敗した送信と同じく再試行して送り切る。
+func TestRecorder_PublisherPanic_IsRetried(t *testing.T) {
+	logs := captureLogs(t)
+	pub := &fakePublisher{panics: 1}
+	r := NewRecorder(t.Context(), pub, testOptions())
+	for range 3 {
+		r.Record(&domain.Event{})
+	}
+	require.Eventually(
+		t,
+		func() bool { return pub.total() == 3 },
+		5*time.Second,
+		10*time.Millisecond,
+	)
+	require.NoError(t, r.Close(t.Context()))
+	require.Contains(t, logs.String(), "publisher panicked")
 }

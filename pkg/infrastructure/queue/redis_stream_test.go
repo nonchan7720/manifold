@@ -106,3 +106,25 @@ func TestRedisStreamPublisher_ReturnsWhenContextEndsEvenIfRedisHangs(t *testing.
 	_, err = io.Copy(io.Discard, conn) // EOF（クライアントが閉じた）まで読み捨てる
 	require.NoError(t, err, "the client must close the connection on Close")
 }
+
+// panicHook はパイプラインの実行で panic する（go-redis や hook の不具合の再現）。
+type panicHook struct{}
+
+func (panicHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (panicHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+
+func (panicHook) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(context.Context, []redis.Cmder) error { panic("pipeline bug") }
+}
+
+func TestRedisStreamPublisher_PipelinePanic_ReturnsError(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	rdb.AddHook(panicHook{})
+	p := NewRedisStreamPublisher(rdb, "tool-metrics", 0)
+	t.Cleanup(func() { _ = p.Close() })
+
+	err := p.Publish(t.Context(), events(1))
+	require.ErrorContains(t, err, "panicked")
+}
