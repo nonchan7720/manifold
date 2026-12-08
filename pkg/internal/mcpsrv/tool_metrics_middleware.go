@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // ToolMetricsRecorder は tools/call 1 回ごとのイベントを受け取る。
-// 実装は *toolmetrics.Recorder。
+// 実装は services/toolmetrics の *Recorder。
 type ToolMetricsRecorder interface {
 	Record(e *toolmetrics.Event)
 }

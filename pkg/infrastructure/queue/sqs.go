@@ -10,7 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
-	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 )
 
 // sqsMaxBatchEntries は SendMessageBatch の 1 リクエストあたりのエントリ数上限。

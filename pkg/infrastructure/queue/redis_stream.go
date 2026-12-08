@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 	"github.com/redis/go-redis/v9"
 )
 
