@@ -167,3 +167,41 @@ func TestTruncateUTF8_DoesNotSplitRune(t *testing.T) {
 	require.Equal(t, "ああ", truncateUTF8("ああ", 6))
 	require.Equal(t, "ab", truncateUTF8("abc", 2))
 }
+
+// ヘッダーやエラー文は呼び出し元・上流が任意のバイト列を入れられる。不正な UTF-8 の
+// ままだと protojson.Marshal が失敗し、送信が成功するまで再試行し続けて
+// Recorder が止まる（バッファが埋まると全 tools/call が待たされる）。
+func TestToolCallEventMiddleware_InvalidUTF8_EventStaysMarshalable(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	handler := NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec)(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return nil, errors.New("upstream said \xff\xfe")
+		},
+	)
+	req := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "create\xffinvoice"},
+		Extra:  &mcp.RequestExtra{Header: http.Header{"X-User-Id": {"user\xc3"}}},
+	}
+
+	_, err := handler(t.Context(), authzMethodToolsCall, req)
+	require.Error(t, err)
+
+	events := rec.recorded()
+	require.Len(t, events, 1)
+	e := events[0]
+	_, err = toolmetrics.Marshal(e)
+	require.NoError(t, err)
+	require.Equal(t, "create�invoice", e.GetTool())
+	require.Equal(t, "user�", e.GetUser())
+	require.Equal(t, "upstream said �", e.GetErrorMessage())
+}
+
+func TestSetToolCallEventStatus_InvalidUTF8ResultText(t *testing.T) {
+	e := &toolmetrics.Event{}
+	setToolCallEventStatus(e, &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: "bad \xff body"}},
+	}, nil)
+	require.Equal(t, toolmetrics.StatusToolError, e.Status)
+	require.Equal(t, "bad � body", e.GetErrorMessage())
+}
