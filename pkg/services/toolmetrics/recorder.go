@@ -3,6 +3,7 @@ package toolmetrics
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -122,7 +123,7 @@ func (r *Recorder) Close(ctx context.Context) error {
 func (r *Recorder) run(ctx context.Context) {
 	defer close(r.done)
 	defer func() {
-		if err := r.pub.Close(); err != nil {
+		if err := r.closePublisher(); err != nil {
 			slog.WarnContext(ctx, "tool metrics: failed to close publisher",
 				slog.Any("error", err))
 		}
@@ -203,9 +204,7 @@ func (r *Recorder) run(ctx context.Context) {
 func (r *Recorder) publish(ctx context.Context, batch []*domain.Event) bool {
 	wait := initialRetryInterval
 	for attempt := 1; ; attempt++ {
-		pubCtx, cancel := context.WithTimeout(ctx, r.opts.PublishTimeout)
-		err := r.pub.Publish(pubCtx, batch)
-		cancel()
+		err := r.publishOnce(ctx, batch)
 		if err == nil {
 			return true
 		}
@@ -222,6 +221,30 @@ func (r *Recorder) publish(ctx context.Context, batch []*domain.Event) bool {
 		}
 		wait = min(wait*2, maxRetryInterval)
 	}
+}
+
+// publishOnce は pub.Publish を 1 回、PublishTimeout を付けて呼ぶ。ワーカーは
+// HTTP ハンドラの外で動くので、Publisher の panic でプロセスごと落ちないよう
+// エラーに変える（失敗した送信と同じく再試行する）。
+func (r *Recorder) publishOnce(ctx context.Context, batch []*domain.Event) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, r.opts.PublishTimeout)
+	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("publisher panicked: %v", p)
+		}
+	}()
+	return r.pub.Publish(ctx, batch)
+}
+
+// closePublisher は pub.Close を呼ぶ。publishOnce と同じく panic をエラーに変える。
+func (r *Recorder) closePublisher() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("publisher panicked on close: %v", p)
+		}
+	}()
+	return r.pub.Close()
 }
 
 // drainToLog はバッファに残っているイベントをすべてログに出力する。abort 後

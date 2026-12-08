@@ -71,6 +71,13 @@ func (p *RedisStreamPublisher) Publish(ctx context.Context, events []*toolmetric
 	// 重複を判定するので問題ない。
 	errCh := make(chan error, 1)
 	go func() {
+		// HTTP ハンドラの外の goroutine なので、panic でプロセスごと落ちないよう
+		// エラーとして返す（Recorder は失敗した送信と同じく再試行する）。
+		defer func() {
+			if p := recover(); p != nil {
+				errCh <- fmt.Errorf("redis pipeline panicked: %v", p)
+			}
+		}()
 		_, err := pipe.Exec(ctx)
 		errCh <- err
 	}()
