@@ -1,5 +1,130 @@
 # Changelog
 
+## [1.28.0](https://github.com/nonchan7720/manifold/compare/v1.27.2...v1.28.0) (2026-12-08)
+
+
+### Features
+
+* **jmespath:** 作業量とメモリに上限のある JMESPath の評価器を追加する ([#474](https://github.com/nonchan7720/manifold/issues/474)) ([c7ca95b](https://github.com/nonchan7720/manifold/commit/c7ca95bfb255ca00f05e82b6744e9de5e13373fe))
+* **mcpsrv:** ツールの結果を JMESPath で絞り込めるようにする（tools.resultFilter） ([#465](https://github.com/nonchan7720/manifold/issues/465)) ([6e88fb6](https://github.com/nonchan7720/manifold/commit/6e88fb65fc3b41ff90bf7543e86838e450eb3103))
+* **mcp:** スキーマから結果のフィールド一覧を作る resultshape を追加する ([#475](https://github.com/nonchan7720/manifold/issues/475)) ([43e2ac4](https://github.com/nonchan7720/manifold/commit/43e2ac427b8e6f9c03f5ee7baf3ed503e5b5cb78))
+
+
+### Bug Fixes
+
+* **deps:** update go minor dependencies ([#489](https://github.com/nonchan7720/manifold/issues/489)) ([82349b6](https://github.com/nonchan7720/manifold/commit/82349b6d8e0c8511d12ff511f33065c57f7d5ee0))
+* **deps:** update go minor dependencies ([#504](https://github.com/nonchan7720/manifold/issues/504)) ([f99c8bc](https://github.com/nonchan7720/manifold/commit/f99c8bc1822fe33b48eb457f1845f31f617930e9))
+* **deps:** update go patch dependencies ([#491](https://github.com/nonchan7720/manifold/issues/491)) ([632eeac](https://github.com/nonchan7720/manifold/commit/632eeac19cef2b2c8b045aa2d888e4f794fe756b))
+* **deps:** update go patch dependencies ([#496](https://github.com/nonchan7720/manifold/issues/496)) ([c79b245](https://github.com/nonchan7720/manifold/commit/c79b245859b013e5b33ad1c0dc753472dbdef79e))
+* **deps:** update go patch dependencies ([#502](https://github.com/nonchan7720/manifold/issues/502)) ([a010447](https://github.com/nonchan7720/manifold/commit/a010447bdb7058e05c256e1a0a330467e3e93d68))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager to v0.5.12 ([#486](https://github.com/nonchan7720/manifold/issues/486)) ([ffaf047](https://github.com/nonchan7720/manifold/commit/ffaf047f564ee7f62f76a195a650107c4b939454))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager to v0.5.15 ([#498](https://github.com/nonchan7720/manifold/issues/498)) ([15b2ac6](https://github.com/nonchan7720/manifold/commit/15b2ac6ca8ea58ded3040f387017a4e2b0c73dfc))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/service/s3 to v1.117.0 ([#499](https://github.com/nonchan7720/manifold/issues/499)) ([f6c77cf](https://github.com/nonchan7720/manifold/commit/f6c77cf6ecb7598c008ca7b4d5f35e1a9b6e119a))
+
+
+### Miscellaneous
+
+* depgraph を v0.1.14 に更新し、gate.yaml で stop_review を有効にする ([#473](https://github.com/nonchan7720/manifold/issues/473)) ([452f4ca](https://github.com/nonchan7720/manifold/commit/452f4ca430072e701d3e3765f4d8c7f5e64a7a09))
+* **deps:** JS 依存の High / Critical 脆弱性を解消する ([#505](https://github.com/nonchan7720/manifold/issues/505)) ([382e19f](https://github.com/nonchan7720/manifold/commit/382e19f78ccddfa02aa910a5cf06d86ad473225e))
+* **deps:** lock file maintenance ([#478](https://github.com/nonchan7720/manifold/issues/478)) ([8bc3672](https://github.com/nonchan7720/manifold/commit/8bc36723778d3ac186d47b19c12fe1304659d324))
+* **deps:** update amannn/action-semantic-pull-request action to v6.1.4 ([#483](https://github.com/nonchan7720/manifold/issues/483)) ([7c0c89c](https://github.com/nonchan7720/manifold/commit/7c0c89c0451c4213a2c6bd7d3f2cd349c0322e65))
+* **deps:** update aws-actions/configure-aws-credentials action to v6.3.1 ([#490](https://github.com/nonchan7720/manifold/issues/490)) ([843aa38](https://github.com/nonchan7720/manifold/commit/843aa38c5a15e2caa3731e3c8cdd52a8408057fe))
+* **deps:** update aws-actions/configure-aws-credentials action to v6.3.2 ([#500](https://github.com/nonchan7720/manifold/issues/500)) ([579fd0a](https://github.com/nonchan7720/manifold/commit/579fd0aa16de7e975bb5d6866545394a216dab08))
+* **deps:** update dependency @types/chrome to v0.3.8 ([#484](https://github.com/nonchan7720/manifold/issues/484)) ([3e4d304](https://github.com/nonchan7720/manifold/commit/3e4d3040ebef22d443868c42c461042d7381ba60))
+* **deps:** update dependency @types/chrome to v0.3.9 ([#495](https://github.com/nonchan7720/manifold/issues/495)) ([45756ca](https://github.com/nonchan7720/manifold/commit/45756cac96055c927032db982c8d66f540cb6056))
+* **deps:** update dependency jose to v6.2.19 ([#501](https://github.com/nonchan7720/manifold/issues/501)) ([6f589d1](https://github.com/nonchan7720/manifold/commit/6f589d13252c515f134904cb838bf0bacb5ae0e3))
+* **deps:** update dependency vite to v8.4.0 ([#493](https://github.com/nonchan7720/manifold/issues/493)) ([c8deeb2](https://github.com/nonchan7720/manifold/commit/c8deeb2c62668cdafb976bef2a85d264c2f1d1a0))
+* **deps:** update dependency vitest to v5.1.2 ([#488](https://github.com/nonchan7720/manifold/issues/488)) ([6c8711a](https://github.com/nonchan7720/manifold/commit/6c8711a9c43163fa8146cbf5e129ce5b11c4106e))
+* **deps:** update grafana/otel-lgtm docker tag to v0.41.2 ([#494](https://github.com/nonchan7720/manifold/issues/494)) ([4670403](https://github.com/nonchan7720/manifold/commit/46704031d128d69d2c551d7c692c739dc60bea8c))
+* **deps:** update jdx/mise-action action to v5.4.0 ([#497](https://github.com/nonchan7720/manifold/issues/497)) ([3ff837d](https://github.com/nonchan7720/manifold/commit/3ff837db21abc67b4c4b3ed4329e4f8f97d19650))
+
+## [1.27.2](https://github.com/nonchan7720/manifold/compare/v1.27.1...v1.27.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#462](https://github.com/nonchan7720/manifold/issues/462)) ([21e245e](https://github.com/nonchan7720/manifold/commit/21e245e0b43bfa033890c97865f2370d6a03631a))
+* **deps:** update go patch dependencies ([#466](https://github.com/nonchan7720/manifold/issues/466)) ([4be6b9e](https://github.com/nonchan7720/manifold/commit/4be6b9ee54cbc846257f463474a0123c0765d512))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/service/bedrockruntime to v1.64.0 ([#471](https://github.com/nonchan7720/manifold/issues/471)) ([31844fd](https://github.com/nonchan7720/manifold/commit/31844fd9b54e783089dbbedc7e5fc5359fa0694b))
+* **deps:** update module github.com/micahparks/jwkset to v0.12.0 ([#414](https://github.com/nonchan7720/manifold/issues/414)) ([ae6aea4](https://github.com/nonchan7720/manifold/commit/ae6aea46e4c59d45d119049dcdfca3905b07860f))
+* **deps:** update module modernc.org/sqlite to v1.63.0 ([#477](https://github.com/nonchan7720/manifold/issues/477)) ([17c2e74](https://github.com/nonchan7720/manifold/commit/17c2e742b61f66a630edaab46eda65cfc743649b))
+
+
+### Miscellaneous
+
+* **deps:** update actions/create-github-app-token action to v3.4.0 ([#463](https://github.com/nonchan7720/manifold/issues/463)) ([da5f0b5](https://github.com/nonchan7720/manifold/commit/da5f0b51d1e0875b6b420979e28f147af93d59d6))
+* **deps:** update amannn/action-semantic-pull-request action to v6.1.3 ([#470](https://github.com/nonchan7720/manifold/issues/470)) ([b4f3990](https://github.com/nonchan7720/manifold/commit/b4f3990ef3740311c26230f8098c59acbf949fcd))
+* **deps:** update dependency jose to v6.2.18 ([#459](https://github.com/nonchan7720/manifold/issues/459)) ([7e1acdc](https://github.com/nonchan7720/manifold/commit/7e1acdcd925d8116383310527a12ce4ae3cec7d4))
+* **deps:** update grafana/otel-lgtm docker tag to v0.41.1 ([#468](https://github.com/nonchan7720/manifold/issues/468)) ([e653942](https://github.com/nonchan7720/manifold/commit/e653942aba9890e0a6f31971bc222f05f76175d9))
+* **deps:** update jdx/mise-action action to v5.2.10 ([#460](https://github.com/nonchan7720/manifold/issues/460)) ([ac92d5f](https://github.com/nonchan7720/manifold/commit/ac92d5fc53f6d91579183e9a27b15e5264ce6122))
+* **deps:** update jdx/mise-action action to v5.3.0 ([#472](https://github.com/nonchan7720/manifold/issues/472)) ([4a3f9cd](https://github.com/nonchan7720/manifold/commit/4a3f9cd48573f75b8021a5cf90d2e84715c9873f))
+* **main:** release guardrails 1.26.3 ([#464](https://github.com/nonchan7720/manifold/issues/464)) ([4f58776](https://github.com/nonchan7720/manifold/commit/4f587762add273fda798c2a24d67f7ad46b196df))
+
+## [1.27.1](https://github.com/nonchan7720/manifold/compare/v1.27.0...v1.27.1) (2026-11-25)
+
+
+### Bug Fixes
+
+* **deps:** update dependency playwright to v1.65.1 ([#445](https://github.com/nonchan7720/manifold/issues/445)) ([a0cd35d](https://github.com/nonchan7720/manifold/commit/a0cd35de5da875dfd4398a2a7d559dcf6ca41825))
+* **deps:** update go minor dependencies と oasdiff v1.38+ への追従 ([#446](https://github.com/nonchan7720/manifold/issues/446)) ([6c2e9d1](https://github.com/nonchan7720/manifold/commit/6c2e9d17e84772de8dfa4c1c23c0792afd4ee5ce))
+* **deps:** update go patch dependencies ([#452](https://github.com/nonchan7720/manifold/issues/452)) ([ff7dc29](https://github.com/nonchan7720/manifold/commit/ff7dc2970401c27a9e1bb65d184d1dfc4a912f50))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager to v0.5.9 ([#454](https://github.com/nonchan7720/manifold/issues/454)) ([0a93aa9](https://github.com/nonchan7720/manifold/commit/0a93aa96548c51ba03445468251853ef7493426e))
+* **deps:** update module github.com/micahparks/keyfunc/v3 to v3.9.2 ([#442](https://github.com/nonchan7720/manifold/issues/442)) ([fad3174](https://github.com/nonchan7720/manifold/commit/fad317464a0dcc288c7b1ac28096b0a0645469b1))
+* **deps:** update module golang.org/x/net to v0.63.0 ([#456](https://github.com/nonchan7720/manifold/issues/456)) ([8fb57dc](https://github.com/nonchan7720/manifold/commit/8fb57dc6375ee8f84c3a8802197cb97d75408399))
+* **deps:** update module sigs.k8s.io/controller-runtime to v0.25.3 ([#451](https://github.com/nonchan7720/manifold/issues/451)) ([1ddb84e](https://github.com/nonchan7720/manifold/commit/1ddb84e6ed64cdcf9a68dce20d946db68f01ed5f))
+
+
+### Miscellaneous
+
+* **deps:** update actions/setup-go action to v7.1.0 ([#453](https://github.com/nonchan7720/manifold/issues/453)) ([45bd325](https://github.com/nonchan7720/manifold/commit/45bd32548c3f43e945fa4cff9183935177f8b5f4))
+* **deps:** update aws-actions/amazon-ecr-login action to v2.2.0 ([#455](https://github.com/nonchan7720/manifold/issues/455)) ([09c3da3](https://github.com/nonchan7720/manifold/commit/09c3da33352002e954c7e4bc484f44185f9d7e87))
+* **deps:** update dependency github:nonchan7720/depgraph to v0.1.12 ([#439](https://github.com/nonchan7720/manifold/issues/439)) ([3bac418](https://github.com/nonchan7720/manifold/commit/3bac4184f942497f63cdedd95af74c80e6f151cb))
+* **deps:** update dependency github:nonchan7720/depgraph to v0.1.13 ([#440](https://github.com/nonchan7720/manifold/issues/440)) ([66719e6](https://github.com/nonchan7720/manifold/commit/66719e60fe86db61f6755b179e65d619f0fe25b3))
+* **deps:** update dependency setup-envtest to v0.25.3 ([#450](https://github.com/nonchan7720/manifold/issues/450)) ([b0f0bc7](https://github.com/nonchan7720/manifold/commit/b0f0bc7abbdd943312d479b51941e81f8912ad55))
+* **deps:** update dependency vite to v8.3.8 ([#436](https://github.com/nonchan7720/manifold/issues/436)) ([acf6d2e](https://github.com/nonchan7720/manifold/commit/acf6d2e6e4d7706ccfb622326cddc6dad39716b8))
+* **deps:** update dependency vitest to v5.1.1 ([#458](https://github.com/nonchan7720/manifold/issues/458)) ([be37058](https://github.com/nonchan7720/manifold/commit/be37058bcdaa894db2e14fe73148eebea9872b49))
+* **deps:** update grafana/otel-lgtm docker tag to v0.41.0 ([#443](https://github.com/nonchan7720/manifold/issues/443)) ([58b3a75](https://github.com/nonchan7720/manifold/commit/58b3a7569643836eec6d6d879297576b6aabe584))
+* **deps:** update jdx/mise-action action to v5.2.8 ([#441](https://github.com/nonchan7720/manifold/issues/441)) ([59b3c4c](https://github.com/nonchan7720/manifold/commit/59b3c4c4ba862d692c49f98e59207bcfbfda41fa))
+* **deps:** update jdx/mise-action action to v5.2.9 ([#448](https://github.com/nonchan7720/manifold/issues/448)) ([2cc73e2](https://github.com/nonchan7720/manifold/commit/2cc73e248664a5338d334c6653e59fcc1cd47eef))
+* **deps:** update neo4j docker tag to v5.26.33 ([#438](https://github.com/nonchan7720/manifold/issues/438)) ([511889f](https://github.com/nonchan7720/manifold/commit/511889f12f7796bb2c4dc241195e97b8d3950fb8))
+* **main:** release guardrails 1.26.2 ([#400](https://github.com/nonchan7720/manifold/issues/400)) ([ec7192c](https://github.com/nonchan7720/manifold/commit/ec7192c85ec85cb783b8dd45996a503b8eea8a30))
+
+## [1.27.0](https://github.com/nonchan7720/manifold/compare/v1.26.2...v1.27.0) (2026-11-18)
+
+
+### Features
+
+* **guardrail:** ファイル用ガードレール manifold-guardrail file を追加 ([#391](https://github.com/nonchan7720/manifold/issues/391)) ([01c8a99](https://github.com/nonchan7720/manifold/commit/01c8a9983935474da80d19f09ac17bf26078fa9d))
+* **guardrail:** 埋め込みリソースと resources/read、ファイルを検査対象に加える ([#381](https://github.com/nonchan7720/manifold/issues/381)) ([1fcb216](https://github.com/nonchan7720/manifold/commit/1fcb2167f042c076bbeb7b109c04e359538bd0f7))
+
+
+### Bug Fixes
+
+* **deps:** Go 1.27.4 へ更新し、guardrails の脆弱な依存（grpc / golang.org/x 系）を更新する ([#409](https://github.com/nonchan7720/manifold/issues/409)) ([eaecafa](https://github.com/nonchan7720/manifold/commit/eaecafa6fcfa9253ad844bb57ebd65e40fb1e62c))
+* **deps:** update [@mcp-b](https://github.com/mcp-b) to v6.2.0 ([#434](https://github.com/nonchan7720/manifold/issues/434)) ([186f179](https://github.com/nonchan7720/manifold/commit/186f179f9fa92e94f35a63290ffe6fecdba73e59))
+* **deps:** update dependency playwright to v1.65.0 ([#373](https://github.com/nonchan7720/manifold/issues/373)) ([43edf3e](https://github.com/nonchan7720/manifold/commit/43edf3ea9e8742a77db1f7a21343b8b77209abdd))
+* **deps:** update go patch dependencies ([#393](https://github.com/nonchan7720/manifold/issues/393)) ([08c87d5](https://github.com/nonchan7720/manifold/commit/08c87d5c3400de579192ad899d07a0ec3d2d071c))
+* **deps:** update go patch dependencies ([#405](https://github.com/nonchan7720/manifold/issues/405)) ([aebfb75](https://github.com/nonchan7720/manifold/commit/aebfb7565381a4c87976f361609ec3d192881276))
+* **deps:** update go patch dependencies ([#413](https://github.com/nonchan7720/manifold/issues/413)) ([4a2e65d](https://github.com/nonchan7720/manifold/commit/4a2e65d3fa596177aa53d11f8e527567b86ae071))
+* **deps:** update go patch dependencies ([#433](https://github.com/nonchan7720/manifold/issues/433)) ([b4f1ee2](https://github.com/nonchan7720/manifold/commit/b4f1ee262e13c46b2b7a8fad1e874d5e44efa6d4))
+* **deps:** update go patch dependencies ([#435](https://github.com/nonchan7720/manifold/issues/435)) ([ea106f8](https://github.com/nonchan7720/manifold/commit/ea106f81bbb4f6f5118cb35a62390fc92c694617))
+* **deps:** update module golang.org/x/oauth2 to v0.38.0 ([#415](https://github.com/nonchan7720/manifold/issues/415)) ([a9c7f2e](https://github.com/nonchan7720/manifold/commit/a9c7f2e3f90dee54626c85759654b6bcd0227123))
+
+
+### Miscellaneous
+
+* **deps:** lock file maintenance ([#428](https://github.com/nonchan7720/manifold/issues/428)) ([aead22e](https://github.com/nonchan7720/manifold/commit/aead22e9c7e8a7f43d31370035653e926ee18abf))
+* **deps:** lock file maintenance ([#429](https://github.com/nonchan7720/manifold/issues/429)) ([193d89b](https://github.com/nonchan7720/manifold/commit/193d89b80acabe8158e7bdc61c1855e8af257ef6))
+* **deps:** update amannn/action-semantic-pull-request action to v6.1.2 ([#404](https://github.com/nonchan7720/manifold/issues/404)) ([3f0fc67](https://github.com/nonchan7720/manifold/commit/3f0fc671e79d62efb5aff1a4a97e84c9b1e5a3c5))
+* **deps:** update dependency jose to v6.2.16 ([#430](https://github.com/nonchan7720/manifold/issues/430)) ([be4c00d](https://github.com/nonchan7720/manifold/commit/be4c00dac3792e63579631b73c9785aaffc504b4))
+* **deps:** update dependency jose to v6.2.17 ([#432](https://github.com/nonchan7720/manifold/issues/432)) ([dfc5287](https://github.com/nonchan7720/manifold/commit/dfc5287c669522c87cdb9de8707f35e06bafa671))
+* **deps:** update dependency vite to v8.3.6 ([#401](https://github.com/nonchan7720/manifold/issues/401)) ([5a8f300](https://github.com/nonchan7720/manifold/commit/5a8f300238396a3bcafc1bb633144426e775c3d9))
+* **deps:** update dependency vite to v8.3.7 ([#431](https://github.com/nonchan7720/manifold/issues/431)) ([181763c](https://github.com/nonchan7720/manifold/commit/181763c5c7c235aa630007adcecd665e7f78494a))
+* **deps:** update docker/login-action action to v4.8.0 ([#406](https://github.com/nonchan7720/manifold/issues/406)) ([5a47ccf](https://github.com/nonchan7720/manifold/commit/5a47ccf51e079b07ed34e78738716a64fce0e5dc))
+* **deps:** update grafana/otel-lgtm docker tag to v0.40.0 ([#412](https://github.com/nonchan7720/manifold/issues/412)) ([be8e880](https://github.com/nonchan7720/manifold/commit/be8e8803ac19a4065fb69386b0a0b72ba89d267a))
+* **deps:** update jdx/mise-action action to v5.2.7 ([#411](https://github.com/nonchan7720/manifold/issues/411)) ([dfbcb0f](https://github.com/nonchan7720/manifold/commit/dfbcb0f1acda7776a2430ec2f66a5a598b234ee5))
+* **deps:** update neo4j:5.26.32 docker digest to 42ef3eb ([#403](https://github.com/nonchan7720/manifold/issues/403)) ([d0e49c8](https://github.com/nonchan7720/manifold/commit/d0e49c88b69ec137068cbab7639ef0942ef527a9))
+
 ## [1.26.2](https://github.com/nonchan7720/manifold/compare/v1.26.1...v1.26.2) (2026-11-11)
 
 
