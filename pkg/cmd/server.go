@@ -426,38 +426,16 @@ func runGatewayServer(ctx context.Context) error {
 	}
 	defer logsCleanup()
 
-	auditLogger, err := newAuditLogger()
+	auditLogger, toolMetricsRecorder, closeToolCallRecorders, err := newToolCallRecorders(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = auditLogger.Close() }()
+	defer closeToolCallRecorders()
 
 	authHandler := newAuthHandler(globalConfig, storeClient)
 	healthHandler := httphandler.NewHealthHandler()
 	const pathServerName = "server_name"
 	authzDecider := newAuthzDecider(globalConfig.Authz)
-	var toolMetricsRecorder *toolmetrics.Recorder
-	if globalConfig.ToolMetrics.Enabled {
-		toolMetricsRecorder, err = newToolMetricsRecorder(
-			ctx, globalConfig.ToolMetrics, globalConfig.Redis,
-		)
-		if err != nil {
-			return err
-		}
-		defer func() { //nolint: contextcheck
-			// ctx はシャットダウン時点で既にキャンセル済みのため、残りの
-			// イベントを送り切る猶予は独立したコンテキストで与える。
-			// 猶予を超えた分は Recorder が全文を error ログに出す。
-			closeCtx, cancel := context.WithTimeout(
-				context.Background(), globalConfig.ToolMetrics.WithDefaults().ShutdownTimeout,
-			)
-			defer cancel()
-			if err := toolMetricsRecorder.Close(closeCtx); err != nil {
-				slog.Error("tool metrics: shutdown timed out; undelivered events were logged",
-					slog.Any("error", err))
-			}
-		}()
-	}
 	// ツールメトリクスは authz より外側に置き、認可で拒否された呼び出しも数える。
 	// authz の内側にガードレールを置く（拒否した呼び出しはガードレールに送らない）。
 	policyMiddleware := combineMiddlewareFns(
@@ -589,6 +567,28 @@ func runGatewayServer(ctx context.Context) error {
 		drainDelay: sd.DrainDelay,
 		timeout:    sd.Timeout,
 	})
+}
+
+// newToolCallRecorders builds what records every tools/call: the audit logger
+// (globalConfig.Audit) and the tool metrics recorder (globalConfig.ToolMetrics),
+// each nil when disabled. closeAll stops both; call it after the HTTP server has
+// finished in-flight requests, so their tools/call are recorded too.
+func newToolCallRecorders(ctx context.Context) (
+	audit *mcpsrv.AuditLogger, rec *toolmetrics.Recorder, closeAll func(), err error,
+) {
+	audit, err = newAuditLogger()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	rec, stopToolMetrics, err := startToolMetrics(ctx, globalConfig.ToolMetrics, globalConfig.Redis)
+	if err != nil {
+		_ = audit.Close()
+		return nil, nil, nil, err
+	}
+	return audit, rec, func() {
+		stopToolMetrics()
+		_ = audit.Close()
+	}, nil
 }
 
 // newAuditLogger builds the audit logger for globalConfig.Audit (nil when
