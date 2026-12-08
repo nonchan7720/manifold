@@ -55,7 +55,7 @@ func newToolMetricsRecorder(
 	}), nil
 }
 
-// toolMetricsMiddlewareFn は mcpsrv.NewToolMetricsMiddleware をサーバーごとに
+// toolMetricsMiddlewareFn は mcpsrv.NewToolCallEventMiddleware をサーバーごとに
 // 組み込む mcp.Middleware のファクトリを返す。rec が nil なら nil を返す。
 // ユーザーは authz と同じヘッダー（authz.headers.userID）から読む。
 func toolMetricsMiddlewareFn(
@@ -67,7 +67,7 @@ func toolMetricsMiddlewareFn(
 	userHeader := authzCfg.WithDefaults().Headers.UserID
 	return func(name string) []mcp.Middleware {
 		return []mcp.Middleware{
-			mcpsrv.NewToolMetricsMiddleware(name, serviceCodeOf(servers, name), userHeader, rec),
+			mcpsrv.NewToolCallEventMiddleware(name, serviceCodeOf(servers, name), userHeader, rec),
 		}
 	}
 }

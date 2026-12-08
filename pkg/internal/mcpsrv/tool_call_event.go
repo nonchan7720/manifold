@@ -16,20 +16,23 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// ToolMetricsRecorder は tools/call 1 回ごとのイベントを受け取る。
+// ToolCallEventRecorder は tools/call 1 回ごとのイベントを受け取る。
 // 実装は services/toolmetrics の *Recorder。
-type ToolMetricsRecorder interface {
+type ToolCallEventRecorder interface {
 	Record(e *toolmetrics.Event)
 }
 
-// NewToolMetricsMiddleware はサーバー serverName（サービス serviceCode）への
-// tools/call ごとに toolmetrics.Event を作り、rec に渡す。認可で拒否された呼び出しも
-// 数えるため、受信ミドルウェアの最も外側に置くこと。userHeader が空でなければ、
-// その HTTP ヘッダーの値を Event.User に記録する（authz がユーザー ID を読むのと
-// 同じヘッダー）。tools/call 以外のメソッドはそのまま通す。
-func NewToolMetricsMiddleware(
+// NewToolCallEventMiddleware はサーバー serverName（サービス serviceCode）への
+// tools/call ごとに toolmetrics.Event を作り、rec に渡す（toolMetrics 設定。OTel の
+// メトリクスを記録する newToolMetricsMiddleware とは別物）。認可で拒否された
+// 呼び出しも記録するため、authz より外側に置くこと（pkg/cmd は authz の
+// ミドルウェアより前に連結し、ServerToolMiddlewares の authzMiddlewares として
+// 渡す）。userHeader が空でなければ、その HTTP ヘッダーの値を Event.User に
+// 記録する（authz がユーザー ID を読むのと同じヘッダー）。tools/call 以外の
+// メソッドはそのまま通す。
+func NewToolCallEventMiddleware(
 	serverName, serviceCode, userHeader string,
-	rec ToolMetricsRecorder,
+	rec ToolCallEventRecorder,
 ) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -55,7 +58,7 @@ func NewToolMetricsMiddleware(
 			if sc := trace.SpanContextFromContext(ctx); sc.HasTraceID() {
 				e.TraceId = sc.TraceID().String()
 			}
-			setToolMetricsStatus(e, res, err)
+			setToolCallEventStatus(e, res, err)
 			rec.Record(e)
 			return res, err
 		}
@@ -72,11 +75,10 @@ func newMessageID() string {
 	return id.String()
 }
 
-func setToolMetricsStatus(e *toolmetrics.Event, res mcp.Result, err error) {
+func setToolCallEventStatus(e *toolmetrics.Event, res mcp.Result, err error) {
 	if err != nil {
 		e.Status = toolmetrics.StatusError
-		var rpcErr *jsonrpc.Error
-		if errors.As(err, &rpcErr) {
+		if rpcErr, ok := errors.AsType[*jsonrpc.Error](err); ok {
 			e.ErrorCode = int32(rpcErr.Code) //nolint: gosec // JSON-RPC のエラーコードは int32 の範囲
 			e.ErrorMessage = truncateUTF8(rpcErr.Message, toolmetrics.MaxErrorMessageLength)
 		} else {
