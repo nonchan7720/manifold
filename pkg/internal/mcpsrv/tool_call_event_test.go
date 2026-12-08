@@ -16,28 +16,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeToolMetricsRecorder は記録されたイベントをすべて集める。
-type fakeToolMetricsRecorder struct {
+// fakeToolCallEventRecorder は記録されたイベントをすべて集める。
+type fakeToolCallEventRecorder struct {
 	mu     sync.Mutex
 	events []*toolmetrics.Event
 }
 
-func (r *fakeToolMetricsRecorder) Record(e *toolmetrics.Event) {
+func (r *fakeToolCallEventRecorder) Record(e *toolmetrics.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
 }
 
-func (r *fakeToolMetricsRecorder) recorded() []*toolmetrics.Event {
+func (r *fakeToolCallEventRecorder) recorded() []*toolmetrics.Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]*toolmetrics.Event(nil), r.events...)
 }
 
-// newToolMetricsTestServer は mws を受信ミドルウェアとして srv を公開し
+// newToolCallEventTestServer は mws を受信ミドルウェアとして srv を公開し
 // （pkg/cmd/server.go と同じく先頭が最も外側）、毎リクエストで headers を送る
 // 接続済みセッションを返す。
-func newToolMetricsTestServer(
+func newToolCallEventTestServer(
 	t *testing.T, srv *mcp.Server, headers http.Header, mws ...mcp.Middleware,
 ) *mcp.ClientSession {
 	t.Helper()
@@ -58,7 +58,7 @@ func newToolMetricsTestServer(
 	return session
 }
 
-func newToolMetricsBillingServer(t *testing.T) *mcp.Server {
+func newToolCallEventBillingServer(t *testing.T) *mcp.Server {
 	t.Helper()
 	srv := newBillingServer(t)
 	srv.AddTool(
@@ -73,10 +73,10 @@ func newToolMetricsBillingServer(t *testing.T) *mcp.Server {
 	return srv
 }
 
-func TestToolMetricsMiddleware_Success(t *testing.T) {
-	rec := &fakeToolMetricsRecorder{}
-	session := newToolMetricsTestServer(t, newToolMetricsBillingServer(t), identityHeaders(),
-		NewToolMetricsMiddleware("billing-svc", "billing", "x-user-id", rec))
+func TestToolCallEventMiddleware_Success(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	session := newToolCallEventTestServer(t, newToolCallEventBillingServer(t), identityHeaders(),
+		NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec))
 
 	_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "create_invoice"})
 	require.NoError(t, err)
@@ -98,10 +98,10 @@ func TestToolMetricsMiddleware_Success(t *testing.T) {
 	require.Empty(t, e.ErrorMessage)
 }
 
-func TestToolMetricsMiddleware_ToolError_RecordsResultText(t *testing.T) {
-	rec := &fakeToolMetricsRecorder{}
-	session := newToolMetricsTestServer(t, newToolMetricsBillingServer(t), http.Header{},
-		NewToolMetricsMiddleware("billing-svc", "billing", "x-user-id", rec))
+func TestToolCallEventMiddleware_ToolError_RecordsResultText(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	session := newToolCallEventTestServer(t, newToolCallEventBillingServer(t), http.Header{},
+		NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec))
 
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "void_invoice"})
 	require.NoError(t, err)
@@ -114,11 +114,11 @@ func TestToolMetricsMiddleware_ToolError_RecordsResultText(t *testing.T) {
 	require.Empty(t, events[0].User, "no user header was sent")
 }
 
-func TestToolMetricsMiddleware_AuthzDenied_RecordedAsError(t *testing.T) {
-	rec := &fakeToolMetricsRecorder{}
+func TestToolCallEventMiddleware_AuthzDenied_RecordedAsError(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
 	d := &fakeDecider{allowResult: false}
-	session := newToolMetricsTestServer(t, newToolMetricsBillingServer(t), identityHeaders(),
-		NewToolMetricsMiddleware("billing-svc", "billing", "x-user-id", rec),
+	session := newToolCallEventTestServer(t, newToolCallEventBillingServer(t), identityHeaders(),
+		NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec),
 		NewAuthzMiddleware("billing-svc", "billing", d, testAuthzHeaders(), nil),
 	)
 
@@ -133,27 +133,27 @@ func TestToolMetricsMiddleware_AuthzDenied_RecordedAsError(t *testing.T) {
 	require.Equal(t, "tool not allowed by policy", events[0].ErrorMessage)
 }
 
-func TestToolMetricsMiddleware_IgnoresOtherMethods(t *testing.T) {
-	rec := &fakeToolMetricsRecorder{}
-	session := newToolMetricsTestServer(t, newToolMetricsBillingServer(t), http.Header{},
-		NewToolMetricsMiddleware("billing-svc", "billing", "", rec))
+func TestToolCallEventMiddleware_IgnoresOtherMethods(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	session := newToolCallEventTestServer(t, newToolCallEventBillingServer(t), http.Header{},
+		NewToolCallEventMiddleware("billing-svc", "billing", "", rec))
 
 	_, err := session.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 	require.Empty(t, rec.recorded())
 }
 
-func TestSetToolMetricsStatus_NonJSONRPCError(t *testing.T) {
+func TestSetToolCallEventStatus_NonJSONRPCError(t *testing.T) {
 	e := &toolmetrics.Event{}
-	setToolMetricsStatus(e, nil, errors.New("connection refused"))
+	setToolCallEventStatus(e, nil, errors.New("connection refused"))
 	require.Equal(t, toolmetrics.StatusError, e.Status)
 	require.Zero(t, e.ErrorCode)
 	require.Equal(t, "connection refused", e.ErrorMessage)
 }
 
-func TestSetToolMetricsStatus_TruncatesLongMessage(t *testing.T) {
+func TestSetToolCallEventStatus_TruncatesLongMessage(t *testing.T) {
 	e := &toolmetrics.Event{}
-	setToolMetricsStatus(
+	setToolCallEventStatus(
 		e,
 		nil,
 		errors.New(strings.Repeat("x", toolmetrics.MaxErrorMessageLength+10)),
