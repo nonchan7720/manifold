@@ -610,8 +610,9 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 		return nil
 	}
 	// structuredContent は、ここへ届くまでに数値が float64 に丸められていることがある
-	// （MCP バックエンドの結果は、SDK が structuredContent を any に復号するので、元の
-	// 表記は残っていない）。式の結果だけでなく元の JSON の全体が、丸めれば同じ値になる
+	// （go-sdk 1.9 以降は MCP バックエンドの数値を json.Number のまま保つが、互換設定
+	// MCPGODEBUG=structuredcontentfloat64=1 の下や、バックエンド自身が丸めて返した場合は、
+	// 元の表記は残っていない）。式の結果だけでなく元の JSON の全体が、丸めれば同じ値になる
 	// テキストがあれば、同じ内容が丸められたものとみなして、桁を失っていないテキスト側の
 	// 結果を使う。別の内容として扱うと、正しい ID のテキストの横に、丸めた ID のテキストを
 	// 足してしまう。
