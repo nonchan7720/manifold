@@ -91,7 +91,9 @@ func (ToolCallStatus) EnumDescriptor() ([]byte, []int) {
 	return file_manifold_toolmetrics_v1_tool_metrics_proto_rawDescGZIP(), []int{0}
 }
 
-// ToolCallEvent は tools/call 1 回分の記録。
+// ToolCallEvent は tools/call 1 回分の記録。文字列フィールドに入る値のうち、
+// 不正な UTF-8 のバイト列は U+FFFD に置き換える（proto3 の string は UTF-8 で
+// なければならない）。
 type ToolCallEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// メッセージごとに一意な ID（UUID v7）。イベントの作成時に 1 回だけ発行し、

@@ -29,7 +29,9 @@ enum ToolCallStatus {
   TOOL_CALL_STATUS_ERROR = 3;
 }
 
-// ToolCallEvent は tools/call 1 回分の記録。
+// ToolCallEvent は tools/call 1 回分の記録。文字列フィールドに入る値のうち、
+// 不正な UTF-8 のバイト列は U+FFFD に置き換える（proto3 の string は UTF-8 で
+// なければならない）。
 message ToolCallEvent {
   // メッセージごとに一意な ID（UUID v7）。イベントの作成時に 1 回だけ発行し、
   // 再送でも同じ値を送る。配送は at-least-once のため、受信側はこの ID で
