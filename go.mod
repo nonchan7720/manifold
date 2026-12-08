@@ -9,7 +9,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.24
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.15
+	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.0
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/coder/websocket v1.8.15
@@ -20,9 +20,9 @@ require (
 	github.com/go-ozzo/ozzo-validation/v4 v4.5.0
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/goccy/go-yaml v1.19.2
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/n-creativesystem/go-packages/lib/trace v1.3.0
 	github.com/netinternet/remoteaddr v0.2.2
 	github.com/oasdiff/oasdiff v1.41.0
@@ -58,7 +58,7 @@ require (
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 	sigs.k8s.io/controller-runtime v0.25.3
 )
 
