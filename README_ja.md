@@ -1207,13 +1207,13 @@ DCR で登録する代わりに、Client ID Metadata Document を指す HTTPS �
 
 | フィールド     | 型       | 説明                                                  |
 | -------------- | -------- | ----------------------------------------------------- |
-| `url`          | string   | Redis URL（例: `redis://user:pass@localhost:6379/0`） |
+| `url`          | string   | Redis URL（例: `redis://user:pass@localhost:6379/0`。TLS なら `rediss://...`）。解析できない場合、ゲートウェイは起動に失敗する |
 | `addrs`        | []string | ホスト:ポートのリスト（Cluster/Sentinel 用）          |
 | `user`         | string   | ユーザー名                                            |
 | `password`     | string   | パスワード                                            |
 | `db`           | int      | データベース番号                                      |
 | `master_name`  | string   | Sentinel マスター名                                   |
-| `tls`          | bool     | TLS 有効化                                            |
+| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストアで検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
 | `cluster_mode` | bool     | Cluster モード有効化                                  |
 | `key_prefix`   | string   | Redis に保存するすべてのキーの先頭に付ける接頭辞（既定: 空） |
 
@@ -1433,13 +1433,22 @@ spec:
           memory: 1Gi
 ```
 
-### 1.27.x 以前からのアップグレード
+### 1.28.x 以前からのアップグレード
 
-1.28.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+1.29.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
 
-- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.27.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.28.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
+- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.28.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.29.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
 - **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
 - **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
+
+### 1.28.0 以前からのアップグレード
+
+1.28.1 から Redis クライアントが go-redis v9.24 になり、`redis.url` の扱いが厳しくなります。今動いている URL なら設定の変更は不要です。
+
+- **`tls: true` が `url` にも効くようになります。** 1.28.0 以前は `url` を指定すると `tls` を無視していたため、`url: redis://...` と `tls: true` の組み合わせは平文で接続していました。今後は TLS で接続します。この設定で TLS を使わない Redis に接続している場合は、`tls: true` を外してください。
+- **解析できない `url` は panic ではなく、起動時に `invalid redis url: ...` のエラーになります。** go-redis v9.24 は、もともと動かない値（負のデータベース番号、負の `pool_size` / `read_buffer_size` / `write_buffer_size` など）も拒否します。エラー文には URL を含めないので、パスワードはログに出ません。
+
+1.28.0 以前へのロールバックに設定の変更は不要です。保存データの形式も変わりません。
 
 ### 1.26.x 以前からのアップグレード
 

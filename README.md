@@ -1207,13 +1207,13 @@ Accepts downstream clients that present an HTTPS `client_id` resolving to a clie
 
 | Field          | Type     | Description                                           |
 | -------------- | -------- | ----------------------------------------------------- |
-| `url`          | string   | Redis URL (e.g. `redis://user:pass@localhost:6379/0`) |
+| `url`          | string   | Redis URL (e.g. `redis://user:pass@localhost:6379/0`, or `rediss://...` for TLS). The gateway fails to start if it cannot be parsed |
 | `addrs`        | []string | List of host:port pairs (for Cluster/Sentinel)        |
 | `user`         | string   | Username                                              |
 | `password`     | string   | Password                                              |
 | `db`           | int      | Database number                                       |
 | `master_name`  | string   | Sentinel master name                                  |
-| `tls`          | bool     | Enable TLS                                            |
+| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store. Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
 | `cluster_mode` | bool     | Enable Cluster mode                                   |
 | `key_prefix`   | string   | Prefix prepended to every key stored in Redis (default: empty) |
 
@@ -1433,13 +1433,22 @@ spec:
           memory: 1Gi
 ```
 
-### Upgrading from 1.27.x or earlier
+### Upgrading from 1.28.x or earlier
 
-From 1.28.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
+From 1.29.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
 
-- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.27.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.28.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
+- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.28.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.29.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
 - **After changing tool names**: with skills, `tools.overrides`, `tools.include` and `tools.exclude` also change the rendered `SKILL.md`, so regenerate `tools.file` after editing them (as already required for `tools.exclude`).
 - **MCP backends**: the gateway now always declares the `io.modelcontextprotocol/skills` extension for an MCP backend server and answers `skills/list` (an empty list when the upstream has no skills) and `skills/get`. A `skill://` resource of the upstream, which used to be forwarded as-is, is now exposed under `skill://<server name>/...`. A client that read an upstream skill through the gateway by its original URI has to use the new one.
+
+### Upgrading from 1.28.0 or earlier
+
+From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more strictly. No config change is needed for a URL that works today.
+
+- **`tls: true` now applies to `url`.** 1.28.0 and earlier ignored `tls` when `url` was set, so `url: redis://...` with `tls: true` connected in plain text. It now connects over TLS. If such a config points at a Redis without TLS, remove `tls: true`.
+- **A `url` that cannot be parsed fails at startup with `invalid redis url: ...`** instead of a panic. go-redis v9.24 also rejects values that never worked, such as a negative database number or a negative `pool_size`, `read_buffer_size` or `write_buffer_size`. The error does not include the URL, so the password does not appear in logs.
+
+Rolling back to 1.28.0 or earlier needs no change. Stored data is unchanged.
 
 ### Upgrading from 1.26.x or earlier
 

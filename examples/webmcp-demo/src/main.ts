@@ -3,6 +3,14 @@
 // docs/design/webmcp-reverse-gateway.ja.md ("document.modelContext が正").
 import "@mcp-b/global";
 
+// @mcp-b/webmcp-types 6.x では document.modelContext が optional になった。
+// import 時に polyfill が初期化されるので通常は存在するが、初期化に失敗した
+// ときは黙って何もしないより、原因が分かるように止める。
+const modelContext = document.modelContext;
+if (!modelContext) {
+  throw new Error("document.modelContext is not available: @mcp-b/global failed to initialize");
+}
+
 const counterValueEl = document.querySelector<HTMLElement>("#counter-value");
 let counter = 0;
 
@@ -10,7 +18,7 @@ function renderCounter(): void {
   if (counterValueEl) counterValueEl.textContent = String(counter);
 }
 
-document.modelContext.registerTool({
+modelContext.registerTool({
   name: "echo",
   description: "Echoes back the given message.",
   inputSchema: {
@@ -25,7 +33,7 @@ document.modelContext.registerTool({
   },
 });
 
-document.modelContext.registerTool({
+modelContext.registerTool({
   name: "get_current_time",
   description: "Returns the current time as an ISO-8601 string.",
   inputSchema: { type: "object", properties: {} },
@@ -34,7 +42,7 @@ document.modelContext.registerTool({
   },
 });
 
-document.modelContext.registerTool({
+modelContext.registerTool({
   name: "increment_counter",
   description: "Increments the on-page counter and returns its new value.",
   inputSchema: {
@@ -50,7 +58,7 @@ document.modelContext.registerTool({
   },
 });
 
-document.modelContext.registerTool({
+modelContext.registerTool({
   name: "decrement_counter",
   description: "Decrements the on-page counter and returns its new value.",
   inputSchema: {
