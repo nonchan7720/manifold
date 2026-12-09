@@ -21,6 +21,13 @@ jobs:
         run: |
           buf generate
           git diff --exit-code -- pkg/proto
+          # git diff は未追跡のファイル（新しく生成されたファイル）を見ないので、status でも確かめる
+          status=$(git status --porcelain --untracked-files=all -- pkg/proto)
+          if [ -n "$status" ]; then
+            echo "$status"
+            echo "pkg/proto is out of date: run make proto"
+            exit 1
+          fi
       - name: Check proto breaking changes
         env:
           BASE_REF: ${{ github.base_ref }}
