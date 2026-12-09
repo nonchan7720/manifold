@@ -205,3 +205,30 @@ func TestSetToolCallEventStatus_InvalidUTF8ResultText(t *testing.T) {
 	require.Equal(t, toolmetrics.StatusToolError, e.Status)
 	require.Equal(t, "bad � body", e.GetErrorMessage())
 }
+
+// ツール名やヘッダーは呼び出し元が任意の長さで送れる。キューのメッセージサイズ
+// 上限を超えるイベントは恒久的に拒否され、再試行し続けて Recorder が止まるため、
+// 切り詰めてから記録する。
+func TestToolCallEventMiddleware_TruncatesLongFields(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	long := strings.Repeat("x", 300*1024)
+	handler := NewToolCallEventMiddleware(long, long, "x-user-id", rec)(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+	req := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: long},
+		Extra:  &mcp.RequestExtra{Header: http.Header{"X-User-Id": {long}}},
+	}
+
+	_, err := handler(t.Context(), authzMethodToolsCall, req)
+	require.NoError(t, err)
+
+	events := rec.recorded()
+	require.Len(t, events, 1)
+	e := events[0]
+	for _, v := range []string{e.GetServer(), e.GetService(), e.GetTool(), e.GetUser()} {
+		require.Len(t, v, toolmetrics.MaxFieldLength)
+	}
+}

@@ -45,15 +45,15 @@ func NewToolCallEventMiddleware(
 			e := &toolmetrics.Event{
 				MessageId: newMessageID(),
 				Timestamp: timestamppb.New(start),
-				Server:    validUTF8(serverName),
-				Service:   validUTF8(serviceCode),
+				Server:    eventField(serverName),
+				Service:   eventField(serviceCode),
 				Duration:  durationpb.New(time.Since(start)),
 			}
 			if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
-				e.Tool = validUTF8(params.Name)
+				e.Tool = eventField(params.Name)
 			}
 			if extra := req.GetExtra(); extra != nil && userHeader != "" {
-				e.User = validUTF8(extra.Header.Get(userHeader))
+				e.User = eventField(extra.Header.Get(userHeader))
 			}
 			if sc := trace.SpanContextFromContext(ctx); sc.HasTraceID() {
 				e.TraceId = sc.TraceID().String()
@@ -113,6 +113,12 @@ func callToolResultText(r *mcp.CallToolResult) string {
 // イベントに入れる文字列はすべてここを通す。
 func validUTF8(s string) string {
 	return strings.ToValidUTF8(s, string(utf8.RuneError))
+}
+
+// eventField は s を Event の server / service / tool / user に入れられる形
+// （正しい UTF-8 で toolmetrics.MaxFieldLength バイト以内）にする。
+func eventField(s string) string {
+	return truncateUTF8(validUTF8(s), toolmetrics.MaxFieldLength)
 }
 
 // eventErrorMessage は s を Event.ErrorMessage に入れられる形（正しい UTF-8 で
