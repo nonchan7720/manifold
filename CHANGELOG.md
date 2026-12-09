@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.28.1](https://github.com/nonchan7720/manifold/compare/v1.28.0...v1.28.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** update dependency playwright to v1.65.2 ([#508](https://github.com/nonchan7720/manifold/issues/508)) ([b5f91cf](https://github.com/nonchan7720/manifold/commit/b5f91cff4498c182361f4ac4c620a02466dad335))
+* **deps:** update go patch dependencies ([#506](https://github.com/nonchan7720/manifold/issues/506)) ([0e04dda](https://github.com/nonchan7720/manifold/commit/0e04dda217c7c0656b6920144153dab1c8079916))
+* **deps:** update go patch dependencies ([#515](https://github.com/nonchan7720/manifold/issues/515)) ([ffb83b7](https://github.com/nonchan7720/manifold/commit/ffb83b7582f96b67f29be8626b00c21e2024a5d1))
+* **redis:** go-redis を v9.24.1 に上げ、url の解析エラーと tls の無視を直す ([#516](https://github.com/nonchan7720/manifold/issues/516)) ([50ad40b](https://github.com/nonchan7720/manifold/commit/50ad40b6c245cf7682f251f3f43202d56632d4a7))
+
+
+### Miscellaneous
+
+* **deps:** update jdx/mise-action action to v5.5.0 ([#509](https://github.com/nonchan7720/manifold/issues/509)) ([302dd7e](https://github.com/nonchan7720/manifold/commit/302dd7e1fcde0af1dd8f921b5f2797aabb709fc2))
+
 ## [1.28.0](https://github.com/nonchan7720/manifold/compare/v1.27.2...v1.28.0) (2026-12-08)
 
 
