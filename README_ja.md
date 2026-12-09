@@ -1175,13 +1175,13 @@ DCR で登録する代わりに、Client ID Metadata Document を指す HTTPS �
 
 | フィールド     | 型       | 説明                                                  |
 | -------------- | -------- | ----------------------------------------------------- |
-| `url`          | string   | Redis URL（例: `redis://user:pass@localhost:6379/0`） |
+| `url`          | string   | Redis URL（例: `redis://user:pass@localhost:6379/0`。TLS なら `rediss://...`）。解析できない場合、ゲートウェイは起動に失敗する |
 | `addrs`        | []string | ホスト:ポートのリスト（Cluster/Sentinel 用）          |
 | `user`         | string   | ユーザー名                                            |
 | `password`     | string   | パスワード                                            |
 | `db`           | int      | データベース番号                                      |
 | `master_name`  | string   | Sentinel マスター名                                   |
-| `tls`          | bool     | TLS 有効化                                            |
+| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストアで検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
 | `cluster_mode` | bool     | Cluster モード有効化                                  |
 | `key_prefix`   | string   | Redis に保存するすべてのキーの先頭に付ける接頭辞（既定: 空） |
 
@@ -1400,6 +1400,15 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### 1.28.0 以前からのアップグレード
+
+1.28.1 から Redis クライアントが go-redis v9.24 になり、`redis.url` の扱いが厳しくなります。今動いている URL なら設定の変更は不要です。
+
+- **`tls: true` が `url` にも効くようになります。** 1.28.0 以前は `url` を指定すると `tls` を無視していたため、`url: redis://...` と `tls: true` の組み合わせは平文で接続していました。今後は TLS で接続します。この設定で TLS を使わない Redis に接続している場合は、`tls: true` を外してください。
+- **解析できない `url` は panic ではなく、起動時に `invalid redis url: ...` のエラーになります。** go-redis v9.24 は、もともと動かない値（負のデータベース番号、負の `pool_size` / `read_buffer_size` / `write_buffer_size` など）も拒否します。エラー文には URL を含めないので、パスワードはログに出ません。
+
+1.28.0 以前へのロールバックに設定の変更は不要です。保存データの形式も変わりません。
 
 ### 1.26.x 以前からのアップグレード
 

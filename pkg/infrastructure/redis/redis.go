@@ -67,6 +67,12 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 				return nil, fmt.Errorf("invalid redis url: %w", redactURLError(err))
 			}
 			opt = parsed
+			// rediss:// なら ParseURL が TLS を設定する。redis:// でも tls: true なら TLS で
+			// 接続する（ElastiCache の転送中の暗号化など）。証明書のホスト名は、go-redis が
+			// 使う tls.Dialer が接続先のアドレスから補う。
+			if opt.TLSConfig == nil {
+				opt.TLSConfig = tlsConfig
+			}
 		} else {
 			// Single node mode
 			addr := "localhost:6379"
