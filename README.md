@@ -1175,13 +1175,13 @@ Accepts downstream clients that present an HTTPS `client_id` resolving to a clie
 
 | Field          | Type     | Description                                           |
 | -------------- | -------- | ----------------------------------------------------- |
-| `url`          | string   | Redis URL (e.g. `redis://user:pass@localhost:6379/0`) |
+| `url`          | string   | Redis URL (e.g. `redis://user:pass@localhost:6379/0`, or `rediss://...` for TLS). The gateway fails to start if it cannot be parsed |
 | `addrs`        | []string | List of host:port pairs (for Cluster/Sentinel)        |
 | `user`         | string   | Username                                              |
 | `password`     | string   | Password                                              |
 | `db`           | int      | Database number                                       |
 | `master_name`  | string   | Sentinel master name                                  |
-| `tls`          | bool     | Enable TLS                                            |
+| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store. Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
 | `cluster_mode` | bool     | Enable Cluster mode                                   |
 | `key_prefix`   | string   | Prefix prepended to every key stored in Redis (default: empty) |
 
@@ -1400,6 +1400,15 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### Upgrading from 1.28.0 or earlier
+
+From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more strictly. No config change is needed for a URL that works today.
+
+- **`tls: true` now applies to `url`.** 1.28.0 and earlier ignored `tls` when `url` was set, so `url: redis://...` with `tls: true` connected in plain text. It now connects over TLS. If such a config points at a Redis without TLS, remove `tls: true`.
+- **A `url` that cannot be parsed fails at startup with `invalid redis url: ...`** instead of a panic. go-redis v9.24 also rejects values that never worked, such as a negative database number or a negative `pool_size`, `read_buffer_size` or `write_buffer_size`. The error does not include the URL, so the password does not appear in logs.
+
+Rolling back to 1.28.0 or earlier needs no change. Stored data is unchanged.
 
 ### Upgrading from 1.26.x or earlier
 

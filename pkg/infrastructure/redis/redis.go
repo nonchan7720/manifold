@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"time"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -60,7 +61,18 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	default:
 		var opt *redis.Options
 		if cfg.URL != "" {
-			opt, _ = redis.ParseURL(cfg.URL)
+			// 解析に失敗した opt（nil）を NewClient に渡すと panic するので、エラーを返す。
+			parsed, err := redis.ParseURL(cfg.URL)
+			if err != nil {
+				return nil, fmt.Errorf("invalid redis url: %w", redactURLError(err))
+			}
+			opt = parsed
+			// rediss:// なら ParseURL が TLS を設定する。redis:// でも tls: true なら TLS で
+			// 接続する（ElastiCache の転送中の暗号化など）。証明書のホスト名は、go-redis が
+			// 使う tls.Dialer が接続先のアドレスから補う。
+			if opt.TLSConfig == nil {
+				opt.TLSConfig = tlsConfig
+			}
 		} else {
 			// Single node mode
 			addr := "localhost:6379"
@@ -96,6 +108,17 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	}
 
 	return &Client{client: rdb, keyPrefix: cfg.KeyPrefix}, nil
+}
+
+// redactURLError は redis.ParseURL のエラーから URL を取り除く。
+// url.Parse のエラー（*url.Error）は URL 全体を含み、そこにパスワードが入り得るので、
+// 中身を出さない固定の文言に置き換える。go-redis 自身のエラーはスキームや DB 番号、
+// クエリのオプション名だけを含むので、そのまま返す。
+func redactURLError(err error) error {
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return errors.New("malformed URL")
+	}
+	return err
 }
 
 // Set stores a value with an expiration type
