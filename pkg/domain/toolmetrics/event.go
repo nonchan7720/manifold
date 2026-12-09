@@ -35,6 +35,12 @@ var SchemaName = string(proto.MessageName((*Event)(nil)))
 // キューのメッセージサイズ上限（SQS はバッチあたり 256KiB）を超えないようにする。
 const MaxErrorMessageLength = 1024
 
+// MaxFieldLength は Event の server / service / tool / user の上限バイト数。
+// ツール名やヘッダーは呼び出し元が任意の長さで送れる。キューが恒久的に拒否する
+// 大きさのイベントは送信が成功するまで再試行され続け、Recorder を止めてしまう
+// ため、どのイベントもキューのメッセージサイズ上限に収まるよう切り詰める。
+const MaxFieldLength = 1024
+
 // Marshal は e をキューメッセージ本文（protojson）にする。
 func Marshal(e *Event) ([]byte, error) {
 	return protojson.Marshal(e)

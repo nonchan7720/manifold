@@ -3,6 +3,9 @@ package queue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -93,4 +96,65 @@ func TestSQSPublisher_ContinuesAfterFailedChunk(t *testing.T) {
 	err := NewSQSPublisher(f, "q", "").Publish(t.Context(), events(15))
 	require.ErrorContains(t, err, "boom")
 	require.Len(t, f.inputs, 2, "every chunk is attempted")
+}
+
+// SQS は U+FFFE / U+FFFF を本文に許さない（恒久的に拒否され、再試行し続けて
+// Recorder が止まる）。JSON のエスケープにして送り、デコード後の値は変えない。
+func TestSQSPublisher_EscapesCharactersSQSRejects(t *testing.T) {
+	f := &fakeSQS{}
+	e := &toolmetrics.Event{MessageId: "a", Tool: "x\uFFFEy\uFFFFz"}
+	require.NoError(t, NewSQSPublisher(f, "q", "").Publish(t.Context(), []*toolmetrics.Event{e}))
+
+	body := aws.ToString(f.inputs[0].Entries[0].MessageBody)
+	require.NotContains(t, body, "\uFFFE")
+	require.NotContains(t, body, "\uFFFF")
+	require.Contains(t, body, `\ufffe`)
+	require.Contains(t, body, `\uffff`)
+	got := &toolmetrics.Event{}
+	require.NoError(t, protojson.Unmarshal([]byte(body), got))
+	require.Equal(t, "x\uFFFEy\uFFFFz", got.GetTool())
+}
+
+// worstCaseEvent は各文字列フィールドを上限まで埋め、JSON で最も膨らむ文字
+// （\u0001 の 6 バイトになる制御文字）で構成したイベント。
+func worstCaseEvent(id string) *toolmetrics.Event {
+	field := strings.Repeat("\x01", toolmetrics.MaxFieldLength)
+	return &toolmetrics.Event{
+		MessageId:    id,
+		Server:       field,
+		Service:      field,
+		Tool:         field,
+		User:         field,
+		Status:       toolmetrics.StatusError,
+		Duration:     durationpb.New(0),
+		ErrorCode:    -32603,
+		ErrorMessage: strings.Repeat("\x01", toolmetrics.MaxErrorMessageLength),
+		TraceId:      strings.Repeat("f", 32),
+	}
+}
+
+func TestSQSPublisher_SplitsBatchesByTotalSize(t *testing.T) {
+	es := make([]*toolmetrics.Event, 10)
+	for i := range es {
+		es[i] = worstCaseEvent(uuidLike(i))
+	}
+	f := &fakeSQS{}
+	require.NoError(t, NewSQSPublisher(f, "q", "").Publish(t.Context(), es))
+
+	require.Greater(t, len(f.inputs), 1, "10 worst-case events exceed one batch's size limit")
+	sent := 0
+	for _, in := range f.inputs {
+		total := 0
+		for i, entry := range in.Entries {
+			require.Equal(t, strconv.Itoa(i), aws.ToString(entry.Id), "ids are unique per batch")
+			total += sqsEntrySize(entry)
+		}
+		require.LessOrEqual(t, total, sqsMaxBatchBytes)
+		sent += len(in.Entries)
+	}
+	require.Equal(t, 10, sent)
+}
+
+func uuidLike(i int) string {
+	return fmt.Sprintf("0199a1b2-3c4d-7e5f-8a9b-%012d", i)
 }

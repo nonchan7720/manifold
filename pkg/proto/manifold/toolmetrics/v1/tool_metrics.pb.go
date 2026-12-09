@@ -93,7 +93,8 @@ func (ToolCallStatus) EnumDescriptor() ([]byte, []int) {
 
 // ToolCallEvent は tools/call 1 回分の記録。文字列フィールドに入る値のうち、
 // 不正な UTF-8 のバイト列は U+FFFD に置き換える（proto3 の string は UTF-8 で
-// なければならない）。
+// なければならない）。server / service / tool / user は 1024 バイトで切り詰める
+// （キューのメッセージサイズ上限に収めるため）。
 type ToolCallEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// メッセージごとに一意な ID（UUID v7）。イベントの作成時に 1 回だけ発行し、
