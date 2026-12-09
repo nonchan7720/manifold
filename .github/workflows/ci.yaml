@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Set up tools
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Start dependencies
         run: docker compose up -d
       - name: Run lint
@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up tools
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Run lint
         run: make lint-guardrails
       - name: Run tests
@@ -57,7 +57,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up tools
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Run depgraph
         run: mise run depgraph:ci
       - name: Shutdown dependencies
