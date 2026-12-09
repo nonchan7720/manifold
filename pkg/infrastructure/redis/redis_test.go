@@ -72,3 +72,42 @@ func TestKeyPrefix_DefaultEmpty(t *testing.T) {
 	require.NoError(t, c.Set(ctx, "k", "v", time.Minute))
 	require.True(t, mr.Exists("k"))
 }
+
+func TestNewClient_URL(t *testing.T) {
+	mr := miniredis.RunT(t)
+	c, err := redis.NewClient(t.Context(), &config.RedisConfig{URL: "redis://" + mr.Addr() + "/0"})
+	require.NoError(t, err)
+	t.Cleanup(func() { c.Close() })
+
+	require.NoError(t, c.Set(t.Context(), "k", "v", time.Minute))
+	require.True(t, mr.Exists("k"))
+}
+
+// 解析できない URL は panic せずエラーになり、エラー文に URL（パスワード）を含めない。
+func TestNewClient_InvalidURL(t *testing.T) {
+	const secret = "s3cret-password"
+	tests := []struct {
+		name string
+		url  string
+	}{
+		{name: "malformed escape", url: "redis://user:" + secret + "@localhost:6379/%zz"},
+		{name: "malformed host", url: "redis://user:" + secret + "@[::1:6379"},
+		{name: "unsupported scheme", url: "http://user:" + secret + "@localhost:6379"},
+		{name: "invalid database", url: "redis://user:" + secret + "@localhost:6379/abc"},
+		{name: "invalid option", url: "redis://user:" + secret + "@localhost:6379/0?pool_size=abc"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				c   *redis.Client
+				err error
+			)
+			require.NotPanics(t, func() {
+				c, err = redis.NewClient(t.Context(), &config.RedisConfig{URL: tt.url})
+			})
+			require.Nil(t, c)
+			require.ErrorContains(t, err, "invalid redis url")
+			require.NotContains(t, err.Error(), secret)
+		})
+	}
+}
