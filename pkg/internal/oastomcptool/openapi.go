@@ -216,6 +216,23 @@ type formMemo struct {
 	children       map[*openapi3.Schema]formParameters
 	files          map[*openapi3.Schema]bool
 	discriminators map[*openapi3.Schema]formDiscriminator
+	// entries は、保持している項目の数（子の項目・判別子のブランチ・ファイル判定の合計）。
+	// maxFormMemoEntries を超える分は保持せず、そのたびに求める（結果は変わらない）。別々の
+	// スキーマが同じ大きな定義を allOf で受け継ぐと、スキーマごとの子の項目の合計が値の大きさと
+	// spec の大きさの積になるので、保持する数に上限を設ける。
+	entries int
+}
+
+// maxFormMemoEntries は、formMemo が 1 つの値をたどる間に保持する項目の数の上限。
+const maxFormMemoEntries = 100000
+
+// keep は、n 個の項目をさらに保持してよいかを返し、よければ数える。
+func (m *formMemo) keep(n int) bool {
+	if m.entries+n > maxFormMemoEntries {
+		return false
+	}
+	m.entries += n
+	return true
 }
 
 // formDiscriminator は、formDiscriminatorOf が返す判別子プロパティ名と、値ごとのブランチ。
@@ -317,7 +334,9 @@ func (p formParameter) isFile() bool {
 	isFile, ok := p.memo.files[s]
 	if !ok {
 		isFile = schemaIsFormFile(s)
-		p.memo.files[s] = isFile
+		if p.memo.keep(1) {
+			p.memo.files[s] = isFile
+		}
 	}
 	return isFile
 }
@@ -385,7 +404,9 @@ func formChildren(p formParameter, v map[string]any) formParameters {
 			child.memo = p.memo
 			children[key] = child
 		}
-		p.memo.children[s] = children
+		if p.memo.keep(len(children)) {
+			p.memo.children[s] = children
+		}
 	}
 	return children
 }
@@ -399,7 +420,9 @@ func formDiscriminatorBranch(p formParameter, v map[string]any) (*openapi3.Schem
 		var ok bool
 		if d, ok = p.memo.discriminators[p.schema]; !ok {
 			d = formDiscriminatorOf(p.schema)
-			p.memo.discriminators[p.schema] = d
+			if p.memo.keep(1 + len(d.branches)) {
+				p.memo.discriminators[p.schema] = d
+			}
 		}
 	}
 	if d.branches == nil {
@@ -477,31 +500,35 @@ func formDiscriminatorBranches(s *openapi3.Schema) (string, map[string]*openapi3
 // 加えて、公開スキーマがプロパティとして展開しない items・oneOf / anyOf のブランチ（allOf の
 // ブランチが持つものを含む）の下のプロパティも、名前が重ならない限り子にする（判別子で
 // ブランチを決められない値でも、ブランチのファイル入力を送れるようにする）。名前が重なるときは
-// items、後ろのブランチの順に優先する（先にたどったものを使う）。allOf でたどれるスキーマの
-// items・oneOf・anyOf は、最初にたどり着いたところで 1 度だけたどる。
+// items、後ろのブランチの順に優先する（先にたどったものを使う）。ブランチが allOf で
+// 受け継ぐスキーマの items・oneOf・anyOf も、そのブランチの順でたどる。
 //
 // 公開スキーマの mergeAllOf と同じく、たどる数に上限は設けない（上限で打ち切ると、公開スキーマが
 // oneOf のブランチの中に公開するプロパティを、実行時に見落としうる）。どのスキーマも 1 度しか
 // たどらない（同じ長い allOf の連鎖を参照するブランチが多くても、連鎖をたどり直さない）。
 func formSchemaChildren(s *openapi3.Schema) formParameters {
 	children := formParameters{}
-	seen := map[*openapi3.Schema]bool{}
+	// merged は、プロパティを children に併合したスキーマ。
+	merged := map[*openapi3.Schema]bool{}
+	// done は、items・oneOf・anyOf をたどり終えたスキーマ。done のスキーマをもう一度たどっても、
+	// 行き先はすべて merged なので何も起きない。done のスキーマから allOf でたどれるものも、
+	// 同じ add の中でたどり終えているので done になっている。
+	done := map[*openapi3.Schema]bool{}
 	var add func(*openapi3.Schema)
 	add = func(s *openapi3.Schema) {
-		if s == nil || seen[s] {
+		if s == nil || merged[s] {
 			return
 		}
-		// s を allOf で併合したプロパティ（mergeAllOf と同じ優先順）。ただし、もうたどった
-		// スキーマは除く。たどったスキーマから allOf でたどれるものは、すべてたどってあり、その
+		// s を allOf で併合したプロパティ（mergeAllOf と同じ優先順）。ただし、もう併合した
+		// スキーマは除く。併合したスキーマから allOf でたどれるものは、すべて併合してあり、その
 		// プロパティの名前は children に入っている（先に入ったものが残る）ので、除いても結果は
 		// 変わらない。除かないと、同じ長い allOf の連鎖を参照するブランチごとに連鎖をたどり直す。
 		properties := openapi3.Schemas{}
-		for _, b := range allOfLastPreorderSkip(s, seen) {
+		for _, b := range allOfLastPreorderSkip(s, merged) {
 			maps.Copy(properties, b.Properties)
 		}
-		branches := allOfPreorderSkip(s, seen)
-		for _, b := range branches {
-			seen[b] = true
+		for _, b := range allOfPreorderSkip(s, merged) {
+			merged[b] = true
 		}
 		// sanitize 後の名前が重なるときは、公開スキーマ（名前順にたどって後のものが残る）と同じく
 		// 名前順で後のものを使う。
@@ -517,7 +544,10 @@ func formSchemaChildren(s *openapi3.Schema) formParameters {
 			}
 		}
 		// allOf のブランチのプロパティは properties に入っているので、それぞれの items・oneOf・
-		// anyOf だけをたどる。
+		// anyOf だけをたどる。s から allOf でたどれるスキーマは、外側の add で併合済みでも、まだ
+		// たどり終えていなければここでたどる（外側より先に、このブランチの順で）。たどり終えた
+		// ものは、たどっても何も起きないので除く。
+		branches := allOfPreorderSkip(s, done)
 		order := []*openapi3.Schema{branches[0]}
 		for i := len(branches) - 1; i >= 1; i-- {
 			order = append(order, branches[i])
@@ -533,6 +563,9 @@ func formSchemaChildren(s *openapi3.Schema) formParameters {
 					}
 				}
 			}
+		}
+		for _, b := range branches {
+			done[b] = true
 		}
 	}
 	add(s)
@@ -763,6 +796,8 @@ type shallowSchema struct {
 	typ    string
 	format string
 	isFile bool
+	// truncated は、解析の手間の上限で打ち切ったか（型を判定できなかったことがある）。
+	truncated bool
 }
 
 // shallowFormSchemaN は、循環参照や展開数の上限で展開できないスキーマについて、子（プロパティ・
@@ -838,9 +873,18 @@ func shallowFormSchemaN(s *openapi3.Schema, limit int) (shallowSchema, int) {
 		if out.format == "binary" {
 			out.isFile = true
 		}
-		if !truncated {
+		// mergeAllOf と同じく、受け継いだ型と自身の items を合わせて、binary の配列かを見る
+		if out.typ == "array" && root.Items != nil && root.Items.Value != nil &&
+			root.Items.Value.Format == "binary" {
+			out.isFile = true
+		}
+		if truncated {
+			out.truncated = true
+		} else {
 			out.typ = shallowFormType(root, out.typ, hasProps, func(refs openapi3.SchemaRefs) bool {
-				return allShallowBranchesObject(refs, limit, &used, analyze)
+				all, cut := allShallowBranchesObject(refs, limit, &used, analyze)
+				out.truncated = out.truncated || cut
+				return all
 			})
 		}
 		memo[root] = out
@@ -882,29 +926,30 @@ func shallowFormType(
 }
 
 // allShallowBranchesObject は、oneOf/anyOf のブランチがすべて object と分かるかを返す
-// （allBranchesObject の浅い解析版）。調べた参照は used に数え、limit に達したら false にする。
+// （allBranchesObject の浅い解析版）。調べた参照は used に数え、limit に達したら false を返す。
+// truncated は、limit に達したか、ブランチの解析を打ち切ったために判定できなかったか。
 func allShallowBranchesObject(
 	refs openapi3.SchemaRefs,
 	limit int,
 	used *int,
 	analyze func(*openapi3.Schema) shallowSchema,
-) bool {
+) (all bool, truncated bool) {
 	n := 0
 	for _, ref := range refs {
 		if ref == nil || ref.Value == nil {
 			continue
 		}
 		if *used >= limit {
-			return false
+			return false, true
 		}
 		*used++
 		info := analyze(ref.Value)
 		if info.format == "binary" || info.typ != "object" {
-			return false
+			return false, info.truncated
 		}
 		n++
 	}
-	return n > 0
+	return n > 0, false
 }
 
 // shallowFormPropertySchema は、展開できないスキーマ（循環参照・展開数の上限）の浅い表現。
@@ -915,6 +960,12 @@ func shallowFormPropertySchema(
 	visited *schemaWalk[*openapi3.Schema],
 ) map[string]any {
 	info := shallowOf(visited, prop)
+	if info.truncated {
+		// 浅い解析も手間の上限で打ち切った（型を判定できなかった）。展開数の上限で断ったのと
+		// 同じく数え、この位置を含む oneOf を anyOf に緩める（型の無い表現が複数のブランチに
+		// 合い、oneOf が成り立たなくなるのを避ける）。
+		visited.refused++
+	}
 	desc := formPropertyDescription(prop)
 	metadata := formFileMetadata(info.isFile)
 	if info.format == "binary" {

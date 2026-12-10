@@ -900,3 +900,116 @@ func TestNormalizeJSONBody_ManyElements_ReusesChildren(t *testing.T) {
 	require.Len(t, out, elements)
 	require.Equal(t, map[string]any{"p0": "v1999", "f": "aGk="}, out[elements-1])
 }
+
+// ブランチが allOf で受け継ぐスキーマの oneOf も、そのブランチの順でたどる。親も同じスキーマを
+// allOf で受け継いでいて併合済みでも、後ろのブランチ（A）が受け継ぐファイル入力の定義を、前の
+// ブランチ（B）の同名の通常の定義より優先する。
+func TestFormChildren_BranchInheritsSharedAllOf_KeepsBranchOrder(t *testing.T) {
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	shared := &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{
+		Properties: openapi3.Schemas{"x": {Value: &openapi3.Schema{
+			Type: &openapi3.Types{"string"}, Format: "binary",
+		}}},
+	}}}}
+	b := &openapi3.Schema{Properties: openapi3.Schemas{"tagB": {Value: str}, "x": {Value: str}}}
+	a := &openapi3.Schema{
+		AllOf:      openapi3.SchemaRefs{{Value: shared}},
+		Properties: openapi3.Schemas{"tagA": {Value: str}},
+	}
+	root := &openapi3.Schema{
+		AllOf: openapi3.SchemaRefs{{Value: shared}},
+		OneOf: openapi3.SchemaRefs{{Value: b}, {Value: a}},
+	}
+
+	require.True(t, formChild(newFormParameter(root), "x").isFile(),
+		"x comes from the later branch A, which inherits the binary definition")
+}
+
+// 別々のスキーマが同じ大きな定義を allOf で受け継いでも、1 つの値をたどる間に保持する子の
+// 項目の数は上限までにする（スキーマごとの子の項目の合計は、値の大きさと spec の大きさの積に
+// なる）。保持しなかった分は求め直すので、結果は変わらない。
+func TestNormalizeJSONBody_ManyWrappersOfLargeObject_BoundsMemo(t *testing.T) {
+	const wrappers, props = 1000, 1000
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	shared := &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{}}
+	for i := range props {
+		shared.Properties[fmt.Sprintf("p%d", i)] = &openapi3.SchemaRef{Value: str}
+	}
+	root := &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{}}
+	value := map[string]any{}
+	for i := range wrappers {
+		name := fmt.Sprintf("w%d", i)
+		root.Properties[name] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+			AllOf: openapi3.SchemaRefs{{Value: shared}},
+		}}
+		value[name] = map[string]any{"p0": "x"}
+	}
+
+	param := newFormParameter(root).withMemo()
+	got, err := normalizeJSONBody(t.Context(), "body", value, param)
+	require.NoError(t, err)
+	require.Len(t, got, wrappers)
+	require.Equal(t, map[string]any{"p0": "x"}, got.(map[string]any)["w999"])
+
+	retained := 0
+	for _, children := range param.memo.children {
+		retained += len(children)
+	}
+	for _, d := range param.memo.discriminators {
+		retained += 1 + len(d.branches)
+	}
+	retained += len(param.memo.files)
+	require.LessOrEqual(t, retained, maxFormMemoEntries)
+}
+
+// 展開数の上限に達したあとの浅い表現でも、allOf で受け継いだ type: array と自身の binary の
+// items を合わせて、ファイルの配列と宣言する（展開したときと同じ）。
+func TestBuildFormPropertySchema_ShallowInheritedFileArray_IsFile(t *testing.T) {
+	schema := func() *openapi3.Schema {
+		return &openapi3.Schema{
+			AllOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{Type: &openapi3.Types{"array"}}}},
+			Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+				Type: &openapi3.Types{"string"}, Format: "binary",
+			}},
+		}
+	}
+	isFile := func(s map[string]any) bool {
+		m, _ := s["_meta"].(map[string]any)["manifold"].(map[string]any)
+		return m["file"] == true
+	}
+
+	require.True(t, isFile(buildFormPropertySchema(schema())), "the expanded schema")
+	walk := newSchemaWalk[*openapi3.Schema]()
+	walk.budget = 0
+	shallow := buildFormPropertySchemaVisited(schema(), walk)
+	require.Equal(t, "array", shallow["type"])
+	require.True(t, isFile(shallow), "the shallow schema")
+	require.True(t, newFormParameter(schema()).isFile(), "the runtime")
+
+	plain := schema()
+	plain.Items.Value.Format = ""
+	require.False(t, isFile(buildFormPropertySchemaVisited(plain, walk)), "a plain array")
+}
+
+// 循環参照で打ち切った位置の型を、浅い解析の手間の上限のせいで判定できなかったときは、
+// その位置を含む oneOf を anyOf に緩める（型の無い表現が両方のブランチに合い、oneOf が
+// 成り立たなくなるのを避ける）。
+func TestBuildFormPropertySchema_CycleCutOneOfAtShallowBudget_Relaxes(t *testing.T) {
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	s := &openapi3.Schema{}
+	s.OneOf = openapi3.SchemaRefs{
+		{Value: &openapi3.Schema{Required: []string{"child"},
+			Properties: openapi3.Schemas{"child": {Value: s}}}},
+		{Value: &openapi3.Schema{Required: []string{"child"},
+			Properties: openapi3.Schemas{"child": {Value: str}}}},
+	}
+
+	got := buildFormPropertySchema(s)
+	require.Len(t, got["oneOf"], 2, "with the shallow budget, the cut child is typed")
+
+	walk := newSchemaWalk[*openapi3.Schema]()
+	walk.shallowBudget = 0
+	got = buildFormPropertySchemaVisited(s, walk)
+	require.NotContains(t, got, "oneOf")
+	require.Len(t, got["anyOf"], 2)
+}
