@@ -16,6 +16,9 @@ type schemaWalk[S comparable] struct {
 	onPath map[S]bool
 	// budget は、あと何個のスキーマを展開してよいか。
 	budget int
+	// refused は、展開数の上限で展開を断った回数。ある範囲を組み立てる前後で比べると、その範囲で
+	// 打ち切りがあったか分かる（budget が 0 でも、最後のスキーマまで展開できたことはある）。
+	refused int
 	// shallow は、展開できないスキーマの浅い解析（shallowFormSchema）の結果。展開数の上限に
 	// 達したあとで、同じ定義を参照するプロパティごとに解析し直さない。
 	shallow map[S]shallowSchema
@@ -35,7 +38,11 @@ func newSchemaWalk[S comparable]() *schemaWalk[S] {
 // enter は s を展開してよいかを返す。s が経路上にある（循環参照）か、上限に達していれば false。
 // true を返したら、呼び出し側は展開を終えたところで leave を呼ぶ。
 func (w *schemaWalk[S]) enter(s S) bool {
-	if w.onPath[s] || w.budget <= 0 {
+	if w.onPath[s] {
+		return false
+	}
+	if w.budget <= 0 {
+		w.refused++
 		return false
 	}
 	w.budget--
@@ -46,6 +53,7 @@ func (w *schemaWalk[S]) enter(s S) bool {
 // spend は、経路に積まずに展開上限から 1 つ使う（葉のフィールドなど）。上限に達していれば false。
 func (w *schemaWalk[S]) spend() bool {
 	if w.budget <= 0 {
+		w.refused++
 		return false
 	}
 	w.budget--

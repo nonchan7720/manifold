@@ -670,6 +670,16 @@ func TestBuildInputSchema_OneOfAtWalkBudget_StaysSatisfiable(t *testing.T) {
 	require.NotContains(t, z, "oneOf")
 	require.Len(t, z["anyOf"], 2)
 
+	// 最後の kind だけを打ち切る。
+	z = build(maxSchemaWalkNodes - 5)
+	require.NotContains(t, z, "oneOf")
+	require.Len(t, z["anyOf"], 2)
+
+	// a・その子・z・2 つのブランチとその kind で、上限ちょうどを使い切る（打ち切りは無い）。
+	z = build(maxSchemaWalkNodes - 6)
+	require.NotContains(t, z, "anyOf")
+	require.Len(t, z["oneOf"], 2)
+
 	z = build(10)
 	require.NotContains(t, z, "anyOf")
 	require.Len(t, z["oneOf"], 2)

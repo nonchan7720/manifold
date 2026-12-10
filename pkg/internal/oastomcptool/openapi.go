@@ -888,6 +888,7 @@ func buildFormPropBranches(
 	keyword string,
 ) map[string]any {
 	branches := []any{}
+	refused := visited.refused
 	for _, ref := range refs {
 		if ref == nil || ref.Value == nil {
 			continue
@@ -896,10 +897,11 @@ func buildFormPropBranches(
 		applyDiscriminatorConst(branch, ref, discriminator)
 		branches = append(branches, branch)
 	}
-	// 展開数の上限に達すると、ブランチ（やその下）は浅い表現になり、ブランチどうしを区別する
-	// 制約（プロパティ・required）が欠ける。oneOf のままだと、複数のブランチに一致する値が
-	// 不正になり、どの値も合わなくなりうるので、anyOf に緩める（受け付ける値は oneOf より広い）。
-	if keyword == "oneOf" && visited.budget <= 0 {
+	// 展開数の上限でブランチ（やその下）を打ち切ると、浅い表現になったところでブランチどうしを
+	// 区別する制約（プロパティ・required）が欠ける。oneOf のままだと、複数のブランチに一致する
+	// 値が不正になり、どの値も合わなくなりうるので、anyOf に緩める（受け付ける値は oneOf より
+	// 広い）。すべてのブランチを展開できたときは（上限ちょうどでも）oneOf のまま。
+	if keyword == "oneOf" && visited.refused > refused {
 		keyword = "anyOf"
 	}
 
