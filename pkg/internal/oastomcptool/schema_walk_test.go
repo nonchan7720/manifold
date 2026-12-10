@@ -1,0 +1,149 @@
+package oastomcptool
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi2"
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/stretchr/testify/require"
+)
+
+// sharedRefDefinitions は、D<i> が D<i-1> を 2 回参照する定義を作る。kind が "allOf" なら
+// allOf のブランチとして、"properties" なら 2 つのプロパティ（a, b）として参照する。
+// 経路ごとに展開し直すと、作業が 2^depth に増える。
+func sharedRefDefinitions(kind, refPrefix string, depth int) string {
+	var b strings.Builder
+	b.WriteString(`"D0":{"type":"object","properties":{` +
+		`"f":{"type":"string","format":"binary"},"s":{"type":"string"}}}`)
+	for i := 1; i <= depth; i++ {
+		ref := fmt.Sprintf("%s%d", refPrefix, i-1)
+		if kind == "allOf" {
+			fmt.Fprintf(&b, `,"D%d":{"allOf":[{"$ref":%q},{"$ref":%q}]}`, i, ref, ref)
+		} else {
+			fmt.Fprintf(&b,
+				`,"D%d":{"type":"object","properties":{"a":{"$ref":%q},"b":{"$ref":%q}}}`,
+				i, ref, ref)
+		}
+	}
+	return b.String()
+}
+
+// finishesWithin は f が d 以内に終わることを確かめる。
+func finishesWithin(t *testing.T, d time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("did not finish within %s", d)
+	}
+}
+
+func TestInputSchema_SharedRefs_DoNotExplode(t *testing.T) {
+	const depth = 40
+	for _, kind := range []string{"allOf", "properties"} {
+		for _, ct := range []string{"application/json", "multipart/form-data"} {
+			t.Run(kind+"/"+ct+"/openapi3", func(t *testing.T) {
+				spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+				  "/x":{"post":{"requestBody":{"content":{%q:{"schema":{"$ref":"#/components/schemas/D%d"}}}},
+				  "responses":{"200":{"description":"ok"}}}}
+				},"components":{"schemas":{%s}}}`,
+					ct, depth, sharedRefDefinitions(kind, "#/components/schemas/D", depth))
+				doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+				require.NoError(t, err)
+				op := doc.Paths.Find("/x").Post
+
+				var schema map[string]any
+				finishesWithin(t, 10*time.Second, func() {
+					schema = BuildInputSchema(op)
+					CreateToolFunction(http.DefaultClient, "/x", "post", op, "http://x", nil, false)
+				})
+				assertSharedRefInputSchema(t, kind, ct, schema)
+			})
+
+			t.Run(kind+"/"+ct+"/swagger", func(t *testing.T) {
+				param := fmt.Sprintf(
+					`{"in":"body","name":"body","schema":{"$ref":"#/definitions/D%d"}}`,
+					depth,
+				)
+				consumes := ""
+				if ct != "application/json" {
+					consumes = `"consumes":[` + fmt.Sprintf("%q", ct) + `],`
+				}
+				spec := fmt.Sprintf(`{"swagger":"2.0","info":{"title":"t","version":"1"},%s
+				  "paths":{"/x":{"post":{"parameters":[%s],"responses":{"200":{"description":"ok"}}}}},
+				  "definitions":{%s}}`,
+					consumes, param, sharedRefDefinitions(kind, "#/definitions/D", depth))
+				var doc openapi2.T
+				require.NoError(t, doc.UnmarshalJSON([]byte(spec)))
+				op := doc.Paths["/x"].Post
+
+				var schema map[string]any
+				finishesWithin(t, 10*time.Second, func() {
+					schema = BuildInputSchemaSwagger(op, nil, &doc)
+					CreateToolFunctionSwagger(
+						http.DefaultClient,
+						"/x",
+						"post",
+						op,
+						nil,
+						&doc,
+						"http://x",
+						nil,
+						false,
+					)
+				})
+				assertSharedRefInputSchema(t, kind, "application/json", schema)
+			})
+		}
+	}
+}
+
+// assertSharedRefInputSchema は、展開を打ち切っても入力スキーマの形が保たれていることを確かめる。
+// allOf は 1 度ずつマージされるので、D0 のプロパティ（f, s）がそのまま現れる。
+func assertSharedRefInputSchema(t *testing.T, kind, ct string, schema map[string]any) {
+	t.Helper()
+	props := schema["properties"].(map[string]any)
+	if ct == "application/json" {
+		props = props["body"].(map[string]any)["properties"].(map[string]any)
+	}
+	if kind == "allOf" {
+		require.Contains(t, props, "f")
+		require.Contains(t, props, "s")
+		return
+	}
+	require.Contains(t, props, "a")
+	require.Contains(t, props, "b")
+}
+
+// 上限に達したあとのスキーマは、循環参照のときと同じ浅い object になる。
+func TestBuildFormPropertySchema_StopsAtWalkBudget(t *testing.T) {
+	leaf := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	schema := leaf
+	for range 20 {
+		ref := &openapi3.SchemaRef{Value: schema}
+		schema = &openapi3.Schema{
+			Type:       &openapi3.Types{"object"},
+			Properties: openapi3.Schemas{"a": ref, "b": ref},
+		}
+	}
+
+	walk := newSchemaWalk[*openapi3.Schema]()
+	walk.budget = 3
+	got := buildFormPropertySchemaVisited(schema, walk)
+
+	a := got["properties"].(map[string]any)["a"].(map[string]any)
+	require.Contains(t, a, "properties", "the first property is expanded within the budget")
+	b := got["properties"].(map[string]any)["b"].(map[string]any)
+	require.Equal(t, "object", b["type"])
+	require.NotContains(t, b, "properties", "a property past the budget is not expanded")
+	require.Zero(t, walk.budget)
+}

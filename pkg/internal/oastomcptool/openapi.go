@@ -261,7 +261,7 @@ func schemaIsBinary(schema *openapi3.Schema) bool {
 
 // newFormParameter はフォームスキーマから formParameter を再帰的に構築する。
 func newFormParameter(schema *openapi3.Schema) formParameter {
-	return newFormParameterVisited(schema, map[*openapi3.Schema]bool{})
+	return newFormParameterVisited(schema, newSchemaWalk[*openapi3.Schema]())
 }
 
 // mergeFormParameterBranches は oneOf/anyOf の各ブランチを処理する。ブランチの formParameters は
@@ -272,7 +272,7 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // discBranches に記録する。
 func mergeFormParameterBranches(
 	refs openapi3.SchemaRefs,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 	discriminator *openapi3.Discriminator,
 	merged formParameters,
 ) (isFile bool, discBranches map[string]formParameters) {
@@ -304,20 +304,18 @@ func mergeFormParameterBranches(
 	return isFile, discBranches
 }
 
-// newFormParameterVisited は newFormParameter の実体。visited は現在の再帰パス上にあるスキーマ
-// ポインタの集合で、自己参照・相互参照スキーマ（kin-openapi の Loader は $ref をポインタ循環と
-// して解決するため実際に発生しうる）による無限再帰を防ぐ。同じスキーマへの再訪を検知した場合は
-// 空の formParameter を返す（それ以上再帰しない）。
+// newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
+// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。循環で再訪したスキーマや上限を超えた
+// スキーマでは、空の formParameter を返す（それ以上再帰しない）。
 func newFormParameterVisited(
 	schema *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 ) formParameter {
 	fp := formParameter{parameters: formParameters{}}
-	if schema == nil || visited[schema] {
+	if schema == nil || !visited.enter(schema) {
 		return fp
 	}
-	visited[schema] = true
-	defer delete(visited, schema)
+	defer visited.leave(schema)
 
 	fp.isFile = schemaIsBinary(schema)
 
@@ -369,8 +367,9 @@ func newFormParameterVisited(
 		}
 	}
 
-	for name, field := range schema.Properties {
-		if field != nil {
+	// 展開数に上限があるので、どのプロパティが展開されるかが走査順で変わらないよう名前順にたどる。
+	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+		if field := schema.Properties[name]; field != nil {
 			child := newFormParameterVisited(field.Value, visited)
 			child.originalName = name
 			fp.parameters[sanitizeParamName(name)] = child
@@ -385,14 +384,26 @@ func newFormParameterVisited(
 // 各プロパティを再帰的に処理する際は、階層ごとに mergeAllOf を呼び直す必要がある
 // （buildFormPropertySchema がその例）。
 func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
-	return mergeAllOfVisited(prop, map[*openapi3.Schema]bool{})
+	return mergeAllOfVisited(
+		prop,
+		map[*openapi3.Schema]bool{},
+		map[*openapi3.Schema]*openapi3.Schema{},
+	)
 }
 
 // mergeAllOfVisited は mergeAllOf の実体。kin-openapi の Loader は $ref をポインタ循環として
 // 解決するため、allOf のブランチが自己参照・相互参照になっているスキーマが存在しうる。
 // visited は現在の再帰パス上にある allOf ブランチのスキーマポインタの集合で、無限再帰を防ぐ。
 // 同じスキーマへの再訪（＝循環）を検知した場合、そのブランチはマージ対象からスキップする。
-func mergeAllOfVisited(prop *openapi3.Schema, visited map[*openapi3.Schema]bool) *openapi3.Schema {
+//
+// memo は、この呼び出しの中でマージ済みのブランチの結果。同じ定義を allOf で何度も参照する
+// spec（D1 の allOf が D0 を 2 回参照し、D2 の allOf が D1 を 2 回参照し…）では、ブランチごとに
+// マージし直すと作業が指数的に増えるので、同じブランチは 1 度だけマージする。
+func mergeAllOfVisited(
+	prop *openapi3.Schema,
+	visited map[*openapi3.Schema]bool,
+	memo map[*openapi3.Schema]*openapi3.Schema,
+) *openapi3.Schema {
 	merged := *prop
 	merged.AllOf = nil
 
@@ -414,7 +425,13 @@ func mergeAllOfVisited(prop *openapi3.Schema, visited map[*openapi3.Schema]bool)
 			continue
 		}
 		if len(sub.AllOf) > 0 {
-			sub = mergeAllOfVisited(sub, visited)
+			if cached, ok := memo[sub]; ok {
+				sub = cached
+			} else {
+				merged := mergeAllOfVisited(sub, visited, memo)
+				memo[sub] = merged
+				sub = merged
+			}
 		}
 		maps.Copy(properties, sub.Properties)
 		required = append(required, sub.Required...)
@@ -499,14 +516,14 @@ func binaryFieldMCPSchema(description string, metadata map[string]any) map[strin
 
 // buildFormPropertySchema はフォームプロパティを MCP input schema のプロパティへ再帰変換する。
 func buildFormPropertySchema(prop *openapi3.Schema) map[string]any {
-	return buildFormPropertySchemaVisited(prop, map[*openapi3.Schema]bool{})
+	return buildFormPropertySchemaVisited(prop, newSchemaWalk[*openapi3.Schema]())
 }
 
 // buildFormPropertySchemaVisited は buildFormPropertySchema の実体。
 //
-// visited は現在の再帰パス上にあるスキーマポインタの集合で、自己参照・相互参照スキーマ
-// （kin-openapi の Loader は $ref をポインタ循環として解決するため実際に発生しうる）による
-// 無限再帰を防ぐ。同じスキーマへの再訪を検知した場合、それ以上再帰せず浅いオブジェクト表現を返す。
+// visited（schemaWalk）は、自己参照・相互参照スキーマ（kin-openapi の Loader は $ref をポインタ
+// 循環として解決するため実際に発生しうる）による無限再帰と、展開数の上限（maxSchemaWalkNodes）を
+// 見る。循環で再訪したスキーマや上限を超えたスキーマでは、それ以上再帰せず浅いオブジェクト表現を返す。
 //
 // format: binary のリーフには、ネストの深さに関わらず binaryFieldMCPSchema によるファイル用
 // スキーマ（oneOf + _meta.manifold）を付与する。writeMultipartValue / writeURLEncodedValue が
@@ -514,21 +531,20 @@ func buildFormPropertySchema(prop *openapi3.Schema) map[string]any {
 // ネスト配下の binary も writeMultipartFile で実際に解決される。
 func buildFormPropertySchemaVisited( //nolint: gocyclo
 	prop *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 ) map[string]any {
 	if prop == nil {
 		return map[string]any{"type": "string", "description": "", "_meta": map[string]any{}}
 	}
-	if visited[prop] {
-		// 循環参照: これ以上再帰しない
+	if !visited.enter(prop) {
+		// 循環参照か展開数の上限: これ以上再帰しない
 		return map[string]any{
 			"type":        "object",
 			"description": prop.Description,
 			"_meta":       map[string]any{},
 		}
 	}
-	visited[prop] = true
-	defer delete(visited, prop)
+	defer visited.leave(prop)
 
 	if len(prop.AllOf) > 0 {
 		prop = mergeAllOf(prop)
@@ -587,7 +603,9 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 
 	if propType == "object" && len(prop.Properties) > 0 {
 		properties := map[string]any{}
-		for propName, propRef := range prop.Properties {
+		// 展開数に上限があるので、どのプロパティが展開されるかが走査順で変わらないよう名前順にたどる。
+		for _, propName := range slices.Sorted(maps.Keys(prop.Properties)) {
+			propRef := prop.Properties[propName]
 			if propRef == nil || propRef.Value == nil {
 				continue
 			}
@@ -620,7 +638,7 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 
 func buildFormPropOneOf(
 	oneOf openapi3.SchemaRefs,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 	desc string,
 	metadata map[string]any,
 	discriminator *openapi3.Discriminator,
@@ -630,7 +648,7 @@ func buildFormPropOneOf(
 
 func buildFormAnyOf(
 	anyOf openapi3.SchemaRefs,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 	desc string,
 	metadata map[string]any,
 	discriminator *openapi3.Discriminator,
@@ -646,7 +664,7 @@ func buildFormAnyOf(
 // 目的の付与であり、oneOf 自体の削除は行わない）。
 func buildFormPropBranches(
 	refs openapi3.SchemaRefs,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 	desc string,
 	metadata map[string]any,
 	discriminator *openapi3.Discriminator,
@@ -799,22 +817,21 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 // describe_schema_fields_openapi recursively builds a human-readable field summary from an
 // OpenAPI 3.x schema. Since Loader auto-resolves $refs, propRef.Value is always populated.
 func describe_schema_fields_openapi(schema *openapi3.Schema) string {
-	return describeSchemaFieldsOpenapiVisited(schema, map[*openapi3.Schema]bool{})
+	return describeSchemaFieldsOpenapiVisited(schema, newSchemaWalk[*openapi3.Schema]())
 }
 
-// describeSchemaFieldsOpenapiVisited は describe_schema_fields_openapi の実体。visited は現在の
-// 再帰パス上にあるスキーマポインタの集合で、自己参照・相互参照スキーマ（kin-openapi の Loader は
-// $ref をポインタ循環として解決するため実際に発生しうる）による無限再帰を防ぐ。同じスキーマへの
-// 再訪を検知した場合は空文字列を返し、それ以上再帰しない。
+// describeSchemaFieldsOpenapiVisited は describe_schema_fields_openapi の実体。visited
+// （schemaWalk）は、自己参照・相互参照スキーマ（kin-openapi の Loader は $ref をポインタ循環として
+// 解決するため実際に発生しうる）による無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。
+// 循環で再訪したスキーマや上限を超えたスキーマでは空文字列を返し、それ以上再帰しない。
 func describeSchemaFieldsOpenapiVisited(
 	schema *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 ) string {
-	if schema == nil || visited[schema] {
+	if schema == nil || !visited.enter(schema) {
 		return ""
 	}
-	visited[schema] = true
-	defer delete(visited, schema)
+	defer visited.leave(schema)
 
 	return describeSchemaFields(newOpenapiFieldsView(schema, visited))
 }
@@ -824,13 +841,13 @@ func describeSchemaFieldsOpenapiVisited(
 // describeSchemaFieldsOpenapiVisited を通す。
 type openapiFieldsView struct {
 	schema  *openapi3.Schema
-	visited map[*openapi3.Schema]bool
+	visited *schemaWalk[*openapi3.Schema]
 }
 
 // newOpenapiFieldsView は schema の allOf をマージしてからビューにする。
 func newOpenapiFieldsView(
 	schema *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
+	visited *schemaWalk[*openapi3.Schema],
 ) openapiFieldsView {
 	if len(schema.AllOf) > 0 {
 		schema = mergeAllOf(schema)
