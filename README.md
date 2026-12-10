@@ -930,6 +930,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `command`       | string            | Command for the stdio transport                                      |
 | `args`          | []string          | Arguments for the stdio command                                      |
 | `env`           | map[string]string | Environment variables for the stdio process                          |
+| `callTimeout`   | duration          | Timeout of one request to an MCP backend (`http` / `stdio`), such as `tools/call` or `tools/list` (default `60s`). A timed-out call returns an error to the caller; it does not stop the stdio process |
 | `spec`          | string            | Path, URL, or `configmap://<namespace>/<name>/<key>` reference to an OpenAPI/Swagger specification. Required for OpenAPI mode unless `tools.file` is set — the gateway never reads it then, but `manifold openapi generate`, `--check`, and `openapi tools --from-spec` need it |
 | `baseURL`       | string            | API base URL for OpenAPI mode. With `spec`, defaults to the spec's first `servers` entry (a relative one is resolved against the spec URL); config validation (and gateway startup) fails when that yields no absolute http(s) URL, so set `baseURL` explicitly when a local spec file has no `servers` or only relative ones such as `/api/v1` (behavior change in 1.19). Required with `tools.file` alone |
 | `headers`       | map[string]string | Extra headers added to API requests                                  |

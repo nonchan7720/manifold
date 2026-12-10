@@ -270,21 +270,22 @@ func swagger(
 				WithRegisterToolAnnotationsExtension(annotations),
 				WithRegisterToolDocs(operation.Summary, operation.Description),
 			)
+			// ボディ全体が binary の 2xx 応答と、JSON 内に binary フィールドを持つ 2xx 応答が
+			// 同じ operation に混在することがある（#249）。フィールドの位置は常に登録する。
+			// 書き換えは実際のレスポンスが JSON のときだけ行われる（attachTools）。
+			opts = append(opts, WithRegisterToolBinaryFields(
+				oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
+			))
 			if isBinaryResponse {
 				opts = append(opts, WithRegisterToolMeta(map[string]any{
 					"manifold": map[string]any{
 						"binaryResponse": true,
 					},
 				}))
-			} else {
-				opts = append(opts, WithRegisterToolBinaryFields(
-					oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
-				))
-				if describesResult(baseToolName) {
-					opts = append(opts, WithRegisterToolResultFields(responseResultFields(
-						oastomcptool.ResponseShapeSwagger(operation, spec),
-					)))
-				}
+			} else if describesResult(baseToolName) {
+				opts = append(opts, WithRegisterToolResultFields(responseResultFields(
+					oastomcptool.ResponseShapeSwagger(operation, spec),
+				)))
 			}
 			register.RegisterTool(
 				baseToolName,
@@ -349,22 +350,20 @@ func openapi(
 				WithRegisterToolAnnotationsExtension(annotations),
 				WithRegisterToolDocs(operation.Summary, operation.Description),
 			)
-			if !isBinaryResponse {
-				opts = append(opts, WithRegisterToolBinaryFields(
-					oastomcptool.ResponseBinaryFields(operation),
-				))
-				if describesResult(baseToolName) {
-					opts = append(opts, WithRegisterToolResultFields(responseResultFields(
-						oastomcptool.ResponseShape(operation),
-					)))
-				}
-			}
+			// 混在する operation があるので、フィールドの位置は常に登録する（swagger() と同じ）。
+			opts = append(opts, WithRegisterToolBinaryFields(
+				oastomcptool.ResponseBinaryFields(operation),
+			))
 			if isBinaryResponse {
 				opts = append(opts, WithRegisterToolMeta(map[string]any{
 					"manifold": map[string]any{
 						"binaryResponse": true,
 					},
 				}))
+			} else if describesResult(baseToolName) {
+				opts = append(opts, WithRegisterToolResultFields(responseResultFields(
+					oastomcptool.ResponseShape(operation),
+				)))
 			}
 			register.RegisterTool(
 				baseToolName,
