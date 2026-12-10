@@ -825,6 +825,10 @@ func shallowFormSchemaN(s *openapi3.Schema, limit int) (shallowSchema, int) {
 			}
 			hasProps = hasProps || len(s.Properties) > 0
 			for _, ref := range s.AllOf {
+				if truncated {
+					// 上限に達したら、残りの参照も調べない
+					return
+				}
 				if ref != nil {
 					walk(ref.Value)
 				}
