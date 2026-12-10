@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -272,13 +273,24 @@ type formParamWalk struct {
 	// 1 度だけマージする公開スキーマ側（mergeAllOf）より先に展開数の上限に達し、公開した
 	// フィールドが実行時の木に無い（ファイルとして扱われない）ことが起きる。
 	// formParameter の map は組み立て後に書き換えないので、共有してよい。
+	//
+	// ただし、結果が経路に依存するもの（自身より上の祖先への循環参照で打ち切った部分を含むもの）
+	// は使い回さない。別の位置で使うと、その位置の公開スキーマでは展開される部分が欠ける。
 	done map[*openapi3.Schema]formParameter
+	// depth は現在の経路にあるスキーマの深さ（ルートが 0）。
+	depth map[*openapi3.Schema]int
+	// low は、組み立て中の部分木で打ち切った循環参照の行き先のうち、最も浅い深さ。
+	// 部分木のルートの深さ以上なら、その結果は経路に依存しない。展開数の上限で打ち切ったときは
+	// -1（どの結果も使い回さない。上限に達したあとは展開しないので、組み立て直しても軽い）。
+	low int
 }
 
 func newFormParamWalk() *formParamWalk {
 	return &formParamWalk{
 		schemaWalk: newSchemaWalk[*openapi3.Schema](),
 		done:       map[*openapi3.Schema]formParameter{},
+		depth:      map[*openapi3.Schema]int{},
+		low:        math.MaxInt,
 	}
 }
 
@@ -337,13 +349,29 @@ func newFormParameterVisited(
 	if done, ok := visited.done[schema]; ok {
 		return done
 	}
-	if !visited.enter(schema) {
+	if d, onPath := visited.depth[schema]; onPath {
+		// 循環参照: これ以上再帰しない
+		visited.low = min(visited.low, d)
 		fp.isFile = shallowFormSchema(schema).isFile
 		return fp
 	}
+	if !visited.enter(schema) {
+		// 展開数の上限
+		visited.low = -1
+		fp.isFile = shallowFormSchema(schema).isFile
+		return fp
+	}
+	d := len(visited.depth)
+	visited.depth[schema] = d
+	outer := visited.low
+	visited.low = math.MaxInt
 	defer func() {
 		visited.leave(schema)
-		visited.done[schema] = fp
+		delete(visited.depth, schema)
+		if visited.low >= d {
+			visited.done[schema] = fp
+		}
+		visited.low = min(outer, visited.low)
 	}()
 
 	fp.isFile = schemaIsBinary(schema)

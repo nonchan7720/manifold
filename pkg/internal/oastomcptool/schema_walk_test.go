@@ -366,3 +366,48 @@ func TestBuildFormPropertySchema_AtWalkBudget_NestedAllOfType(t *testing.T) {
 	}}
 	require.NotContains(t, buildFormPropertySchemaVisited(oneOf, exhausted()), "type")
 }
+
+// 相互再帰するスキーマで、循環で打ち切った途中の結果を別の位置で使い回すと、公開スキーマには
+// あるファイル入力が実行時の木で欠ける。経路に依存する結果は使い回さないことを確認する。
+func TestNewFormParameter_MutualRecursion_KeepsPublishedFiles(t *testing.T) {
+	spec := `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+	  "/x":{"post":{"requestBody":{"content":{"multipart/form-data":{"schema":{"type":"object",
+	    "properties":{"x":{"$ref":"#/components/schemas/A"},"y":{"$ref":"#/components/schemas/B"}}}}}},
+	  "responses":{"200":{"description":"ok"}}}}
+	},"components":{"schemas":{
+	  "A":{"type":"object","properties":{"b":{"$ref":"#/components/schemas/B"},"g":{"type":"string","format":"binary"}}},
+	  "B":{"type":"object","properties":{"a":{"$ref":"#/components/schemas/A"}}}}}}`
+	doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+	require.NoError(t, err)
+	op := doc.Paths.Find("/x").Post
+
+	y := findProperty(t, BuildInputSchema(op), "y")
+	g := y["properties"].(map[string]any)["a"].(map[string]any)["properties"].(map[string]any)["g"].(map[string]any)
+	require.Equal(t, true, g["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares y.a.g as a file")
+
+	fp := newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
+	require.True(t, fp.parameters["y"].parameters["a"].parameters["g"].isFile,
+		"the runtime tree must treat y.a.g as a file")
+}
+
+// 自己参照を含む定義を共有しても、自己参照は部分木の中で閉じるので結果を使い回せる
+// （作業が指数的に増えない）ことを確認する。
+func TestNewFormParameter_SharedSelfReference_DoesNotExplode(t *testing.T) {
+	d0 := &openapi3.Schema{Type: &openapi3.Types{"object"}}
+	d0.Properties = openapi3.Schemas{
+		"self": {Value: d0},
+		"f":    {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}},
+	}
+	schema := d0
+	for range 40 {
+		ref := &openapi3.SchemaRef{Value: schema}
+		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref, ref}}
+	}
+
+	walk := newFormParamWalk()
+	var fp formParameter
+	finishesWithin(t, 10*time.Second, func() { fp = newFormParameterVisited(schema, walk) })
+	require.True(t, fp.parameters["f"].isFile)
+	require.Greater(t, walk.budget, maxSchemaWalkNodes-100, "each schema is built once")
+}
