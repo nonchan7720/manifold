@@ -408,13 +408,17 @@ func formDiscriminatorBranches(s *openapi3.Schema) (string, map[string]*openapi3
 // 加えて、公開スキーマがプロパティとして展開しない items・oneOf / anyOf のブランチ（allOf の
 // ブランチが持つものを含む）の下のプロパティも、名前が重ならない限り子にする（判別子で
 // ブランチを決められない値でも、ブランチのファイル入力を送れるようにする）。名前が重なるときは
-// items、後ろのブランチの順に優先する。たどるスキーマの数は maxSchemaWalkNodes までにする。
+// items、後ろのブランチの順に優先する。
+//
+// 公開スキーマの mergeAllOf と同じく、たどる数に上限は設けない（上限で打ち切ると、公開スキーマが
+// oneOf のブランチの中に公開するプロパティを、実行時に見落としうる）。どのスキーマも 1 度しか
+// たどらない。
 func formSchemaChildren(s *openapi3.Schema) formParameters {
 	children := formParameters{}
 	seen := map[*openapi3.Schema]bool{}
 	var add func(*openapi3.Schema)
 	add = func(s *openapi3.Schema) {
-		if s == nil || seen[s] || len(seen) >= maxSchemaWalkNodes {
+		if s == nil || seen[s] {
 			return
 		}
 		seen[s] = true

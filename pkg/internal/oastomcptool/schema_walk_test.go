@@ -728,3 +728,33 @@ func TestNewFormParameter_BinaryDeepInLongAllOf_IsFile(t *testing.T) {
 	require.True(t, formChild(newFormParameter(root), "x").isFile(),
 		"the runtime treats x as a file")
 }
+
+// oneOf のブランチが多く、それぞれが allOf を持つ spec でも、公開スキーマがブランチの中に
+// 公開するファイル入力を、実行時に見落とさない。
+func TestFormChildren_ManyOneOfBranches_KeepsPublishedFiles(t *testing.T) {
+	const branches = 4000
+	binary := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	root := &openapi3.Schema{}
+	for i := range branches {
+		base := &openapi3.Schema{Properties: openapi3.Schemas{
+			fmt.Sprintf("f%04d", i): {Value: binary},
+		}}
+		mid := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: base}}}
+		branch := &openapi3.Schema{
+			Type:  &openapi3.Types{"object"},
+			AllOf: openapi3.SchemaRefs{{Value: mid}},
+		}
+		root.OneOf = append(root.OneOf, &openapi3.SchemaRef{Value: branch})
+	}
+	// 実行時は後ろのブランチから順にたどるので、最初のブランチの項目が最後になる。
+	first := "f0000"
+
+	published := buildFormPropertySchema(root)["oneOf"].([]any)
+	firstBranch := published[0].(map[string]any)
+	f := firstBranch["properties"].(map[string]any)[first].(map[string]any)
+	require.Equal(t, true, f["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares the first branch's field as a file")
+
+	require.True(t, formChild(newFormParameter(root), first).isFile(),
+		"the runtime treats the first branch's field as a file")
+}
