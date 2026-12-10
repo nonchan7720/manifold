@@ -342,13 +342,16 @@ func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
 		"the published schema declares z.f as a file",
 	)
 
-	var fp formParameter
+	// 子の項目は値に沿って引くので、z と z.f を引くところまでを時間の制限に含める。
+	var z, f formParameter
+	var hasZ bool
 	finishesWithin(t, 10*time.Second, func() {
-		fp = newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
+		fp := newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
+		z, hasZ = formChildren(fp, nil)["z"]
+		f = formChildren(z, nil)["f"]
 	})
-	z, ok := formChildren(fp, nil)["z"]
-	require.True(t, ok, "the runtime form fields must contain z")
-	require.True(t, formChild(z, "f").isFile(), "the runtime must treat z.f as a file")
+	require.True(t, hasZ, "the runtime form fields must contain z")
+	require.True(t, f.isFile(), "the runtime must treat z.f as a file")
 }
 
 // 展開数の上限に達したときの浅い表現でも、入れ子の allOf の型をたどる。型の手がかりが無い
@@ -845,4 +848,55 @@ func TestShallowFormSchemaN_CountsRepeatedAllOfRefs(t *testing.T) {
 	info, used := shallowFormSchemaN(shared, 3*maxSchemaWalkNodes)
 	require.Equal(t, maxSchemaWalkNodes+1, used)
 	require.Equal(t, "string", info.typ)
+}
+
+// oneOf のブランチの多くが同じ長い allOf の連鎖を参照しても、子の項目を求めるときに、連鎖を
+// ブランチごとにたどり直さない（ツールの登録の手間が、ブランチ数と連鎖の長さの積にならない）。
+func TestFormSchemaChildren_BranchesSharingLongAllOf_Linear(t *testing.T) {
+	const n = 4000
+	shared := allOfChain(n)
+	root := &openapi3.Schema{}
+	for i := range n {
+		root.OneOf = append(root.OneOf, &openapi3.SchemaRef{Value: &openapi3.Schema{
+			AllOf:      openapi3.SchemaRefs{{Value: shared}},
+			Properties: openapi3.Schemas{fmt.Sprintf("b%d", i): {Value: &openapi3.Schema{}}},
+		}})
+	}
+
+	var children formParameters
+	finishesWithin(t, 2*time.Second, func() {
+		children = formSchemaChildren(root)
+	})
+	require.Len(t, children, 2*n, "every branch property and every chain property")
+	require.Contains(t, children, "p0")
+	require.Contains(t, children, "b0")
+}
+
+// 配列の要素ごとに、子の項目やファイルかどうかを求め直さない。要素の多い配列を送っても、
+// 長い allOf の連鎖を要素ごとにたどらない。
+func TestNormalizeJSONBody_ManyElements_ReusesChildren(t *testing.T) {
+	const depth, elements = 4000, 2000
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	item := &openapi3.Schema{
+		AllOf:      openapi3.SchemaRefs{{Value: allOfChain(depth)}},
+		Properties: openapi3.Schemas{"f": {Value: file}},
+	}
+	param := newFormParameter(&openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: item},
+	})
+	value := make([]any, elements)
+	for i := range value {
+		value[i] = map[string]any{"p0": fmt.Sprintf("v%d", i), "f": "aGk="}
+	}
+
+	var got any
+	var err error
+	finishesWithin(t, 2*time.Second, func() {
+		got, err = normalizeJSONBody(t.Context(), "body", value, param)
+	})
+	require.NoError(t, err)
+	out := got.([]any)
+	require.Len(t, out, elements)
+	require.Equal(t, map[string]any{"p0": "v1999", "f": "aGk="}, out[elements-1])
 }

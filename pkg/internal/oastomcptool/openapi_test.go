@@ -2105,18 +2105,27 @@ func TestCreateToolFunction_Multipart_FileBase64(t *testing.T) {
 func TestCreateToolFunction_Multipart_BinaryDeepInLongAllOf_SendsFilePart(t *testing.T) {
 	content := []byte("deep file")
 
+	// ハンドラはテストのゴルーチンの外で動くので、require で止めず、受け取った内容とエラーを
+	// テスト本体で確かめる。
 	var capturedContent []byte
 	var textValues []string
+	var parseErr error
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseMultipartForm(10<<20))
+		defer func() {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{}`)) //nolint: errcheck
+		}()
+		if parseErr = r.ParseMultipartForm(10 << 20); parseErr != nil {
+			return
+		}
 		textValues = r.MultipartForm.Value["z[x]"]
 		f, _, err := r.FormFile("z[x]")
-		require.NoError(t, err)
+		if err != nil {
+			parseErr = err
+			return
+		}
 		defer f.Close() //nolint: errcheck
-		capturedContent, err = io.ReadAll(f)
-		require.NoError(t, err)
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{}`)) //nolint: errcheck
+		capturedContent, parseErr = io.ReadAll(f)
 	}))
 	defer srv.Close()
 
@@ -2143,6 +2152,7 @@ func TestCreateToolFunction_Multipart_BinaryDeepInLongAllOf_SendsFilePart(t *tes
 		"z": map[string]any{"x": base64.StdEncoding.EncodeToString(content)},
 	})
 	require.NoError(t, err)
+	require.NoError(t, parseErr, "the request has a z[x] file part")
 	require.Equal(t, content, capturedContent, "z[x] is sent as a file part")
 	require.Empty(t, textValues, "z[x] is not sent as a text field")
 }

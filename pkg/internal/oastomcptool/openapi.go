@@ -204,6 +204,36 @@ type formParameter struct {
 	originalName string
 	// schema はこの項目のスキーマ。nil なら子の項目もファイル入力も持たない。
 	schema *openapi3.Schema
+	// memo は、1 つの値をたどる間、スキーマごとに求めた子の項目とファイルかどうかを使い回す
+	// （配列の要素ごとに求め直さない）。値をたどり始めるところで withMemo が作り、子の項目に
+	// 引き継ぐ。リクエストをまたいでは保持しない。
+	memo *formMemo
+}
+
+// formMemo は、1 つの値をたどる間に求めた、スキーマごとの結果。キーは spec のスキーマなので、
+// 数は spec の大きさで決まる。
+type formMemo struct {
+	children       map[*openapi3.Schema]formParameters
+	files          map[*openapi3.Schema]bool
+	discriminators map[*openapi3.Schema]formDiscriminator
+}
+
+// formDiscriminator は、formDiscriminatorOf が返す判別子プロパティ名と、値ごとのブランチ。
+type formDiscriminator struct {
+	property string
+	branches map[string]*openapi3.Schema
+}
+
+// withMemo は、memo が無ければ新しく作った p を返す。値をたどり始めるところで呼ぶ。
+func (p formParameter) withMemo() formParameter {
+	if p.memo == nil && p.schema != nil {
+		p.memo = &formMemo{
+			children:       map[*openapi3.Schema]formParameters{},
+			files:          map[*openapi3.Schema]bool{},
+			discriminators: map[*openapi3.Schema]formDiscriminator{},
+		}
+	}
+	return p
 }
 
 type formParameters map[string]formParameter
@@ -281,6 +311,19 @@ func (p formParameter) isFile() bool {
 	if s == nil {
 		return false
 	}
+	if p.memo == nil {
+		return schemaIsFormFile(s)
+	}
+	isFile, ok := p.memo.files[s]
+	if !ok {
+		isFile = schemaIsFormFile(s)
+		p.memo.files[s] = isFile
+	}
+	return isFile
+}
+
+// schemaIsFormFile は isFile の実体（使い回しをしない）。
+func schemaIsFormFile(s *openapi3.Schema) bool {
 	var typ, format string
 	for _, n := range allOfPreorder(s) {
 		if typ == "" {
@@ -329,38 +372,64 @@ func formChildren(p formParameter, v map[string]any) formParameters {
 	if s == nil {
 		return nil
 	}
-	if branch, ok := formDiscriminatorBranch(s, v); ok {
+	if branch, ok := formDiscriminatorBranch(p, v); ok {
 		s = branch
 	}
-	return formSchemaChildren(s)
+	if p.memo == nil {
+		return formSchemaChildren(s)
+	}
+	children, ok := p.memo.children[s]
+	if !ok {
+		children = formSchemaChildren(s)
+		for key, child := range children {
+			child.memo = p.memo
+			children[key] = child
+		}
+		p.memo.children[s] = children
+	}
+	return children
 }
 
-// formDiscriminatorBranch は、v の判別子の値に対応する schema のブランチを返す。判別子は schema
-// 自身の oneOf（無ければ anyOf）のものを使い、items（配列の要素）が判別子を持てば、そちらを
-// 優先する（配列の各要素の値にも同じ項目を使うため）。
-func formDiscriminatorBranch(s *openapi3.Schema, v map[string]any) (*openapi3.Schema, bool) {
-	var property string
-	var branches map[string]*openapi3.Schema
+// formDiscriminatorBranch は、v の判別子の値に対応する、p のスキーマのブランチを返す。
+func formDiscriminatorBranch(p formParameter, v map[string]any) (*openapi3.Schema, bool) {
+	var d formDiscriminator
+	if p.memo == nil {
+		d = formDiscriminatorOf(p.schema)
+	} else {
+		var ok bool
+		if d, ok = p.memo.discriminators[p.schema]; !ok {
+			d = formDiscriminatorOf(p.schema)
+			p.memo.discriminators[p.schema] = d
+		}
+	}
+	if d.branches == nil {
+		return nil, false
+	}
+	dv, ok := v[d.property]
+	if !ok {
+		return nil, false
+	}
+	branch, ok := d.branches[fmt.Sprintf("%v", dv)]
+	return branch, ok
+}
+
+// formDiscriminatorOf は、schema の値に使う判別子を返す。判別子は schema 自身の oneOf（無ければ
+// anyOf）のものを使い、items（配列の要素）が判別子を持てば、そちらを優先する（配列の各要素の
+// 値にも同じ項目を使うため）。
+func formDiscriminatorOf(s *openapi3.Schema) formDiscriminator {
+	var d formDiscriminator
 	seen := map[*openapi3.Schema]bool{}
 	for cur := s; cur != nil && !seen[cur]; {
 		seen[cur] = true
 		if p, b := formDiscriminatorBranches(cur); b != nil {
-			property, branches = p, b
+			d = formDiscriminator{property: p, branches: b}
 		}
 		if cur.Items == nil {
 			break
 		}
 		cur = cur.Items.Value
 	}
-	if branches == nil {
-		return nil, false
-	}
-	dv, ok := v[property]
-	if !ok {
-		return nil, false
-	}
-	branch, ok := branches[fmt.Sprintf("%v", dv)]
-	return branch, ok
+	return d
 }
 
 // formDiscriminatorBranches は、schema の oneOf（無ければ anyOf）について、判別子プロパティ名
@@ -408,11 +477,12 @@ func formDiscriminatorBranches(s *openapi3.Schema) (string, map[string]*openapi3
 // 加えて、公開スキーマがプロパティとして展開しない items・oneOf / anyOf のブランチ（allOf の
 // ブランチが持つものを含む）の下のプロパティも、名前が重ならない限り子にする（判別子で
 // ブランチを決められない値でも、ブランチのファイル入力を送れるようにする）。名前が重なるときは
-// items、後ろのブランチの順に優先する。
+// items、後ろのブランチの順に優先する（先にたどったものを使う）。allOf でたどれるスキーマの
+// items・oneOf・anyOf は、最初にたどり着いたところで 1 度だけたどる。
 //
 // 公開スキーマの mergeAllOf と同じく、たどる数に上限は設けない（上限で打ち切ると、公開スキーマが
 // oneOf のブランチの中に公開するプロパティを、実行時に見落としうる）。どのスキーマも 1 度しか
-// たどらない。
+// たどらない（同じ長い allOf の連鎖を参照するブランチが多くても、連鎖をたどり直さない）。
 func formSchemaChildren(s *openapi3.Schema) formParameters {
 	children := formParameters{}
 	seen := map[*openapi3.Schema]bool{}
@@ -421,16 +491,23 @@ func formSchemaChildren(s *openapi3.Schema) formParameters {
 		if s == nil || seen[s] {
 			return
 		}
-		seen[s] = true
-		merged := s
-		if len(s.AllOf) > 0 {
-			merged = mergeAllOf(s)
+		// s を allOf で併合したプロパティ（mergeAllOf と同じ優先順）。ただし、もうたどった
+		// スキーマは除く。たどったスキーマから allOf でたどれるものは、すべてたどってあり、その
+		// プロパティの名前は children に入っている（先に入ったものが残る）ので、除いても結果は
+		// 変わらない。除かないと、同じ長い allOf の連鎖を参照するブランチごとに連鎖をたどり直す。
+		properties := openapi3.Schemas{}
+		for _, b := range allOfLastPreorderSkip(s, seen) {
+			maps.Copy(properties, b.Properties)
+		}
+		branches := allOfPreorderSkip(s, seen)
+		for _, b := range branches {
+			seen[b] = true
 		}
 		// sanitize 後の名前が重なるときは、公開スキーマ（名前順にたどって後のものが残る）と同じく
 		// 名前順で後のものを使う。
-		names := slices.Sorted(maps.Keys(merged.Properties))
+		names := slices.Sorted(maps.Keys(properties))
 		for _, name := range slices.Backward(names) {
-			ref := merged.Properties[name]
+			ref := properties[name]
 			if ref == nil {
 				continue
 			}
@@ -439,12 +516,8 @@ func formSchemaChildren(s *openapi3.Schema) formParameters {
 				children[key] = formParameter{originalName: name, schema: ref.Value}
 			}
 		}
-		// allOf のブランチのプロパティは merged に入っているので、それぞれの items・oneOf・anyOf
-		// だけをたどる。
-		branches := allOfPreorder(s)
-		for _, b := range branches {
-			seen[b] = true
-		}
+		// allOf のブランチのプロパティは properties に入っているので、それぞれの items・oneOf・
+		// anyOf だけをたどる。
 		order := []*openapi3.Schema{branches[0]}
 		for i := len(branches) - 1; i >= 1; i-- {
 			order = append(order, branches[i])
@@ -533,13 +606,20 @@ func allOfBranches(s *openapi3.Schema) []*openapi3.Schema {
 // allOfPreorder は、root から allOf でたどれるスキーマを、先行順（自身、1 つ目のブランチとその先、
 // 2 つ目のブランチ…）で最初に現れた位置の順に返す。
 func allOfPreorder(root *openapi3.Schema) []*openapi3.Schema {
+	return allOfPreorderSkip(root, nil)
+}
+
+// allOfPreorderSkip は allOfPreorder と同じだが、skip にあるスキーマ（root を除く）とその先は
+// たどらない。skip は allOf でたどれる先を含む集合であること（並びは、skip にあるものを
+// allOfPreorder の並びから除いたものと同じになる）。
+func allOfPreorderSkip(root *openapi3.Schema, skip map[*openapi3.Schema]bool) []*openapi3.Schema {
 	var order []*openapi3.Schema
 	seen := map[*openapi3.Schema]bool{}
 	stack := []*openapi3.Schema{root}
 	for len(stack) > 0 {
 		s := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if seen[s] {
+		if seen[s] || (s != root && skip[s]) {
 			continue
 		}
 		seen[s] = true
@@ -556,6 +636,15 @@ func allOfPreorder(root *openapi3.Schema) []*openapi3.Schema {
 // 現れた位置の順に返す。展開した並びを逆にたどると「ブランチを逆順に、自身を最後に」の
 // 後行順になるので、その順で最初に現れた位置を集めて逆にする（展開はしない）。
 func allOfLastPreorder(root *openapi3.Schema) []*openapi3.Schema {
+	return allOfLastPreorderSkip(root, nil)
+}
+
+// allOfLastPreorderSkip は allOfLastPreorder と同じだが、skip にあるスキーマ（root を除く）と
+// その先はたどらない。skip の条件は allOfPreorderSkip と同じ。
+func allOfLastPreorderSkip(
+	root *openapi3.Schema,
+	skip map[*openapi3.Schema]bool,
+) []*openapi3.Schema {
 	type frame struct {
 		s        *openapi3.Schema
 		branches []*openapi3.Schema
@@ -568,7 +657,7 @@ func allOfLastPreorder(root *openapi3.Schema) []*openapi3.Schema {
 		if n := len(top.branches); n > 0 {
 			b := top.branches[n-1]
 			top.branches = top.branches[:n-1]
-			if !seen[b] {
+			if !seen[b] && !skip[b] {
 				seen[b] = true
 				stack = append(stack, frame{s: b, branches: allOfBranches(b)})
 			}
@@ -1946,6 +2035,7 @@ func expandFormValue(
 	value any,
 	param formParameter,
 ) (entries []formFieldExpansion, expanded bool) {
+	param = param.withMemo()
 	switch v := value.(type) {
 	case map[string]any:
 		children := formChildren(param, v)
@@ -2131,6 +2221,7 @@ func normalizeJSONBody(
 	if isEmptyFormValue(value) {
 		return value, nil
 	}
+	param = param.withMemo()
 
 	if param.isFile() {
 		if items, ok := value.([]any); ok {
