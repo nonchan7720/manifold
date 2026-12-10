@@ -1189,7 +1189,7 @@ Accepts downstream clients that present an HTTPS `client_id` resolving to a clie
 | `cluster_mode` | bool     | Enable Cluster mode                                   |
 | `key_prefix`   | string   | Prefix prepended to every key stored in Redis (default: empty) |
 
-Setting a `tls_*` field without `tls: true` or a `rediss://` URL fails validation at startup instead of connecting in plain text. The certificate files are read once at startup, so restart the gateway after replacing them. There is no setting that turns off server certificate verification; point `tls_ca_file` at your private CA instead.
+Setting a `tls_*` field without `tls: true` or a `rediss://` URL fails validation at startup instead of connecting in plain text. The certificate files are read once at startup, so restart the gateway after replacing them. Manifold adds no setting that turns off server certificate verification. The `skip_verify=true` query of a `rediss://` URL (a go-redis option) does turn it off, and the `tls_*` fields do not override it. Remove `skip_verify` and point `tls_ca_file` at your private CA instead.
 
 With `cluster_mode` or `master_name`, `tls_server_name` applies to every node. Leave it unset when each node presents a certificate for its own host name.
 
@@ -1425,7 +1425,7 @@ spec:
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
 
 - **During a rolling update**, add the `tls_*` fields only after every pod runs 1.29.0 or later.
-- **Rolling back** to 1.28.x or earlier: first remove the `tls_*` fields. Older versions can connect only to a Redis whose certificate the system trust store accepts and that does not require a client certificate.
+- **Rolling back** to 1.28.x or earlier: first remove the `tls_*` fields. Older versions can connect only to a Redis whose certificate the system trust store accepts and that does not require a client certificate. When rolling back to 1.28.0 or earlier, also see [Upgrading from 1.28.0 or earlier](#upgrading-from-1280-or-earlier) for `url` with `tls: true`.
 
 ### Upgrading from 1.28.0 or earlier
 
@@ -1434,7 +1434,7 @@ From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more 
 - **`tls: true` now applies to `url`.** 1.28.0 and earlier ignored `tls` when `url` was set, so `url: redis://...` with `tls: true` connected in plain text. It now connects over TLS. If such a config points at a Redis without TLS, remove `tls: true`.
 - **A `url` that cannot be parsed fails at startup with `invalid redis url: ...`** instead of a panic. go-redis v9.24 also rejects values that never worked, such as a negative database number or a negative `pool_size`, `read_buffer_size` or `write_buffer_size`. The error does not include the URL, so the password does not appear in logs.
 
-Rolling back to 1.28.0 or earlier needs no change. Stored data is unchanged.
+Rolling back to 1.28.0 or earlier needs no change, except for `url: redis://...` with `tls: true`: 1.28.0 and earlier ignore `tls` there and connect in plain text (or fail to connect when Redis requires TLS). Before rolling back, change such a URL to `rediss://...`, which enables TLS on every version. Stored data is unchanged.
 
 ### Upgrading from 1.26.x or earlier
 
