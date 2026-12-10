@@ -16,10 +16,20 @@ type schemaWalk[S comparable] struct {
 	onPath map[S]bool
 	// budget は、あと何個のスキーマを展開してよいか。
 	budget int
+	// shallow は、展開できないスキーマの浅い解析（shallowFormSchema）の結果。展開数の上限に
+	// 達したあとで、同じ定義を参照するプロパティごとに解析し直さない。
+	shallow map[S]shallowSchema
+	// shallowBudget は、浅い解析があと何個のスキーマをたどってよいか（1 回の走査で共有する）。
+	shallowBudget int
 }
 
 func newSchemaWalk[S comparable]() *schemaWalk[S] {
-	return &schemaWalk[S]{onPath: map[S]bool{}, budget: maxSchemaWalkNodes}
+	return &schemaWalk[S]{
+		onPath:        map[S]bool{},
+		budget:        maxSchemaWalkNodes,
+		shallow:       map[S]shallowSchema{},
+		shallowBudget: maxSchemaWalkNodes,
+	}
 }
 
 // enter は s を展開してよいかを返す。s が経路上にある（循環参照）か、上限に達していれば false。

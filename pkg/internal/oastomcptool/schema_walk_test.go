@@ -3,12 +3,10 @@ package oastomcptool
 import (
 	"fmt"
 	"net/http"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/getkin/kin-openapi/openapi2"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -258,10 +256,7 @@ func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) 
 		require.Equal(t, want, got)
 		require.True(
 			t,
-			newFormParameterVisited(
-				binary,
-				&formParamWalk{schemaWalk: exhausted(), done: map[*openapi3.Schema]formParameter{}},
-			).isFile,
+			newFormParameter(binary).isFile(),
 			"the runtime file detection must agree with the published schema",
 		)
 	})
@@ -321,8 +316,7 @@ func findProperty(t *testing.T, v any, name string) map[string]any {
 	return found
 }
 
-// 共有 allOf を経路ごとに組み立て直すと、実行時の木だけが先に展開数の上限に達し、公開スキーマに
-// あるフィールドが実行時の木に無くなる。公開スキーマでファイル入力のフィールドは、実行時も
+// 同じ定義を何度も参照する allOf でも、公開スキーマでファイル入力のフィールドは、実行時も
 // ファイルとして扱われることを確認する。
 func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
 	const depth = 40
@@ -352,9 +346,9 @@ func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
 	finishesWithin(t, 10*time.Second, func() {
 		fp = newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
 	})
-	z, ok := fp.parameters["z"]
-	require.True(t, ok, "the runtime tree must contain z")
-	require.True(t, z.parameters["f"].isFile, "the runtime tree must treat z.f as a file")
+	z, ok := formChildren(fp, nil)["z"]
+	require.True(t, ok, "the runtime form fields must contain z")
+	require.True(t, formChild(z, "f").isFile(), "the runtime must treat z.f as a file")
 }
 
 // 展開数の上限に達したときの浅い表現でも、入れ子の allOf の型をたどる。型の手がかりが無い
@@ -377,8 +371,7 @@ func TestBuildFormPropertySchema_AtWalkBudget_NestedAllOfType(t *testing.T) {
 	require.NotContains(t, buildFormPropertySchemaVisited(oneOf, exhausted()), "type")
 }
 
-// 相互再帰するスキーマで、循環で打ち切った途中の結果を別の位置で使い回すと、公開スキーマには
-// あるファイル入力が実行時の木で欠ける。経路に依存する結果は使い回さないことを確認する。
+// 相互再帰するスキーマでも、公開スキーマが宣言するファイル入力を、実行時にファイルとして送る。
 func TestNewFormParameter_MutualRecursion_KeepsPublishedFiles(t *testing.T) {
 	spec := `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
 	  "/x":{"post":{"requestBody":{"content":{"multipart/form-data":{"schema":{"type":"object",
@@ -397,12 +390,11 @@ func TestNewFormParameter_MutualRecursion_KeepsPublishedFiles(t *testing.T) {
 		"the published schema declares y.a.g as a file")
 
 	fp := newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
-	require.True(t, fp.parameters["y"].parameters["a"].parameters["g"].isFile,
-		"the runtime tree must treat y.a.g as a file")
+	require.True(t, formChild(fp, "y", "a", "g").isFile(),
+		"the runtime must treat y.a.g as a file")
 }
 
-// 自己参照を含む定義を共有しても、自己参照は部分木の中で閉じるので結果を使い回せる
-// （作業が指数的に増えない）ことを確認する。
+// 自己参照を含む定義を何度も参照しても、子の項目は値に沿って引くので、作業が指数的に増えない。
 func TestNewFormParameter_SharedSelfReference_DoesNotExplode(t *testing.T) {
 	d0 := &openapi3.Schema{Type: &openapi3.Types{"object"}}
 	d0.Properties = openapi3.Schemas{
@@ -415,11 +407,19 @@ func TestNewFormParameter_SharedSelfReference_DoesNotExplode(t *testing.T) {
 		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref, ref}}
 	}
 
-	walk := newFormParamWalk()
-	var fp formParameter
-	finishesWithin(t, 10*time.Second, func() { fp = newFormParameterVisited(schema, walk) })
-	require.True(t, fp.parameters["f"].isFile)
-	require.Greater(t, walk.budget, maxSchemaWalkNodes-100, "each schema is built once")
+	finishesWithin(t, 10*time.Second, func() {
+		fp := newFormParameter(schema)
+		require.True(t, formChild(fp, "f").isFile())
+		require.True(t, formChild(fp, "self", "self", "f").isFile())
+	})
+}
+
+// formChild は、p から keys の順に子の項目をたどる（判別子は使わない）。
+func formChild(p formParameter, keys ...string) formParameter {
+	for _, key := range keys {
+		p = formChildren(p, nil)[key]
+	}
+	return p
 }
 
 // allOfChain は、D<i> の allOf が D<i-1> を参照し、各段が固有の文字列プロパティ p<i> を持つ連鎖を
@@ -453,32 +453,21 @@ func chain(kind string, depth int) *openapi3.Schema {
 	return schema
 }
 
-// 長い連鎖でも、使い回すために保持する結果の要素数が段数の二乗にならず、最上段の結果は
-// すべてのプロパティを持つ（公開スキーマが公開するフォーム項目が実行時の木から欠けない）。
-func TestNewFormParameter_LongChain_BoundsRetainedEntriesAndKeepsProperties(t *testing.T) {
-	const depth = 3000 // 展開数の上限の内側（スキーマ 3000 個と葉 1 個）
+// 長い連鎖でも、最上段の子の項目はすべてのプロパティを持つ（公開スキーマが公開するフォーム
+// 項目が実行時に欠けない）。
+func TestNewFormParameter_LongChain_KeepsProperties(t *testing.T) {
+	const depth = 3000
 	for _, kind := range []string{"allOf", "oneOf"} {
 		t.Run(kind, func(t *testing.T) {
-			walk := newFormParamWalk()
-			var fp formParameter
-			finishesWithin(
-				t,
-				10*time.Second,
-				func() { fp = newFormParameterVisited(chain(kind, depth), walk) },
-			)
-
-			retained := 0
-			for _, done := range walk.done {
-				retained += len(done.parameters)
-			}
-			require.LessOrEqual(t, retained, maxFormParamCachedEntries)
-			require.Len(t, fp.parameters, depth)
+			finishesWithin(t, 10*time.Second, func() {
+				require.Len(t, formChildren(newFormParameter(chain(kind, depth)), nil), depth)
+			})
 		})
 	}
 }
 
 // 共有ブランチの定義の上書きは、ブランチを組み立てて重ねていたときと同じ結果になり、公開
-// スキーマと実行時の木でファイル入力の判定がそろう。
+// スキーマと実行時でファイル入力の判定がそろう。
 //
 //	root   = {x: binary, allOf: [shared, B]}
 //	shared = {x: binary}
@@ -510,8 +499,8 @@ func TestAllOf_SharedBranchOverride_KeepsFileField(t *testing.T) {
 		"the published schema declares x as a file")
 	require.True(
 		t,
-		newFormParameter(root).parameters["x"].isFile,
-		"the runtime tree treats x as a file",
+		formChild(newFormParameter(root), "x").isFile(),
+		"the runtime treats x as a file",
 	)
 }
 
@@ -558,75 +547,72 @@ func TestMergeAllOf_Precedence(t *testing.T) {
 	require.Nil(t, merged.AllOf)
 }
 
-// retainedEntries は、done からたどれる formParameters の map の要素数を、同じ map を 1 度だけ
-// 数えて返す（親が参照する子の map も含む）。
-func retainedEntries(done map[*openapi3.Schema]formParameter) int {
-	seen := map[unsafe.Pointer]bool{}
-	total := 0
-	var stack []formParameters
-	push := func(m formParameters) {
-		if m == nil {
-			return
-		}
-		ptr := reflect.ValueOf(m).UnsafePointer()
-		if !seen[ptr] {
-			seen[ptr] = true
-			stack = append(stack, m)
-		}
-	}
-	for _, fp := range done {
-		push(fp.parameters)
-		for _, b := range fp.discriminatorBranches {
-			push(b)
-		}
-	}
-	for len(stack) > 0 {
-		m := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		total += len(m)
-		for _, child := range m {
-			push(child.parameters)
-			for _, b := range child.discriminatorBranches {
-				push(b)
-			}
-		}
-	}
-	return total
-}
-
-// 保持する要素数の上限には、親が参照する子の map も含める。上限を埋めたあとで、使い回せない
-// 大きな共有スキーマ C を多くの親が参照しても、親ごとに組み立て直した C の map を done 経由で
-// 保持し続けない。
-func TestNewFormParameter_CacheBound_CountsChildMaps(t *testing.T) {
+// allOf に長い oneOf の連鎖と長い allOf の連鎖があっても、公開スキーマが宣言するファイル入力は、
+// 実行時にファイルとして送る（実行時の子の項目には展開数の上限が無い）。
+func TestNewFormParameter_AfterLargeSchemas_KeepsFileField(t *testing.T) {
 	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
-	shared := &openapi3.Schema{Properties: openapi3.Schemas{}}
-	for i := range 2000 {
-		shared.Properties[fmt.Sprintf("c%04d", i)] = &openapi3.SchemaRef{Value: str}
-	}
-	root := &openapi3.Schema{Properties: openapi3.Schemas{
-		// 名前順で最初にたどり、保持する要素数の上限をほぼ埋める。
-		"a": {Value: chain("oneOf", 630)},
-	}}
-	for i := range 1000 {
-		parent := &openapi3.Schema{Properties: openapi3.Schemas{"c": {Value: shared}}}
-		root.Properties[fmt.Sprintf("p%04d", i)] = &openapi3.SchemaRef{Value: parent}
+	root := &openapi3.Schema{
+		Type:  &openapi3.Types{"object"},
+		AllOf: openapi3.SchemaRefs{{Value: chain("oneOf", 630)}, {Value: allOfChain(2000)}},
+		Properties: openapi3.Schemas{
+			"z": {Value: &openapi3.Schema{
+				Type: &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{
+					"f": {Value: &openapi3.Schema{Type: str.Type, Format: "binary"}},
+				},
+			}},
+		},
 	}
 
-	walk := newFormParamWalk()
-	var fp formParameter
-	finishesWithin(t, 20*time.Second, func() { fp = newFormParameterVisited(root, walk) })
-
-	require.LessOrEqual(t, retainedEntries(walk.done), maxFormParamCachedEntries)
-	require.Len(
+	publishedZ := buildFormPropertySchema(root)["properties"].(map[string]any)["z"].(map[string]any)
+	publishedF := publishedZ["properties"].(map[string]any)["f"].(map[string]any)
+	require.Equal(
 		t,
-		fp.parameters["p0999"].parameters["c"].parameters,
-		2000,
-		"results are not truncated",
+		true,
+		publishedF["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares z.f as a file",
 	)
+
+	finishesWithin(t, 10*time.Second, func() {
+		require.True(t, formChild(newFormParameter(root), "z", "f").isFile(),
+			"the runtime treats z.f as a file")
+	})
 }
 
-// 実行時の allOf の展開は、処理中の祖先へ戻る allOf をたどらない（ブランチを組み立てていたとき
-// と同じ）。祖先の通常の定義が、公開スキーマでファイル入力として宣言するフィールドを上書きしない。
+// 公開スキーマが循環参照で展開を止めた位置でも、実行時は spec の定義どおりに子の項目を引く。
+//
+//	root = {x: A, y: B}
+//	A    = {b: B}
+//	B    = {a: A, f: binary}
+//
+// 公開スキーマは y.a.b で展開を止める（浅い表現）。実行時は、y.a.b.f を spec の定義どおり
+// ファイルとして送る。公開スキーマが展開する位置（x.b.f）は、公開スキーマと同じくファイル。
+func TestFormChildren_BeyondPublishedCycleCut_FollowsSpec(t *testing.T) {
+	a := &openapi3.Schema{Type: &openapi3.Types{"object"}}
+	b := &openapi3.Schema{Type: &openapi3.Types{"object"}}
+	a.Properties = openapi3.Schemas{"b": {Value: b}}
+	b.Properties = openapi3.Schemas{
+		"a": {Value: a},
+		"f": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}},
+	}
+	root := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"x": {Value: a}, "y": {Value: b}},
+	}
+
+	published := buildFormPropertySchema(root)["properties"].(map[string]any)
+	xbf := published["x"].(map[string]any)["properties"].(map[string]any)["b"].(map[string]any)["properties"].(map[string]any)["f"].(map[string]any)
+	require.Equal(t, true, xbf["_meta"].(map[string]any)["manifold"].(map[string]any)["file"])
+	yab := published["y"].(map[string]any)["properties"].(map[string]any)["a"].(map[string]any)["properties"].(map[string]any)["b"].(map[string]any)
+	require.NotContains(t, yab, "properties", "the published schema stops at the cycle")
+
+	fp := newFormParameter(root)
+	require.True(t, formChild(fp, "x", "b", "f").isFile())
+	require.True(t, formChild(fp, "y", "a", "b", "f").isFile())
+}
+
+// 実行時の子の項目は、公開スキーマと同じく mergeAllOf で allOf を併合して引く。allOf が祖先へ
+// 戻っても、祖先の通常の定義が、公開スキーマでファイル入力として宣言するフィールドを上書きしない。
 //
 //	A = {allOf: [C], y: string, z: B}
 //	B = {allOf: [C, A]}
@@ -655,6 +641,61 @@ func TestNewFormParameter_AllOfBackToAncestor_KeepsFileField(t *testing.T) {
 		"the published schema declares z.y as a file",
 	)
 
-	require.True(t, newFormParameter(a).parameters["z"].parameters["y"].isFile,
-		"the runtime tree treats z.y as a file")
+	require.True(t, formChild(newFormParameter(a), "z", "y").isFile(),
+		"the runtime treats z.y as a file")
+}
+
+// 展開数の上限に達して oneOf のブランチが浅い表現になると、ブランチを区別する制約が欠ける。
+// oneOf のままだと、どの値も合わなくなるので、anyOf に緩める。上限に達しなければ oneOf のまま。
+func TestBuildInputSchema_OneOfAtWalkBudget_StaysSatisfiable(t *testing.T) {
+	branches := `"oneOf":[
+	  {"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["A"]}}},
+	  {"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["B"]}}}]`
+	build := func(fill int) map[string]any {
+		props := make([]string, 0, fill)
+		for i := range fill {
+			props = append(props, fmt.Sprintf(`"s%05d":{"type":"string"}`, i))
+		}
+		spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+		  "/x":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object",
+		    "required":["z"],"properties":{"a":{"type":"object","properties":{%s}},"z":{%s}}}}}},
+		  "responses":{"200":{"description":"ok"}}}}}}`, strings.Join(props, ","), branches)
+		doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+		require.NoError(t, err)
+		return findProperty(t, BuildInputSchema(doc.Paths.Find("/x").Post), "z")
+	}
+
+	// a とその子で maxSchemaWalkNodes-1 個、z で最後の 1 個を使い切る。
+	z := build(maxSchemaWalkNodes - 2)
+	require.NotContains(t, z, "oneOf")
+	require.Len(t, z["anyOf"], 2)
+
+	z = build(10)
+	require.NotContains(t, z, "anyOf")
+	require.Len(t, z["oneOf"], 2)
+}
+
+// 展開数の上限に達したあと、別々のプロパティが同じ長い allOf の連鎖を参照しても、浅い解析で
+// 連鎖をたどる数は、1 回の走査で合わせて上限までにする。同じスキーマの解析は使い回す。
+func TestBuildFormPropertySchema_ShallowAfterWalkBudget_Bounded(t *testing.T) {
+	shared := allOfChain(maxSchemaWalkNodes)
+	walk := newSchemaWalk[*openapi3.Schema]()
+	walk.budget = 0
+
+	for range 1000 {
+		buildFormPropertySchemaVisited(shared, walk)
+	}
+	require.Len(t, walk.shallow, 1, "the same schema is analyzed once")
+
+	wrappers := 1000
+	finishesWithin(t, 5*time.Second, func() {
+		for range wrappers {
+			wrapper := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: shared}}}
+			got := buildFormPropertySchemaVisited(wrapper, walk)
+			require.NotEqual(t, "string", got["type"],
+				"a truncated analysis does not guess a type")
+		}
+	})
+	require.GreaterOrEqual(t, walk.shallowBudget, -wrappers,
+		"at most one schema per call after the shared limit is used up")
 }

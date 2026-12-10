@@ -2056,11 +2056,11 @@ func TestExtractParameters_Multipart_NestedFileAndAllOf(t *testing.T) {
 	extracted := extractParameters(op)
 	require.True(t, extracted.isMultipart)
 
-	require.True(t, extracted.formParams["file"].isFile)
-	require.True(t, extracted.formParams["files"].isFile)
-	require.False(t, extracted.formParams["metadata"].isFile)
-	require.True(t, extracted.formParams["metadata"].parameters["thumbnail"].isFile)
-	require.True(t, extracted.formParams["doc"].parameters["attachment"].isFile)
+	require.True(t, extracted.formParams["file"].isFile())
+	require.True(t, extracted.formParams["files"].isFile())
+	require.False(t, extracted.formParams["metadata"].isFile())
+	require.True(t, formChild(extracted.formParams["metadata"], "thumbnail").isFile())
+	require.True(t, formChild(extracted.formParams["doc"], "attachment").isFile())
 }
 
 // --- CreateToolFunction（multipart データの書き込み） ---
@@ -3848,8 +3848,8 @@ func TestNewFormParameter_SelfReferentialSchema(t *testing.T) {
 	require.NotPanics(t, func() {
 		fp = newFormParameter(node)
 	})
-	require.Contains(t, fp.parameters, "name")
-	require.Contains(t, fp.parameters, "children")
+	require.Contains(t, formChildren(fp, nil), "name")
+	require.Contains(t, formChildren(fp, nil), "children")
 }
 
 func TestNewFormParameter_MutuallyReferentialSchema(t *testing.T) {
@@ -3859,8 +3859,8 @@ func TestNewFormParameter_MutuallyReferentialSchema(t *testing.T) {
 	require.NotPanics(t, func() {
 		fp = newFormParameter(a)
 	})
-	require.Contains(t, fp.parameters, "name")
-	require.Contains(t, fp.parameters, "b")
+	require.Contains(t, formChildren(fp, nil), "name")
+	require.Contains(t, formChildren(fp, nil), "b")
 }
 
 func TestBuildInputSchema_SelfReferentialSchema_ViaMultipart(t *testing.T) {

@@ -381,7 +381,9 @@ func extractParametersSwagger(
 			bodyParams = append(bodyParams, name)
 			// 実行時に JSON ボディを解決（binary 値の読み込み・サニタイズ済みプロパティ名の
 			// 復元）するための formParameter ツリー。OpenAPI 3 の bodyFormParam と同じ形。
-			if conv := swaggerBodyV3Schema(p, spec); conv != nil {
+			// 子の項目を持つときだけ使う（OpenAPI 3 の extractParameters と同じ）。
+			if conv := swaggerBodyV3Schema(p, spec); conv != nil &&
+				len(formSchemaChildren(conv)) > 0 {
 				bodyFormParam = newFormParameter(conv)
 			}
 		case "formData":
@@ -392,7 +394,7 @@ func extractParametersSwagger(
 				collectionFormats[name] = p.CollectionFormat
 			}
 			// type: file requires multipart/form-data
-			if param.isFile {
+			if param.isFile() {
 				isMultipart = true
 			}
 		}
@@ -656,7 +658,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 						}
 						field_name := param.originalName
 						values := []any{v}
-						if !param.isFile {
+						if !param.isFile() {
 							values = swaggerCollectionValues(
 								v, extractParameter.collectionFormats[param_name],
 							)
@@ -740,7 +742,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 			}
 
 			if json_body != nil {
-				if len(extractParameter.bodyFormParam.parameters) > 0 {
+				if extractParameter.bodyFormParam.schema != nil {
 					resolved, err := normalizeJSONBody(
 						ctx,
 						"body",
