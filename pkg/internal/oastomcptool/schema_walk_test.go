@@ -147,3 +147,55 @@ func TestBuildFormPropertySchema_StopsAtWalkBudget(t *testing.T) {
 	require.NotContains(t, b, "properties", "a property past the budget is not expanded")
 	require.Zero(t, walk.budget)
 }
+
+// countSchemaNodes は入力スキーマ（map の入れ子）に含まれるスキーマ（"type" を持つ map）の数を数える。
+func countSchemaNodes(v any) int {
+	switch x := v.(type) {
+	case map[string]any:
+		n := 0
+		if _, ok := x["type"]; ok {
+			n = 1
+		}
+		for _, c := range x {
+			n += countSchemaNodes(c)
+		}
+		return n
+	case []any:
+		n := 0
+		for _, c := range x {
+			n += countSchemaNodes(c)
+		}
+		return n
+	}
+	return 0
+}
+
+// ボディの多くのプロパティが同じ定義を参照し、その定義も多くのプロパティを持つ spec。
+// 展開上限をプロパティごとに数え直したり、葉のフィールドを数えなかったりすると、入力スキーマと
+// ボディの説明が掛け算で大きくなる。
+func TestBuildInputSchema_WideSharedRefs_Bounded(t *testing.T) {
+	const n = 1000
+	var root, shared strings.Builder
+	for i := range n {
+		if i > 0 {
+			root.WriteString(",")
+			shared.WriteString(",")
+		}
+		fmt.Fprintf(&root, `"p%d":{"$ref":"#/components/schemas/B"}`, i)
+		fmt.Fprintf(&shared, `"q%d":{"type":"string"}`, i)
+	}
+	spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+	  "/x":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/R"}}}},
+	  "responses":{"200":{"description":"ok"}}}}
+	},"components":{"schemas":{
+	  "R":{"type":"object","properties":{%s}},
+	  "B":{"type":"object","properties":{%s}}}}}`, root.String(), shared.String())
+	doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+	require.NoError(t, err)
+
+	schema := BuildInputSchema(doc.Paths.Find("/x").Post)
+	body := schema["properties"].(map[string]any)["body"].(map[string]any)
+	// 展開した数（上限）に、上限に達したあとの浅い表現（プロパティごとに 1 つ）を足した程度に収まる。
+	require.Less(t, countSchemaNodes(body["properties"]), maxSchemaWalkNodes+2*n)
+	require.Less(t, strings.Count(body["description"].(string), "("), 2*maxSchemaWalkNodes)
+}

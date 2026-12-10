@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -987,4 +988,162 @@ func TestReverseGateway_CallTimeout_ReturnsToolError(t *testing.T) {
 	text, ok := result.Content[0].(*mcp.TextContent)
 	require.True(t, ok)
 	require.Contains(t, text.Text, "did not respond within 100ms")
+}
+
+// appUpWithListHook connects a fake tab whose tools/list goes through hook
+// (call is 1 for the first tools/list) and returns HandleAppUp's error.
+func appUpWithListHook(
+	t *testing.T,
+	gateway *ReverseGateway,
+	binding domainedge.Binding,
+	hook func(ctx context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error),
+) error {
+	t.Helper()
+	toGateway := make(chan json.RawMessage, 16)
+	toPage := make(chan json.RawMessage, 16)
+
+	page := mcp.NewServer(&mcp.Implementation{Name: "page", Version: "0.0.1"}, nil)
+	page.AddTool(
+		&mcp.Tool{Name: "read_dom", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+	var listCalls atomic.Int32
+	page.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/list" {
+				return next(ctx, method, req)
+			}
+			return hook(ctx, listCalls.Add(1), page, func() (mcp.Result, error) {
+				return next(ctx, method, req)
+			})
+		}
+	})
+	pageTransport := &EdgeTransport{
+		Origin:     binding.Origin,
+		AppSession: binding.AppSession,
+		Sender:     &bridgedFrameSender{peerIncoming: toGateway},
+		Incoming:   toPage,
+	}
+	_, err := page.Connect(t.Context(), pageTransport, nil)
+	require.NoError(t, err)
+
+	return gateway.HandleAppUp(
+		t.Context(),
+		[]domainedge.IdentityKey{binding.IdentityKey},
+		binding.Origin,
+		binding.AppSession,
+		binding.ConnID,
+		&bridgedFrameSender{peerIncoming: toPage},
+		toGateway,
+	)
+}
+
+func addedTool() (*mcp.Tool, mcp.ToolHandler) {
+	return &mcp.Tool{Name: "added", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		}
+}
+
+func listUserServerTools(t *testing.T, gateway *ReverseGateway) []string {
+	t.Helper()
+	srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
+	require.NoError(t, err)
+	callerTransport, serverTransport := mcp.NewInMemoryTransports()
+	_, err = srv.Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "0.0.1"}, nil).
+		Connect(t.Context(), callerTransport, nil)
+	require.NoError(t, err)
+	defer session.Close() //nolint: errcheck
+	list, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	names := make([]string, 0, len(list.Tools))
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// A tools/list_changed that arrives while the initial tools/list is still
+// pending must not publish the new connection's catalog: if the initial
+// tools/list then times out, the connection is closed and never bound.
+func TestReverseGateway_HandleAppUp_ListChangedDuringInit_NotPublishedOnFailure(t *testing.T) {
+	servers := staticReverseServers()
+	servers["app1"].CallTimeout = 300 * time.Millisecond
+	gateway := newTestReverseGateway(t, servers, staticEdgeConfig())
+	gateway.Init(t.Context())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	key := userServerKey(binding.IdentityKey, binding.Origin)
+	before, ok := gateway.lookupUserServer(key)
+	require.True(t, ok)
+
+	var laterCalls atomic.Int32
+	err := appUpWithListHook(
+		t,
+		gateway,
+		binding,
+		func(ctx context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+			if call == 1 {
+				// The tab announces a change, then never answers the initial tools/list.
+				page.AddTool(addedTool())
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			laterCalls.Add(1)
+			return next()
+		},
+	)
+	require.Error(t, err)
+
+	after, _ := gateway.lookupUserServer(key)
+	require.Same(
+		t,
+		before,
+		after,
+		"the catalog must not be replaced by a connection that was never bound",
+	)
+	require.Zero(t, laterCalls.Load(), "no tools/list may be sent for the change before binding")
+}
+
+// A tools/list_changed that arrives during app.up is replayed once binding has
+// succeeded, so a change the initial tools/list missed still shows up.
+func TestReverseGateway_HandleAppUp_ListChangedDuringInit_ReplayedAfterBinding(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	gateway.Init(t.Context())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+
+	err := appUpWithListHook(
+		t,
+		gateway,
+		binding,
+		func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+			if call != 1 {
+				return next()
+			}
+			// Answer the initial tools/list with the list from before the change,
+			// and let the change notification arrive before app.up finishes.
+			stale, err := next()
+			page.AddTool(addedTool())
+			time.Sleep(100 * time.Millisecond)
+			return stale, err
+		},
+	)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), "added")
+	}, 2*time.Second, 10*time.Millisecond, "the change during app.up must be reflected after binding")
 }

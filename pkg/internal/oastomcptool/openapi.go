@@ -882,6 +882,8 @@ func (v openapiFieldsView) describeNested() string {
 	return describeSchemaFieldsOpenapiVisited(v.schema, v.visited)
 }
 
+func (v openapiFieldsView) spend() bool { return v.visited.spend() }
+
 // schemaFieldsView は describeSchemaFields が読むスキーマの中立なビュー。OpenAPI 3.x と
 // Swagger 2.x ではスキーマの型・$ref の解決方法・allOf の扱いが異なるため、その差を
 // アダプタ（openapiFieldsView / swaggerFieldsView）に閉じ込め、要約の組み立ては 1 つにする。
@@ -898,6 +900,8 @@ type schemaFieldsView interface {
 	// describeNested はこのスキーマのフィールド要約を再帰的に作る。循環参照で再訪した
 	// スキーマなど、要約できない場合は空文字列を返す。
 	describeNested() string
+	// spend は展開上限（maxSchemaWalkNodes）から 1 つ使う。上限に達していれば false。
+	spend() bool
 }
 
 // describeSchemaFields は schema のプロパティを名前順に並べ、"; " 区切りのフィールド要約を
@@ -918,6 +922,11 @@ func describeSchemaFields(schema schemaFieldsView) string {
 
 	parts := make([]string, 0, len(fieldNames))
 	for _, name := range fieldNames {
+		// 葉のフィールドも展開上限に数える。同じ定義を多くの位置から参照する spec で、要約の
+		// 文字列そのものが掛け算で大きくならないようにする。上限に達したら残りは載せない。
+		if !schema.spend() {
+			break
+		}
 		prop, ok := schema.property(name)
 		if !ok {
 			continue
@@ -995,6 +1004,9 @@ func build_body_description_openapi(base_desc string, schema *openapi3.Schema) s
 func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: gocyclo
 	properties := map[string]any{}
 	required := []string{}
+	// ボディのプロパティは 1 つの展開上限（maxSchemaWalkNodes）を共有する。プロパティごとに
+	// 上限を数え直すと、同じ定義を参照するプロパティが多い spec で作業が掛け算で増える。
+	walk := newSchemaWalk[*openapi3.Schema]()
 
 	for _, paramRef := range operation.Parameters {
 		p := paramRef.Value
@@ -1034,12 +1046,13 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 			}
 			bodyProps := map[string]any{}
 			bodyRequired := []string{}
-			for propName, propRef := range schema.Properties {
+			for _, propName := range slices.Sorted(maps.Keys(schema.Properties)) {
+				propRef := schema.Properties[propName]
 				if propRef == nil || propRef.Value == nil {
 					continue
 				}
 				name := sanitizeParamName(propName)
-				bodyProps[name] = buildFormPropertySchema(propRef.Value)
+				bodyProps[name] = buildFormPropertySchemaVisited(propRef.Value, walk)
 				if schemaRequired[propName] {
 					bodyRequired = append(bodyRequired, name)
 				}
@@ -1074,12 +1087,13 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 					schemaRequired[r] = true
 				}
 				formRequired := []string{}
-				for propName, propRef := range formSchema.Properties {
+				for _, propName := range slices.Sorted(maps.Keys(formSchema.Properties)) {
+					propRef := formSchema.Properties[propName]
 					if propRef == nil || propRef.Value == nil {
 						continue
 					}
 					name := sanitizeParamName(propName)
-					properties[name] = buildFormPropertySchema(propRef.Value)
+					properties[name] = buildFormPropertySchemaVisited(propRef.Value, walk)
 					if schemaRequired[propName] {
 						formRequired = append(formRequired, name)
 					}

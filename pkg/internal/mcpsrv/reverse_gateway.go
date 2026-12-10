@@ -174,49 +174,59 @@ func (g *ReverseGateway) HandleAppUp(
 		Incoming:   incoming,
 	}
 
+	bindings := make([]domainedge.Binding, 0, len(identityKeys))
+	for _, identityKey := range identityKeys {
+		bindings = append(bindings, domainedge.Binding{
+			IdentityKey: identityKey,
+			Origin:      origin,
+			AppSession:  appSession,
+			ConnID:      connID,
+		})
+	}
+
 	// ToolListChangedHandler runs on the SDK's read goroutine and can fire
 	// before client.Connect below returns (e.g. the page sends
 	// notifications/tools/list_changed right after initialize); guard session
 	// with a mutex instead of relying on happens-before across goroutines.
+	//
+	// session stays nil until every identityKey is bound to this connection.
+	// A list change before that only sets changedBeforeBound: rebuilding then
+	// would publish this connection's catalog while the registry may still
+	// point at the previous one (and keep it there if the initial tools/list
+	// below fails), so the rebuild is replayed once binding has succeeded.
 	var (
-		sessionMu sync.Mutex
-		session   *mcp.ClientSession
+		sessionMu          sync.Mutex
+		session            *mcp.ClientSession
+		changedBeforeBound bool
 	)
-	currentSession := func() *mcp.ClientSession {
-		sessionMu.Lock()
-		defer sessionMu.Unlock()
-		return session
+	rebuild := func(ctx context.Context, live *mcp.ClientSession) {
+		// Runs outside middleware.Recover (on the SDK's read goroutine, or after
+		// binding): a panic here (e.g. from a tab-supplied tool definition the
+		// SDK rejects) would otherwise terminate the whole gateway process.
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "reverse tool server rebuild panicked",
+					slog.String("origin", origin), slog.Any("panic", r),
+					slog.String("stack", string(debug.Stack())))
+			}
+		}()
+		if err := g.rebuildSessionServers(ctx, srvCfg.Name, bindings, live); err != nil {
+			slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
+				slog.String("origin", origin), slog.Any("error", err))
+		}
 	}
 	client := mcp.NewClient(
 		&mcp.Implementation{Name: "manifold", Version: version.Version},
 		&mcp.ClientOptions{
 			ToolListChangedHandler: func(ctx context.Context, _ *mcp.ToolListChangedRequest) {
-				// Runs on the SDK's read goroutine, outside middleware.Recover: a
-				// panic here (e.g. from a tab-supplied tool definition the SDK
-				// rejects) would otherwise terminate the whole gateway process.
-				defer func() {
-					if r := recover(); r != nil {
-						slog.ErrorContext(ctx, "reverse tool server rebuild panicked",
-							slog.String("origin", origin), slog.Any("panic", r),
-							slog.String("stack", string(debug.Stack())))
-					}
-				}()
-				live := currentSession()
+				sessionMu.Lock()
+				live := session
 				if live == nil {
-					return
+					changedBeforeBound = true
 				}
-				bindings := make([]domainedge.Binding, 0, len(identityKeys))
-				for _, identityKey := range identityKeys {
-					bindings = append(bindings, domainedge.Binding{
-						IdentityKey: identityKey,
-						Origin:      origin,
-						AppSession:  appSession,
-						ConnID:      connID,
-					})
-				}
-				if err := g.rebuildSessionServers(ctx, srvCfg.Name, bindings, live); err != nil {
-					slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
-						slog.String("origin", origin), slog.Any("error", err))
+				sessionMu.Unlock()
+				if live != nil {
+					rebuild(ctx, live)
 				}
 			},
 		},
@@ -243,24 +253,11 @@ func (g *ReverseGateway) HandleAppUp(
 			slog.String("stack", string(debug.Stack())))
 		rErr = fmt.Errorf("initialize tool server for app %s: internal error", origin)
 	}()
-	sessionMu.Lock()
-	session = connected
-	sessionMu.Unlock()
-
 	// Two passes: build and publish every identityKey's server before binding
 	// any of them, so a failure (e.g. tools/list timing out) leaves both the
 	// registry and the published catalogs untouched instead of some
 	// identityKeys bound to, or advertising the tools of, a connection the
 	// other branch is about to close.
-	bindings := make([]domainedge.Binding, 0, len(identityKeys))
-	for _, identityKey := range identityKeys {
-		bindings = append(bindings, domainedge.Binding{
-			IdentityKey: identityKey,
-			Origin:      origin,
-			AppSession:  appSession,
-			ConnID:      connID,
-		})
-	}
 	if err := g.rebuildSessionServers(ctx, srvCfg.Name, bindings, connected); err != nil {
 		connected.Close()
 		return fmt.Errorf("initialize tool server for app %s: %w", origin, err)
@@ -271,6 +268,15 @@ func (g *ReverseGateway) HandleAppUp(
 		if hadPrevious {
 			closeSessionHandle(previous)
 		}
+	}
+
+	sessionMu.Lock()
+	session = connected
+	replay := changedBeforeBound
+	sessionMu.Unlock()
+	if replay {
+		// The tab's list may have changed after the tools/list above was answered.
+		rebuild(ctx, connected)
 	}
 	return nil
 }

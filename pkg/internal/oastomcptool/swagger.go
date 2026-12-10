@@ -469,6 +469,8 @@ func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)
 }
 
+func (v swaggerFieldsView) spend() bool { return v.visited.spend() }
+
 // buildBodyDescriptionSwagger constructs a detailed description for a Swagger 2.x body parameter.
 func buildBodyDescriptionSwagger(
 	base_desc string,
@@ -493,6 +495,8 @@ func BuildInputSchemaSwagger(
 ) map[string]any {
 	properties := map[string]any{}
 	required := []string{}
+	// ボディと formData のプロパティは 1 つの展開上限を共有する（BuildInputSchema と同じ）。
+	walk := newSchemaWalk[*openapi3.Schema]()
 
 	merged := mergeSwaggerParams(operation, pathItemParams, spec)
 	for _, p := range merged {
@@ -515,12 +519,14 @@ func BuildInputSchemaSwagger(
 					if len(conv.AllOf) > 0 {
 						conv = mergeAllOf(conv)
 					}
-					for propName, propRef := range conv.Properties {
+					for _, propName := range slices.Sorted(maps.Keys(conv.Properties)) {
+						propRef := conv.Properties[propName]
 						if propRef == nil || propRef.Value == nil {
 							continue
 						}
-						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchema(
+						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchemaVisited(
 							propRef.Value,
+							walk,
 						)
 						if slices.Contains(conv.Required, propName) {
 							bodyRequired = append(bodyRequired, sanitizeParamName(propName))
@@ -545,7 +551,10 @@ func BuildInputSchemaSwagger(
 		} else if p.In == "formData" {
 			// formData は OpenAPI 3 のフォームプロパティと同じ buildFormPropertySchema で組み立てる
 			// （type: file は binaryFieldMCPSchema、配列は items、enum も反映される）。
-			properties[name] = buildFormPropertySchema(swaggerFormDataV3Schema(p, spec))
+			properties[name] = buildFormPropertySchemaVisited(
+				swaggerFormDataV3Schema(p, spec),
+				walk,
+			)
 		} else {
 			// Non-body: "type" is directly on the parameter.
 			paramType := schemaTypeStr(p.Type)

@@ -167,3 +167,50 @@ func TestResponseBinaryFieldsSwagger_SharedPropertyRefs_Bounded(t *testing.T) {
 		"a shallow field must survive the walk budget",
 	)
 }
+
+// ルートの多くのプロパティが同じ定義を参照し、その定義も多くのプロパティを持つ spec。
+// 取り出す数だけを数えると、登録する位置（キューと訪問記録）が掛け算で増える。
+func TestResponseBinaryFieldsSwagger_WideSharedRefs_BoundedRegistrations(t *testing.T) {
+	const n = 1000
+	var root, shared strings.Builder
+	for i := range n {
+		if i > 0 {
+			root.WriteString(",")
+			shared.WriteString(",")
+		}
+		fmt.Fprintf(&root, `"p%d":{"$ref":"#/definitions/B"}`, i)
+		fmt.Fprintf(&shared, `"q%d":{"type":"string"}`, i)
+	}
+	spec := fmt.Sprintf(
+		`{"swagger":"2.0","info":{"title":"t","version":"1"},"produces":["application/json"],
+	  "paths":{"/x":{"get":{"responses":{"200":{"description":"ok","schema":{"properties":{
+	    "file":{"type":"file"},%s}}}}}}},
+	  "definitions":{"B":{"type":"object","properties":{%s}}}}`,
+		root.String(),
+		shared.String(),
+	)
+	var doc openapi2.T
+	require.NoError(t, doc.UnmarshalJSON([]byte(spec)))
+
+	allocs := testing.AllocsPerRun(1, func() {
+		got := ResponseBinaryFieldsSwagger(doc.Paths["/x"].Get, &doc)
+		require.Equal(t, [][]string{{"file"}}, paths(got))
+	})
+	// 位置を n*n 個（100 万個）登録すると、割り当ては数百万回になる。
+	require.Less(t, allocs, float64(20*maxBinaryWalkVisits))
+}
+
+// 空文字のプロパティ名は、ルート（空のパス）とは別の位置として扱う。
+func TestResponseBinaryFieldsSwagger_EmptyPropertyName(t *testing.T) {
+	const spec = `{"swagger":"2.0","info":{"title":"t","version":"1"},
+	  "produces":["application/json","application/octet-stream"],
+	  "paths":{"/x":{"get":{"responses":{
+	    "200":{"description":"ok","schema":{"$ref":"#/definitions/F"}},
+	    "202":{"description":"ok","schema":{"properties":{"":{"$ref":"#/definitions/F"}}}}}}}},
+	  "definitions":{"F":{"type":"file"}}}`
+	var doc openapi2.T
+	require.NoError(t, doc.UnmarshalJSON([]byte(spec)))
+
+	got := ResponseBinaryFieldsSwagger(doc.Paths["/x"].Get, &doc)
+	require.Equal(t, [][]string{{""}}, paths(got))
+}

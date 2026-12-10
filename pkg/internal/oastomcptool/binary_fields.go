@@ -137,8 +137,9 @@ func appendSeg(path []string, seg string) []string {
 	return append(slices.Clone(path), seg)
 }
 
-// maxBinaryWalkVisits は、1 つの operation で binary フィールドを探すときに訪れる
-// （スキーマ, 位置）の上限。spec は外部から来る入力で、同じ定義を複数のプロパティから
+// maxBinaryWalkVisits は、1 つの operation で binary フィールドを探すときに登録する
+// （スキーマ, 位置）の上限。取り出す数ではなく登録する数で数えるので、キューと訪問記録の
+// 大きさもこの数に収まる。spec は外部から来る入力で、同じ定義を複数のプロパティから
 // 参照すると位置の数そのものが指数的に増える。上限に達したら、それまでに見つけた
 // 位置だけを返す（見つからなかったフィールドは base64 のまま返り、カタログの構築は止めない）。
 // 幅優先でたどるので、ルートに近いフィールドから先に見つかる。
@@ -177,17 +178,21 @@ type binaryWalkKey[S comparable] struct {
 // walkBinary は roots から幅優先でスキーマをたどり、binary フィールドの位置を返す。
 // 同じ（スキーマ, 位置）は 1 度しかたどらない（allOf で同じ定義を何度も参照する spec でも、
 // 探索量が経路の数ではなく位置の数で済む）。経路上に同じスキーマがあれば、循環参照として
-// それ以上たどらない。訪れる数は maxBinaryWalkVisits で打ち切る。
+// それ以上たどらない。登録する数は maxBinaryWalkVisits で打ち切る。
 func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryField {
 	var zero S
 	var fields []BinaryField
 	seen := map[binaryWalkKey[S]]bool{}
+	// nodes は node の結果。同じ定義を多くの位置から参照する spec で、プロパティの一覧を
+	// 位置ごとに作り直さないようにする。
+	nodes := map[S]binaryNode[S]{}
 	queue := make([]binaryWalkItem[S], 0, len(roots))
 	push := func(schema S, path []string, ancestors []S) {
-		if schema == zero || slices.Contains(ancestors, schema) {
+		if schema == zero || len(seen) >= maxBinaryWalkVisits ||
+			slices.Contains(ancestors, schema) {
 			return
 		}
-		key := binaryWalkKey[S]{schema: schema, path: strings.Join(path, "\x00/")}
+		key := binaryWalkKey[S]{schema: schema, path: binaryPathKey(path)}
 		if seen[key] {
 			return
 		}
@@ -197,12 +202,20 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 	for _, root := range roots {
 		push(root, nil, nil)
 	}
-	for visits := 0; len(queue) > 0 && visits < maxBinaryWalkVisits; visits++ {
+	for len(queue) > 0 {
 		item := queue[0]
 		queue = queue[1:]
-		n := node(item.schema)
+		n, ok := nodes[item.schema]
+		if !ok {
+			n = node(item.schema)
+			nodes[item.schema] = n
+		}
 		if n.binary {
 			fields = append(fields, BinaryField{Path: item.path, MediaType: n.mediaType})
+			continue
+		}
+		if len(seen) >= maxBinaryWalkVisits {
+			// もう登録できないので、子の位置は作らない（キューに残った位置だけを確かめる）。
 			continue
 		}
 		ancestors := append(slices.Clone(item.ancestors), item.schema)
@@ -217,6 +230,18 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 		}
 	}
 	return fields
+}
+
+// binaryPathKey は path を、区切りが曖昧にならない文字列にする（各セグメントの長さを前に付ける）。
+// 空のパス（ルート）と、空文字のプロパティ名 1 つのパスも区別する。
+func binaryPathKey(path []string) string {
+	var b strings.Builder
+	for _, seg := range path {
+		b.WriteString(strconv.Itoa(len(seg)))
+		b.WriteByte(':')
+		b.WriteString(seg)
+	}
+	return b.String()
 }
 
 func binaryNode3(schema *openapi3.Schema) binaryNode[*openapi3.Schema] {

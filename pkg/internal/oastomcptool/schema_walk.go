@@ -33,6 +33,15 @@ func (w *schemaWalk[S]) enter(s S) bool {
 	return true
 }
 
+// spend は、経路に積まずに展開上限から 1 つ使う（葉のフィールドなど）。上限に達していれば false。
+func (w *schemaWalk[S]) spend() bool {
+	if w.budget <= 0 {
+		return false
+	}
+	w.budget--
+	return true
+}
+
 func (w *schemaWalk[S]) leave(s S) {
 	delete(w.onPath, s)
 }
