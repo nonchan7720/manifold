@@ -3,6 +3,7 @@ package oastomcptool
 import (
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -334,9 +335,16 @@ func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
 	require.NoError(t, err)
 	op := doc.Paths.Find("/x").Post
 
-	published := findProperty(t, BuildInputSchema(op), "f")
-	require.Equal(t, true, published["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
-		"the published schema declares z.f as a file")
+	// D<i> も直下に binary の f を持つので、z を取ってからその f を見る。
+	publishedZ := findProperty(t, BuildInputSchema(op), "z")
+	publishedF, ok := publishedZ["properties"].(map[string]any)["f"].(map[string]any)
+	require.True(t, ok, "the published schema must contain z.f")
+	require.Equal(
+		t,
+		true,
+		publishedF["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares z.f as a file",
+	)
 
 	var fp formParameter
 	finishesWithin(t, 10*time.Second, func() {
@@ -410,4 +418,81 @@ func TestNewFormParameter_SharedSelfReference_DoesNotExplode(t *testing.T) {
 	finishesWithin(t, 10*time.Second, func() { fp = newFormParameterVisited(schema, walk) })
 	require.True(t, fp.parameters["f"].isFile)
 	require.Greater(t, walk.budget, maxSchemaWalkNodes-100, "each schema is built once")
+}
+
+// allOfChain は、D<i> の allOf が D<i-1> を参照し、各段が固有の文字列プロパティ p<i> を持つ連鎖を
+// 作り、最上段を返す。
+func allOfChain(depth int) *openapi3.Schema {
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	schema := &openapi3.Schema{Properties: openapi3.Schemas{"p0": {Value: str}}}
+	for i := 1; i < depth; i++ {
+		schema = &openapi3.Schema{
+			AllOf:      openapi3.SchemaRefs{{Value: schema}},
+			Properties: openapi3.Schemas{fmt.Sprintf("p%d", i): {Value: str}},
+		}
+	}
+	return schema
+}
+
+// allOf の長い連鎖で、使い回すために保持する結果の要素数が段数の二乗にならないことを確認する。
+func TestNewFormParameter_AllOfChain_BoundsRetainedEntries(t *testing.T) {
+	const depth = 3000 // 展開数の上限の内側（スキーマ 3000 個と葉 1 個）
+	walk := newFormParamWalk()
+	finishesWithin(t, 10*time.Second, func() { newFormParameterVisited(allOfChain(depth), walk) })
+
+	retained := 0
+	for _, fp := range walk.done {
+		retained += len(fp.parameters)
+	}
+	require.LessOrEqual(t, retained, maxFormParamEntries)
+}
+
+// 書き込める要素数の範囲に収まる連鎖は、すべてのプロパティを持つ。
+func TestNewFormParameter_AllOfChain_KeepsAllProperties(t *testing.T) {
+	const depth = 100
+	fp := newFormParameter(allOfChain(depth))
+	require.Len(t, fp.parameters, depth)
+}
+
+// allOf の長い連鎖でも、mergeAllOf が段ごとのマージ結果を作らず、すべてのプロパティを併合する
+// ことを確認する。
+func TestMergeAllOf_LongChain_LinearMemory(t *testing.T) {
+	const depth = 3000
+	schema := allOfChain(depth)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	merged := mergeAllOf(schema)
+	runtime.ReadMemStats(&after)
+
+	require.Len(t, merged.Properties, depth)
+	// 段ごとのマージ結果を保持すると、要素数は約 depth*(depth+1)/2（450 万）になり、数百 MB を
+	// 確保する。
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(16<<20))
+}
+
+// 共有ブランチの併合: ブランチの定義が自身の定義を上書きし、型は自身に無ければ最初に値を持つ
+// ブランチのものを使う（先行順）。
+func TestMergeAllOf_Precedence(t *testing.T) {
+	str := &openapi3.Types{"string"}
+	integer := &openapi3.Types{"integer"}
+	own := &openapi3.Schema{Type: str, Description: "own"}
+	fromA := &openapi3.Schema{Type: integer, Description: "a"}
+	fromB := &openapi3.Schema{Type: integer, Description: "b"}
+	shared := &openapi3.Schema{Properties: openapi3.Schemas{"x": {Value: fromB}}, Format: "shared"}
+	a := &openapi3.Schema{
+		AllOf:      openapi3.SchemaRefs{{Value: shared}},
+		Properties: openapi3.Schemas{"x": {Value: fromA}},
+		Format:     "a",
+	}
+	root := &openapi3.Schema{
+		AllOf:      openapi3.SchemaRefs{{Value: a}, {Value: shared}},
+		Properties: openapi3.Schemas{"x": {Value: own}},
+	}
+
+	merged := mergeAllOf(root)
+	// 先行順: root, a, shared（a の下）。2 つ目の shared は訪問済み。
+	require.Same(t, fromB, merged.Properties["x"].Value)
+	require.Equal(t, "a", merged.Format)
+	require.Nil(t, merged.AllOf)
 }

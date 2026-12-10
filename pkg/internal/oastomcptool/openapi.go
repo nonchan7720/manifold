@@ -270,7 +270,7 @@ type formParamWalk struct {
 	*schemaWalk[*openapi3.Schema]
 	// done は組み立て終えたスキーマの formParameter。共有参照（allOf で同じ定義を何度も参照する
 	// spec など）を経路ごとに組み立て直さず使い回す。経路ごとに組み立てると、共有ブランチを
-	// 1 度だけマージする公開スキーマ側（mergeAllOf）より先に展開数の上限に達し、公開した
+	// 1 度ずつしか訪れない公開スキーマ側（mergeAllOf）より先に展開数の上限に達し、公開した
 	// フィールドが実行時の木に無い（ファイルとして扱われない）ことが起きる。
 	// formParameter の map は組み立て後に書き換えないので、共有してよい。
 	//
@@ -283,7 +283,18 @@ type formParamWalk struct {
 	// 部分木のルートの深さ以上なら、その結果は経路に依存しない。展開数の上限で打ち切ったときは
 	// -1（どの結果も使い回さない。上限に達したあとは展開しないので、組み立て直しても軽い）。
 	low int
+	// entries は、formParameters にあと何個の要素を書き込んでよいか（maxFormParamEntries）。
+	entries int
 }
+
+// maxFormParamEntries は、1 回の newFormParameter が formParameters に書き込む要素数の上限。
+//
+// allOf / oneOf / anyOf / items は、子の formParameters を親へ書き写す。D<i> の allOf が D<i-1>
+// を参照する連鎖では、段ごとの結果がそれまでの段の要素をすべて持ち、done がそれを全段ぶん保持
+// するので、展開数の上限（maxSchemaWalkNodes）の内側でも要素数が段数の二乗で増える。書き込みの
+// 総数を抑えて、保持する量と作業量の両方を一定以下にする。上限に達したら、それ以降は書き込まず、
+// 結果も使い回さない（展開数の上限と同じく、ツールの登録は止めない）。
+const maxFormParamEntries = 20 * maxSchemaWalkNodes
 
 func newFormParamWalk() *formParamWalk {
 	return &formParamWalk{
@@ -291,11 +302,38 @@ func newFormParamWalk() *formParamWalk {
 		done:       map[*openapi3.Schema]formParameter{},
 		depth:      map[*openapi3.Schema]int{},
 		low:        math.MaxInt,
+		entries:    maxFormParamEntries,
 	}
 }
 
+// copyParameters は src の要素を dst へ書き写す。書き込める要素数（entries）が足りなければ
+// 何も書かず、以降の書き込みも止める。途中までの結果は使い回さない。
+func (w *formParamWalk) copyParameters(dst, src formParameters) {
+	if len(src) > w.entries {
+		w.exhaustEntries()
+		return
+	}
+	w.entries -= len(src)
+	maps.Copy(dst, src)
+}
+
+// putParameter は dst に 1 要素を書き込む。書き込める要素数が残っていなければ書かない。
+func (w *formParamWalk) putParameter(dst formParameters, name string, fp formParameter) {
+	if w.entries <= 0 {
+		w.exhaustEntries()
+		return
+	}
+	w.entries--
+	dst[name] = fp
+}
+
+func (w *formParamWalk) exhaustEntries() {
+	w.entries = 0
+	w.low = -1
+}
+
 // mergeFormParameterBranches は oneOf/anyOf の各ブランチを処理する。ブランチの formParameters は
-// 常に merged（呼び出し元の fp.parameters）へ maps.Copy でマージし、discriminator が無い場合や
+// 常に merged（呼び出し元の fp.parameters）へ書き写し、discriminator が無い場合や
 // ブランチの判別子の値を特定できない場合のフォールバックとして使えるようにする。加えて
 // discriminator があれば、判別子プロパティの値（discriminatorConstValue が返す const 相当の値。
 // mapping 優先、無ければブランチ側の enum 単一値）ごとにそのブランチの formParameters を
@@ -311,7 +349,7 @@ func mergeFormParameterBranches(
 			continue
 		}
 		branch := newFormParameterVisited(ref.Value, visited)
-		maps.Copy(merged, branch.parameters)
+		visited.copyParameters(merged, branch.parameters)
 		if branch.isFile {
 			isFile = true
 		}
@@ -381,7 +419,7 @@ func newFormParameterVisited(
 			continue
 		}
 		branch := newFormParameterVisited(ref.Value, visited)
-		maps.Copy(fp.parameters, branch.parameters)
+		visited.copyParameters(fp.parameters, branch.parameters)
 		if branch.isFile {
 			fp.isFile = true
 		}
@@ -417,7 +455,7 @@ func newFormParameterVisited(
 	// する際に同じ formParameter を使い回せるようにする。
 	if schema.Items != nil && schema.Items.Value != nil {
 		items := newFormParameterVisited(schema.Items.Value, visited)
-		maps.Copy(fp.parameters, items.parameters)
+		visited.copyParameters(fp.parameters, items.parameters)
 		if items.discriminatorProperty != "" {
 			fp.discriminatorProperty = items.discriminatorProperty
 			fp.discriminatorBranches = items.discriminatorBranches
@@ -429,7 +467,7 @@ func newFormParameterVisited(
 		if field := schema.Properties[name]; field != nil {
 			child := newFormParameterVisited(field.Value, visited)
 			child.originalName = name
-			fp.parameters[sanitizeParamName(name)] = child
+			visited.putParameter(fp.parameters, sanitizeParamName(name), child)
 		}
 	}
 	return fp
@@ -440,78 +478,58 @@ func newFormParameterVisited(
 // マージ結果の Properties の値に含まれる allOf までは解決しない。そのため呼び出し元が
 // 各プロパティを再帰的に処理する際は、階層ごとに mergeAllOf を呼び直す必要がある
 // （buildFormPropertySchema がその例）。
-func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
-	return mergeAllOfVisited(
-		prop,
-		map[*openapi3.Schema]bool{},
-		map[*openapi3.Schema]*openapi3.Schema{},
-	)
-}
-
-// mergeAllOfVisited は mergeAllOf の実体。kin-openapi の Loader は $ref をポインタ循環として
-// 解決するため、allOf のブランチが自己参照・相互参照になっているスキーマが存在しうる。
-// visited は現在の再帰パス上にある allOf ブランチのスキーマポインタの集合で、無限再帰を防ぐ。
-// 同じスキーマへの再訪（＝循環）を検知した場合、そのブランチはマージ対象からスキップする。
 //
-// memo は、この呼び出しの中でマージ済みのブランチの結果。同じ定義を allOf で何度も参照する
-// spec（D1 の allOf が D0 を 2 回参照し、D2 の allOf が D1 を 2 回参照し…）では、ブランチごとに
-// マージし直すと作業が指数的に増えるので、同じブランチは 1 度だけマージする。
-func mergeAllOfVisited(
-	prop *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
-	memo map[*openapi3.Schema]*openapi3.Schema,
-) *openapi3.Schema {
+// prop から allOf をたどれるスキーマを先行順（自身、1 つ目のブランチとその先、2 つ目の
+// ブランチ…）に 1 度ずつ訪れる。
+//   - Properties: 後に訪れたスキーマの定義が勝つ（ブランチの定義が自身の定義を上書きする）。
+//   - Required: 重複を除いて併合する。
+//   - Type / Description / Format: 自身に無ければ、最初に値を持つスキーマのものを使う。
+//
+// kin-openapi の Loader は $ref をポインタ循環として解決するため、allOf のブランチが自己参照・
+// 相互参照になっているスキーマが存在しうる。訪れたスキーマは 2 度訪れないので、循環でも
+// 止まる。同じ定義を allOf で何度も参照する spec（D1 の allOf が D0 を 2 回参照し…）でも、
+// 作業はたどれるスキーマの数に比例する。ブランチごとのマージ結果を作らないので、D<i> の allOf
+// が D<i-1> を参照する連鎖でも、保持する要素数は段数の二乗にならない。
+func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
 	merged := *prop
 	merged.AllOf = nil
 
 	properties := openapi3.Schemas{}
-	maps.Copy(properties, merged.Properties)
-
-	// required は重複を除いて併合する。同じブランチを何度も取り込む spec（D1 の allOf が D0 を
-	// 2 回参照し…）で、要素数が段ごとに倍になる（深さ 40 で 2^40 要素）のを防ぐ。
 	var required []string
 	requiredSeen := map[string]bool{}
-	addRequired := func(names []string) {
-		for _, name := range names {
+
+	seen := map[*openapi3.Schema]bool{}
+	stack := []*openapi3.Schema{prop}
+	for len(stack) > 0 {
+		s := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+
+		maps.Copy(properties, s.Properties)
+		for _, name := range s.Required {
 			if !requiredSeen[name] {
 				requiredSeen[name] = true
 				required = append(required, name)
 			}
 		}
-	}
-	addRequired(merged.Required)
-
-	visited[prop] = true
-	defer delete(visited, prop)
-
-	for _, ref := range prop.AllOf {
-		if ref == nil || ref.Value == nil {
-			continue
-		}
-		sub := ref.Value
-		if visited[sub] {
-			// 循環参照: このブランチはスキップする
-			continue
-		}
-		if len(sub.AllOf) > 0 {
-			if cached, ok := memo[sub]; ok {
-				sub = cached
-			} else {
-				merged := mergeAllOfVisited(sub, visited, memo)
-				memo[sub] = merged
-				sub = merged
-			}
-		}
-		maps.Copy(properties, sub.Properties)
-		addRequired(sub.Required)
 		if merged.Type == nil || len(*merged.Type) == 0 {
-			merged.Type = sub.Type
+			merged.Type = s.Type
 		}
 		if merged.Description == "" {
-			merged.Description = sub.Description
+			merged.Description = s.Description
 		}
 		if merged.Format == "" {
-			merged.Format = sub.Format
+			merged.Format = s.Format
+		}
+
+		// 先行順に訪れるよう、ブランチを逆順に積む。
+		for _, ref := range slices.Backward(s.AllOf) {
+			if ref != nil && ref.Value != nil && !seen[ref.Value] {
+				stack = append(stack, ref.Value)
+			}
 		}
 	}
 
