@@ -1213,9 +1213,28 @@ DCR で登録する代わりに、Client ID Metadata Document を指す HTTPS �
 | `password`     | string   | パスワード                                            |
 | `db`           | int      | データベース番号                                      |
 | `master_name`  | string   | Sentinel マスター名                                   |
-| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストアで検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
+| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストア（または `tls_ca_file`）で検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
+| `tls_ca_file`  | string   | サーバー証明書の検証に使う CA 証明書の PEM ファイル。指定すると、システムの信頼ストアの代わりにこの CA だけで検証する。`tls: true` か `rediss://` の URL が必要 |
+| `tls_cert_file` | string  | サーバーに提示するクライアント証明書の PEM ファイル（mTLS）。`tls_key_file` と一緒に指定する。`tls: true` か `rediss://` の URL が必要 |
+| `tls_key_file` | string   | `tls_cert_file` の秘密鍵の PEM ファイル |
+| `tls_server_name` | string | サーバー証明書と照合するホスト名（既定: 接続先のホスト名）。`tls: true` か `rediss://` の URL が必要 |
 | `cluster_mode` | bool     | Cluster モード有効化                                  |
 | `key_prefix`   | string   | Redis に保存するすべてのキーの先頭に付ける接頭辞（既定: 空） |
+
+`tls: true` も `rediss://` の URL もないまま `tls_*` を指定すると、平文で接続せず、起動時の検証でエラーになります。`cluster_mode` と `master_name` の構成は `url` を読まないので、`tls: true` が必要です。証明書のファイルは起動時に一度だけ読むので、差し替えたらゲートウェイを再起動してください。Manifold には、サーバー証明書の検証を無効にする設定はありません。ただし、`rediss://` の URL のクエリ `skip_verify=true`（go-redis のオプション）は検証を無効にし、`tls_*` を指定してもこれは上書きされません。プライベート CA を使う場合は、`skip_verify` を外し、`tls_ca_file` にその CA を指定してください。
+
+`cluster_mode` や `master_name` を使う場合、`tls_server_name` はすべてのノードに適用されます。ノードごとに自分のホスト名の証明書を提示する構成では、指定しないでください。
+
+プライベート CA とクライアント証明書を使う例:
+
+```yaml
+redis:
+  addrs: ["redis.internal:6380"]
+  tls: true
+  tls_ca_file: /etc/manifold/redis/ca.pem
+  tls_cert_file: /etc/manifold/redis/client.pem
+  tls_key_file: /etc/manifold/redis/client-key.pem
+```
 
 #### `sqlite`
 
@@ -1441,6 +1460,18 @@ spec:
 - **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
 - **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
 
+1.29.0 で `redis.tls_ca_file`、`tls_cert_file`、`tls_key_file`、`tls_server_name` を追加しました。既存の設定の変更は不要です。1.28.x 以前はこれらを無視し、サーバー証明書をシステムの信頼ストアで検証します。そのため、プライベート CA を使う構成では、旧バージョンの Pod は起動時に接続に失敗します。検証なしの接続に切り替わることはありません。
+
+- **ローリングアップデート中は**、すべての Pod が 1.29.0 以降になってから `tls_*` を追加してください。
+- **1.28.x 以前へロールバックする場合は**、旧バージョンに `tls_*` がないことに注意してください。旧バージョンは、サーバー証明書をシステムの信頼ストアと接続先のホスト名で検証し、クライアント証明書を提示しません。1.29.0 のうちに、この条件で接続できる設定へ次の順で変えてください。
+  1. Redis にプライベート CA やクライアント証明書が必要な場合は、先に Redis 側を、システムの信頼ストアで検証できる証明書に切り替え、クライアント証明書を要求しないようにしてください。そのまま `tls_*` を外すと、1.29.0 でも接続できなくなります。切り替えられない場合、ロールバックには停止が伴います。
+  2. 接続先が証明書に含まれないために `tls_server_name` を設定している場合は、クライアントが接続するすべてのホストを証明書に含めてください。対象は `addrs` または `url` のホスト、Cluster が通知するノードのアドレス（`cluster_mode`）、Sentinel が返すマスターのアドレス（`master_name`）です。接続先を変えるか、証明書を発行し直してください。IP アドレスには IP の SAN が必要です。
+  3. そのあとで `tls_*` を外してください。`tls_*` には `tls: true` か `rediss://` の URL が必要なので、外しても TLS は有効なままです。
+
+  手順 3 までは、1.29.0 が `tls_ca_file` と `tls_server_name` で検証を続けます。そのため、手順 1 と 2 の変更は、この検証にも通る必要があります。`tls_ca_file` はシステムの信頼ストアを置き換えるので、Redis の証明書を切り替える前に、現在の CA と新しい CA の両方を `tls_ca_file` に入れて再起動してください。発行し直す証明書には、現在の `tls_server_name` の名前も残してください。
+
+  `cluster_mode` と `master_name` を使わない通常の `url` 接続で、`rediss://...?skip_verify=true` を使う場合は、どのバージョンでも証明書の検証を省くため、上の信頼ストアとホスト名の条件は当てはまりません。`cluster_mode` と `master_name` は `url` を読まないため、`skip_verify` は効きません。1.28.0 以前へ戻す場合は、`url` と `tls: true` の組み合わせについて [1.28.0 以前からのアップグレード](#1280-以前からのアップグレード) も参照してください。
+
 ### 1.28.0 以前からのアップグレード
 
 1.28.1 から Redis クライアントが go-redis v9.24 になり、`redis.url` の扱いが厳しくなります。今動いている URL なら設定の変更は不要です。
@@ -1448,7 +1479,7 @@ spec:
 - **`tls: true` が `url` にも効くようになります。** 1.28.0 以前は `url` を指定すると `tls` を無視していたため、`url: redis://...` と `tls: true` の組み合わせは平文で接続していました。今後は TLS で接続します。この設定で TLS を使わない Redis に接続している場合は、`tls: true` を外してください。
 - **解析できない `url` は panic ではなく、起動時に `invalid redis url: ...` のエラーになります。** go-redis v9.24 は、もともと動かない値（負のデータベース番号、負の `pool_size` / `read_buffer_size` / `write_buffer_size` など）も拒否します。エラー文には URL を含めないので、パスワードはログに出ません。
 
-1.28.0 以前へのロールバックに設定の変更は不要です。保存データの形式も変わりません。
+1.28.0 以前へのロールバックに設定の変更は不要です。ただし `url: redis://...` と `tls: true` の組み合わせは例外です。1.28.0 以前はこの組み合わせで `tls` を無視し、平文で接続します（Redis が TLS を必須にしていれば接続に失敗します）。ロールバックの前に、URL を `rediss://...` に変えてください。`rediss://` はどのバージョンでも TLS を有効にします。保存データの形式も変わりません。
 
 ### 1.26.x 以前からのアップグレード
 
