@@ -434,24 +434,83 @@ func allOfChain(depth int) *openapi3.Schema {
 	return schema
 }
 
-// allOf の長い連鎖で、使い回すために保持する結果の要素数が段数の二乗にならないことを確認する。
-func TestNewFormParameter_AllOfChain_BoundsRetainedEntries(t *testing.T) {
-	const depth = 3000 // 展開数の上限の内側（スキーマ 3000 個と葉 1 個）
-	walk := newFormParamWalk()
-	finishesWithin(t, 10*time.Second, func() { newFormParameterVisited(allOfChain(depth), walk) })
-
-	retained := 0
-	for _, fp := range walk.done {
-		retained += len(fp.parameters)
+// chain は、D<i> の kind（"allOf" か "oneOf"）が D<i-1> を参照し、各段が固有の文字列プロパティ
+// p<i> を持つ連鎖を作り、最上段を返す。
+func chain(kind string, depth int) *openapi3.Schema {
+	if kind == "allOf" {
+		return allOfChain(depth)
 	}
-	require.LessOrEqual(t, retained, maxFormParamEntries)
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	schema := &openapi3.Schema{Properties: openapi3.Schemas{"p0": {Value: str}}}
+	for i := 1; i < depth; i++ {
+		schema = &openapi3.Schema{
+			OneOf:      openapi3.SchemaRefs{{Value: schema}},
+			Properties: openapi3.Schemas{fmt.Sprintf("p%d", i): {Value: str}},
+		}
+	}
+	return schema
 }
 
-// 書き込める要素数の範囲に収まる連鎖は、すべてのプロパティを持つ。
-func TestNewFormParameter_AllOfChain_KeepsAllProperties(t *testing.T) {
-	const depth = 100
-	fp := newFormParameter(allOfChain(depth))
-	require.Len(t, fp.parameters, depth)
+// 長い連鎖でも、使い回すために保持する結果の要素数が段数の二乗にならず、最上段の結果は
+// すべてのプロパティを持つ（公開スキーマが公開するフォーム項目が実行時の木から欠けない）。
+func TestNewFormParameter_LongChain_BoundsRetainedEntriesAndKeepsProperties(t *testing.T) {
+	const depth = 3000 // 展開数の上限の内側（スキーマ 3000 個と葉 1 個）
+	for _, kind := range []string{"allOf", "oneOf"} {
+		t.Run(kind, func(t *testing.T) {
+			walk := newFormParamWalk()
+			var fp formParameter
+			finishesWithin(
+				t,
+				10*time.Second,
+				func() { fp = newFormParameterVisited(chain(kind, depth), walk) },
+			)
+
+			retained := 0
+			for _, done := range walk.done {
+				retained += len(done.parameters)
+			}
+			require.LessOrEqual(t, retained, maxFormParamCachedEntries)
+			require.Len(t, fp.parameters, depth)
+		})
+	}
+}
+
+// 共有ブランチの定義の上書きは、ブランチを組み立てて重ねていたときと同じ結果になり、公開
+// スキーマと実行時の木でファイル入力の判定がそろう。
+//
+//	root   = {x: binary, allOf: [shared, B]}
+//	shared = {x: binary}
+//	B      = {x: string, allOf: [shared]}
+func TestAllOf_SharedBranchOverride_KeepsFileField(t *testing.T) {
+	binary := func() *openapi3.SchemaRef {
+		return &openapi3.SchemaRef{
+			Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"},
+		}
+	}
+	shared := &openapi3.Schema{Properties: openapi3.Schemas{"x": binary()}}
+	b := &openapi3.Schema{
+		AllOf: openapi3.SchemaRefs{{Value: shared}},
+		Properties: openapi3.Schemas{
+			"x": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+	}
+	root := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		AllOf:      openapi3.SchemaRefs{{Value: shared}, {Value: b}},
+		Properties: openapi3.Schemas{"x": binary()},
+	}
+
+	require.Equal(t, "binary", mergeAllOf(root).Properties["x"].Value.Format,
+		"the merged x comes from shared, which appears last")
+
+	published := buildFormPropertySchema(root)["properties"].(map[string]any)["x"].(map[string]any)
+	require.Equal(t, true, published["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares x as a file")
+	require.True(
+		t,
+		newFormParameter(root).parameters["x"].isFile,
+		"the runtime tree treats x as a file",
+	)
 }
 
 // allOf の長い連鎖でも、mergeAllOf が段ごとのマージ結果を作らず、すべてのプロパティを併合する
