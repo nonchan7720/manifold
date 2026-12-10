@@ -1430,6 +1430,8 @@ spec:
   2. If you set `tls_server_name` because a host is not on the certificate, make the certificate cover every host the client connects to: the hosts in `addrs` or `url`, the node addresses the cluster advertises (`cluster_mode`), and the master address Sentinel reports (`master_name`). Change those hosts or reissue the certificate. An IP address needs an IP SAN.
   3. Then remove the `tls_*` fields. TLS stays on, because the `tls_*` fields already require `tls: true` or a `rediss://` URL.
 
+  Until step 3, 1.29.0 still verifies with `tls_ca_file` and `tls_server_name`, so each change in steps 1 and 2 must also pass those checks. Before switching the Redis certificate, list both the current and the new CA in `tls_ca_file` and restart, because `tls_ca_file` replaces the system trust store. A reissued certificate must also keep the name in the current `tls_server_name`.
+
   A plain `url` connection (without `cluster_mode` or `master_name`) to `rediss://...?skip_verify=true` skips certificate verification on every version, so the trust-store and host-name checks above do not apply to it. `cluster_mode` and `master_name` do not read `url`, so `skip_verify` has no effect there. When rolling back to 1.28.0 or earlier, also see [Upgrading from 1.28.0 or earlier](#upgrading-from-1280-or-earlier) for `url` with `tls: true`.
 
 ### Upgrading from 1.28.0 or earlier
