@@ -2100,6 +2100,53 @@ func TestCreateToolFunction_Multipart_FileBase64(t *testing.T) {
 	require.Equal(t, content, capturedContent)
 }
 
+// 長い allOf の連鎖（maxSchemaWalkNodes より長い）の奥にだけ binary があるネストした項目も、
+// 公開スキーマのとおり、multipart のファイルパートとして送る。
+func TestCreateToolFunction_Multipart_BinaryDeepInLongAllOf_SendsFilePart(t *testing.T) {
+	content := []byte("deep file")
+
+	var capturedContent []byte
+	var textValues []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseMultipartForm(10<<20))
+		textValues = r.MultipartForm.Value["z[x]"]
+		f, _, err := r.FormFile("z[x]")
+		require.NoError(t, err)
+		defer f.Close() //nolint: errcheck
+		capturedContent, err = io.ReadAll(f)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	deep := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	for range maxSchemaWalkNodes + 2000 {
+		deep = &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: deep}}}
+	}
+	op := multipartOperation(&openapi3.Schema{
+		Properties: openapi3.Schemas{
+			"z": &openapi3.SchemaRef{Value: &openapi3.Schema{
+				Type:       &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{"x": &openapi3.SchemaRef{Value: deep}},
+			}},
+		},
+	})
+
+	z := findProperty(t, BuildInputSchema(op), "z")
+	x := z["properties"].(map[string]any)["x"].(map[string]any)
+	require.Equal(t, true, x["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares z.x as a file")
+
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"z": map[string]any{"x": base64.StdEncoding.EncodeToString(content)},
+	})
+	require.NoError(t, err)
+	require.Equal(t, content, capturedContent, "z[x] is sent as a file part")
+	require.Empty(t, textValues, "z[x] is not sent as a text field")
+}
+
 func TestCreateToolFunction_Multipart_FileObjectValue(t *testing.T) {
 	content := []byte("%PDF-1.7 dummy")
 
