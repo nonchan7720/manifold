@@ -930,7 +930,7 @@ gateway:
 | `command`       | string            | stdio トランスポートのコマンド                             |
 | `args`          | []string          | stdio コマンドの引数                                       |
 | `env`           | map[string]string | stdio プロセスの環境変数                                   |
-| `callTimeout`   | duration          | MCP バックエンド（`http` / `stdio` / `reverse`）への 1 回のリクエスト（`tools/call` や `tools/list` など）のタイムアウト（既定 `60s`）。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タブが応答しなかったことを伝えるツールエラーになります。stdio のプロセスは止めません |
+| `callTimeout`   | duration          | MCP バックエンド（`http` / `stdio` / `reverse`）への 1 回のリクエスト（`tools/call` や `tools/list` など）のタイムアウト（既定 `60s`）。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はタブが応答しなかったことを伝えるツールエラーになり、タブ接続時の `tools/list` がタイムアウトするとその接続は失敗します。stdio のプロセスは止めません |
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須 |
 | `headers`       | map[string]string | API リクエストに追加するヘッダー                           |
@@ -1434,6 +1434,8 @@ spec:
   手順 3 までは、1.29.0 が `tls_ca_file` と `tls_server_name` で検証を続けます。そのため、手順 1 と 2 の変更は、この検証にも通る必要があります。`tls_ca_file` はシステムの信頼ストアを置き換えるので、Redis の証明書を切り替える前に、現在の CA と新しい CA の両方を `tls_ca_file` に入れて再起動してください。発行し直す証明書には、現在の `tls_server_name` の名前も残してください。
 
   `cluster_mode` と `master_name` を使わない通常の `url` 接続で、`rediss://...?skip_verify=true` を使う場合は、どのバージョンでも証明書の検証を省くため、上の信頼ストアとホスト名の条件は当てはまりません。`cluster_mode` と `master_name` は `url` を読まないため、`skip_verify` は効きません。1.28.0 以前へ戻す場合は、`url` と `tls: true` の組み合わせについて [1.28.0 以前からのアップグレード](#1280-以前からのアップグレード) も参照してください。
+
+**`transport: reverse` にも `callTimeout` が効くようになります。** 1.28.x 以前は、ドキュメントでは `callTimeout` が効くことになっていましたが、タブへ転送した `tools/call` は呼び出し元が諦めるまで待ち続けていました。今後は `callTimeout`（既定 `60s`。未設定でも適用）で打ち切り、タブが応答しなかったことを伝えるツールエラーを返します。タブ接続時に送る `tools/list` にも同じ上限が掛かります。時間内に応答がなければ、ほかの `tools/list` のエラーと同じく、その接続は失敗します。タブ側で 60 秒を超える処理をするツールがある場合は、アップグレードの前にそのサーバーの `callTimeout` を延ばしてください。旧バージョンは reverse サーバーの `callTimeout` を受け付けて無視するので、ローリングアップデートとロールバックで設定を変える必要はありません。
 
 ### 1.28.0 以前からのアップグレード
 

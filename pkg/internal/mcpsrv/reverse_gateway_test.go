@@ -457,18 +457,22 @@ func TestReverseGateway_HandleAppUp_RebuildFailure_RollsBackAllBindings(t *testi
 			}, nil
 		},
 	)
-	// Fail the second identityKey's tools/list call (its rebuildUserServer),
-	// so a correct HandleAppUp must not have bound the first identityKey yet
-	// when it rolls back.
+	// Fail the tab's tools/list (shared by every identityKey), so a correct
+	// HandleAppUp must neither bind any identityKey nor publish any of their
+	// catalogs when it rolls back.
 	var listCalls atomic.Int32
 	page.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "tools/list" && listCalls.Add(1) == 2 {
+			if method == "tools/list" && listCalls.Add(1) == 1 {
 				return nil, errors.New("boom")
 			}
 			return next(ctx, method, req)
 		}
 	})
+	before := make(map[domainedge.IdentityKey]*mcp.Server, len(identityKeys))
+	for _, key := range identityKeys {
+		before[key], _ = gateway.lookupUserServer(userServerKey(key, binding.Origin))
+	}
 	pageTransport := &EdgeTransport{
 		Origin:     binding.Origin,
 		AppSession: binding.AppSession,
@@ -489,10 +493,24 @@ func TestReverseGateway_HandleAppUp_RebuildFailure_RollsBackAllBindings(t *testi
 		toGateway,
 	)
 	require.Error(t, err)
+	require.Equal(
+		t,
+		int32(1),
+		listCalls.Load(),
+		"tools/list must be fetched once for all identityKeys",
+	)
 
 	for _, key := range identityKeys {
 		_, ok := registry.Resolve(t.Context(), key, binding.Origin)
 		require.False(t, ok, "identityKey %s must not be bound after rollback", key)
+		after, _ := gateway.lookupUserServer(userServerKey(key, binding.Origin))
+		require.Same(
+			t,
+			before[key],
+			after,
+			"identityKey %s catalog must not be replaced after rollback",
+			key,
+		)
 	}
 }
 
@@ -737,7 +755,7 @@ func TestReverseGateway_ResolveServer_ConcurrentFirstAccess_BuildsOnce(t *testin
 
 // TestReverseGateway_ConcurrentResolveServerAndHandleAppUp_SessionToolsSurvive guards
 // against ResolveServer's lazy first-build racing HandleAppUp's rebuild for
-// the same brand-new identityKey: both write via rebuildUserServer under
+// the same brand-new identityKey: both write to g.userServers under
 // g.mu, so if ResolveServer's base (session=nil) build wins the write after
 // HandleAppUp's session-carrying build already landed, the session's tools
 // would silently disappear behind create_pairing_code-only again.

@@ -1,6 +1,8 @@
 package oastomcptool
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi2"
@@ -79,4 +81,89 @@ func TestResponseBinaryFieldsSwagger(t *testing.T) {
 		{"x"}, {"y"}, {"l", BinaryArrayItem, "z"},
 	}, paths(got))
 	require.Empty(t, ResponseBinaryFieldsSwagger(doc.Paths["/b"].Get, &doc))
+}
+
+// allOfChainDefinitions は、D<i> の allOf が D<i-1> への参照を 2 つずつ持つ定義を作る。
+// 経路ごとに探索し直すと、呼び出し回数が 2^depth に増える。
+func allOfChainDefinitions(depth int, ref func(i int) string, leaf string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `"D0":%s`, leaf)
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(&b, `,"D%d":{"allOf":[{"$ref":%q},{"$ref":%q}]}`, i, ref(i-1), ref(i-1))
+	}
+	return b.String()
+}
+
+func TestResponseBinaryFields_SharedAllOfRefs_DoNotExplode(t *testing.T) {
+	const depth = 40
+	leaf := `{"type":"object","properties":{"f":{"type":"string","format":"binary"}}}`
+
+	t.Run("openapi3", func(t *testing.T) {
+		defs := allOfChainDefinitions(depth, func(i int) string {
+			return fmt.Sprintf("#/components/schemas/D%d", i)
+		}, leaf)
+		spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+		  "/x":{"get":{"responses":{
+		    "200":{"description":"ok","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}},
+		    "202":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/D%d"}}}}}}}
+		},"components":{"schemas":{%s}}}`, depth, defs)
+		doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+		require.NoError(t, err)
+
+		got := ResponseBinaryFields(doc.Paths.Find("/x").Get)
+		require.Equal(t, [][]string{{"f"}}, paths(got))
+	})
+
+	t.Run("swagger", func(t *testing.T) {
+		defs := allOfChainDefinitions(depth, func(i int) string {
+			return fmt.Sprintf("#/definitions/D%d", i)
+		}, leaf)
+		spec := fmt.Sprintf(`{"swagger":"2.0","info":{"title":"t","version":"1"},
+		  "produces":["application/json","application/octet-stream"],
+		  "paths":{"/x":{"get":{"responses":{
+		    "200":{"description":"ok","schema":{"type":"file"}},
+		    "202":{"description":"ok","schema":{"$ref":"#/definitions/D%d"}}}}}},
+		  "definitions":{%s}}`, depth, defs)
+		var doc openapi2.T
+		require.NoError(t, doc.UnmarshalJSON([]byte(spec)))
+
+		got := ResponseBinaryFieldsSwagger(doc.Paths["/x"].Get, &doc)
+		require.Equal(t, [][]string{{"f"}}, paths(got))
+	})
+}
+
+// 異なるプロパティから同じ定義を参照すると、位置の数そのものが 2^depth になる。
+// 探索量の上限で止まり、上限までに見つかった位置は返すことを確認する。
+func TestResponseBinaryFieldsSwagger_SharedPropertyRefs_Bounded(t *testing.T) {
+	const depth = 40
+	var b strings.Builder
+	b.WriteString(`"D0":{"type":"object","properties":{"f":{"type":"string","format":"binary"}}}`)
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(
+			&b,
+			`,"D%d":{"type":"object","properties":{"a":{"$ref":"#/definitions/D%d"},"b":{"$ref":"#/definitions/D%d"}}}`,
+			i,
+			i-1,
+			i-1,
+		)
+	}
+	spec := fmt.Sprintf(
+		`{"swagger":"2.0","info":{"title":"t","version":"1"},"produces":["application/json"],
+	  "paths":{"/x":{"get":{"responses":{"200":{"description":"ok","schema":{"properties":{
+	    "file":{"type":"file"},"deep":{"$ref":"#/definitions/D%d"}}}}}}}},
+	  "definitions":{%s}}`,
+		depth,
+		b.String(),
+	)
+	var doc openapi2.T
+	require.NoError(t, doc.UnmarshalJSON([]byte(spec)))
+
+	got := ResponseBinaryFieldsSwagger(doc.Paths["/x"].Get, &doc)
+	require.NotEmpty(t, got)
+	require.Contains(
+		t,
+		paths(got),
+		[]string{"file"},
+		"a shallow field must survive the walk budget",
+	)
 }

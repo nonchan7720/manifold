@@ -1,6 +1,7 @@
 package oastomcptool
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,20 +30,27 @@ func ResponseBinaryFields(operation *openapi3.Operation) []BinaryField {
 	if operation == nil || operation.Responses == nil {
 		return nil
 	}
-	var fields []BinaryField
+	var roots []*openapi3.Schema
 	for _, status := range sortedSuccessStatuses(operation.Responses.Map()) {
 		resp := operation.Responses.Map()[status]
 		if resp == nil || resp.Value == nil {
 			continue
 		}
-		for mt, media := range resp.Value.Content {
-			if !isJSONMediaType(mt) || media == nil || media.Schema == nil {
+		mediaTypes := make([]string, 0, len(resp.Value.Content))
+		for mt := range resp.Value.Content {
+			mediaTypes = append(mediaTypes, mt)
+		}
+		slices.Sort(mediaTypes)
+		for _, mt := range mediaTypes {
+			media := resp.Value.Content[mt]
+			if !isJSONMediaType(mt) || media == nil || media.Schema == nil ||
+				media.Schema.Value == nil {
 				continue
 			}
-			walkBinary3(media.Schema.Value, nil, map[*openapi3.Schema]bool{}, &fields)
+			roots = append(roots, media.Schema.Value)
 		}
 	}
-	return dedupeBinaryFields(fields)
+	return dedupeBinaryFields(walkBinary(roots, binaryNode3))
 }
 
 // ResponseBinaryFieldsSwagger は Swagger 2 オペレーションの 2xx レスポンスから、
@@ -59,7 +67,6 @@ func ResponseBinaryFieldsSwagger(operation *openapi2.Operation, spec *openapi2.T
 	if len(produces) > 0 && !slices.ContainsFunc(produces, isJSONMediaType) {
 		return nil
 	}
-	var fields []BinaryField
 	var responses map[string]*openapi2.Response
 	if operation.Responses != nil {
 		responses = operation.Responses.Map()
@@ -68,14 +75,21 @@ func ResponseBinaryFieldsSwagger(operation *openapi2.Operation, spec *openapi2.T
 	for s := range responses {
 		statuses = append(statuses, s)
 	}
+	var roots []*openapi2.Schema
 	for _, status := range sortedSuccessStatusKeys(statuses) {
 		resp := responses[status]
 		if resp == nil || resp.Schema == nil {
 			continue
 		}
-		walkBinary2(resp.Schema, spec, nil, map[*openapi2.Schema]bool{}, &fields)
+		if schema := resolveSwaggerSchema(resp.Schema, spec); schema != nil {
+			roots = append(roots, schema)
+		}
 	}
-	return dedupeBinaryFields(fields)
+	return dedupeBinaryFields(
+		walkBinary(roots, func(schema *openapi2.Schema) binaryNode[*openapi2.Schema] {
+			return binaryNode2(schema, spec)
+		}),
+	)
 }
 
 func isJSONMediaType(mt string) bool {
@@ -123,72 +137,140 @@ func appendSeg(path []string, seg string) []string {
 	return append(slices.Clone(path), seg)
 }
 
-// walkBinary3 は schema を再帰的にたどり、binary フィールドを fields に追加する。
-// allOf/oneOf/anyOf は同じ位置のスキーマとして扱う。visited は循環参照対策（現在の探索経路のみ）。
-func walkBinary3(
-	schema *openapi3.Schema,
-	path []string,
-	visited map[*openapi3.Schema]bool,
-	fields *[]BinaryField,
-) {
-	if schema == nil || visited[schema] {
-		return
-	}
-	visited[schema] = true
-	defer delete(visited, schema)
+// maxBinaryWalkVisits は、1 つの operation で binary フィールドを探すときに訪れる
+// （スキーマ, 位置）の上限。spec は外部から来る入力で、同じ定義を複数のプロパティから
+// 参照すると位置の数そのものが指数的に増える。上限に達したら、それまでに見つけた
+// 位置だけを返す（見つからなかったフィールドは base64 のまま返り、カタログの構築は止めない）。
+// 幅優先でたどるので、ルートに近いフィールドから先に見つかる。
+const maxBinaryWalkVisits = 10000
 
-	if schema.Format == "binary" {
-		*fields = append(*fields, BinaryField{Path: path, MediaType: schema.ContentMediaType})
-		return
+// binaryNode は、walkBinary が 1 つのスキーマについて知る必要のあること。
+type binaryNode[S comparable] struct {
+	// binary はこのスキーマ自体が binary かどうか。true なら子はたどらない。
+	binary    bool
+	mediaType string
+	// same は同じ位置のスキーマ（allOf/oneOf/anyOf）。
+	same []S
+	// items は配列の要素のスキーマ（無ければ nil）。
+	items *S
+	// props はプロパティ名の昇順に並べたプロパティ。
+	props []binaryProp[S]
+}
+
+type binaryProp[S comparable] struct {
+	name   string
+	schema S
+}
+
+type binaryWalkItem[S comparable] struct {
+	schema S
+	path   []string
+	// ancestors は、ルートからこのスキーマまでの経路にあるスキーマ（循環参照対策）。
+	ancestors []S
+}
+
+type binaryWalkKey[S comparable] struct {
+	schema S
+	path   string
+}
+
+// walkBinary は roots から幅優先でスキーマをたどり、binary フィールドの位置を返す。
+// 同じ（スキーマ, 位置）は 1 度しかたどらない（allOf で同じ定義を何度も参照する spec でも、
+// 探索量が経路の数ではなく位置の数で済む）。経路上に同じスキーマがあれば、循環参照として
+// それ以上たどらない。訪れる数は maxBinaryWalkVisits で打ち切る。
+func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryField {
+	var zero S
+	var fields []BinaryField
+	seen := map[binaryWalkKey[S]]bool{}
+	queue := make([]binaryWalkItem[S], 0, len(roots))
+	push := func(schema S, path []string, ancestors []S) {
+		if schema == zero || slices.Contains(ancestors, schema) {
+			return
+		}
+		key := binaryWalkKey[S]{schema: schema, path: strings.Join(path, "\x00/")}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		queue = append(queue, binaryWalkItem[S]{schema: schema, path: path, ancestors: ancestors})
 	}
+	for _, root := range roots {
+		push(root, nil, nil)
+	}
+	for visits := 0; len(queue) > 0 && visits < maxBinaryWalkVisits; visits++ {
+		item := queue[0]
+		queue = queue[1:]
+		n := node(item.schema)
+		if n.binary {
+			fields = append(fields, BinaryField{Path: item.path, MediaType: n.mediaType})
+			continue
+		}
+		ancestors := append(slices.Clone(item.ancestors), item.schema)
+		for _, s := range n.same {
+			push(s, item.path, ancestors)
+		}
+		if n.items != nil {
+			push(*n.items, appendSeg(item.path, BinaryArrayItem), ancestors)
+		}
+		for _, p := range n.props {
+			push(p.schema, appendSeg(item.path, p.name), ancestors)
+		}
+	}
+	return fields
+}
+
+func binaryNode3(schema *openapi3.Schema) binaryNode[*openapi3.Schema] {
+	if schema.Format == "binary" {
+		return binaryNode[*openapi3.Schema]{binary: true, mediaType: schema.ContentMediaType}
+	}
+	var n binaryNode[*openapi3.Schema]
 	for _, refs := range []openapi3.SchemaRefs{schema.AllOf, schema.OneOf, schema.AnyOf} {
 		for _, r := range refs {
-			if r != nil {
-				walkBinary3(r.Value, path, visited, fields)
+			if r != nil && r.Value != nil {
+				n.same = append(n.same, r.Value)
 			}
 		}
 	}
-	if schema.Items != nil {
-		walkBinary3(schema.Items.Value, appendSeg(path, BinaryArrayItem), visited, fields)
+	if schema.Items != nil && schema.Items.Value != nil {
+		n.items = &schema.Items.Value
 	}
-	for name, p := range schema.Properties {
-		if p != nil {
-			walkBinary3(p.Value, appendSeg(path, name), visited, fields)
+	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+		if p := schema.Properties[name]; p != nil && p.Value != nil {
+			n.props = append(n.props, binaryProp[*openapi3.Schema]{name: name, schema: p.Value})
 		}
 	}
+	return n
 }
 
-// walkBinary2 は walkBinary3 の Swagger 2 版。$ref は Definitions から解決する。
-func walkBinary2(
-	ref *openapi2.SchemaRef,
-	spec *openapi2.T,
-	path []string,
-	visited map[*openapi2.Schema]bool,
-	fields *[]BinaryField,
-) {
-	var schema *openapi2.Schema
-	if spec != nil {
-		schema = resolveSwaggerSchemaRef(ref, spec)
-	} else if ref != nil {
-		schema = ref.Value
-	}
-	if schema == nil || visited[schema] {
-		return
-	}
-	visited[schema] = true
-	defer delete(visited, schema)
-
+// binaryNode2 は binaryNode3 の Swagger 2 版。$ref は Definitions から解決する。
+func binaryNode2(schema *openapi2.Schema, spec *openapi2.T) binaryNode[*openapi2.Schema] {
 	if schema.Format == "binary" || (schema.Type != nil && schema.Type.Is("file")) {
-		*fields = append(*fields, BinaryField{Path: path})
-		return
+		return binaryNode[*openapi2.Schema]{binary: true}
 	}
+	var n binaryNode[*openapi2.Schema]
 	for _, r := range schema.AllOf {
-		walkBinary2(r, spec, path, visited, fields)
+		if s := resolveSwaggerSchema(r, spec); s != nil {
+			n.same = append(n.same, s)
+		}
 	}
-	if schema.Items != nil {
-		walkBinary2(schema.Items, spec, appendSeg(path, BinaryArrayItem), visited, fields)
+	if items := resolveSwaggerSchema(schema.Items, spec); items != nil {
+		n.items = &items
 	}
-	for name, p := range schema.Properties {
-		walkBinary2(p, spec, appendSeg(path, name), visited, fields)
+	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+		if s := resolveSwaggerSchema(schema.Properties[name], spec); s != nil {
+			n.props = append(n.props, binaryProp[*openapi2.Schema]{name: name, schema: s})
+		}
 	}
+	return n
+}
+
+// resolveSwaggerSchema は ref を spec.Definitions から解決する（spec が nil なら ref.Value）。
+func resolveSwaggerSchema(ref *openapi2.SchemaRef, spec *openapi2.T) *openapi2.Schema {
+	if spec != nil {
+		return resolveSwaggerSchemaRef(ref, spec)
+	}
+	if ref != nil {
+		return ref.Value
+	}
+	return nil
 }
