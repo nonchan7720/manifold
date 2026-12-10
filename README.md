@@ -1181,9 +1181,28 @@ Accepts downstream clients that present an HTTPS `client_id` resolving to a clie
 | `password`     | string   | Password                                              |
 | `db`           | int      | Database number                                       |
 | `master_name`  | string   | Sentinel master name                                  |
-| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store. Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
+| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store (or `tls_ca_file`). Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
+| `tls_ca_file`  | string   | PEM file of the CA certificates that verify the server certificate. When set, these CAs replace the system trust store. Requires `tls: true` or a `rediss://` URL |
+| `tls_cert_file` | string  | PEM file of the client certificate presented to the server (mutual TLS). Set together with `tls_key_file`. Requires `tls: true` or a `rediss://` URL |
+| `tls_key_file` | string   | PEM file of the private key for `tls_cert_file` |
+| `tls_server_name` | string | Host name matched against the server certificate (default: the host being connected to). Requires `tls: true` or a `rediss://` URL |
 | `cluster_mode` | bool     | Enable Cluster mode                                   |
 | `key_prefix`   | string   | Prefix prepended to every key stored in Redis (default: empty) |
+
+Setting a `tls_*` field without `tls: true` or a `rediss://` URL fails validation at startup instead of connecting in plain text. `cluster_mode` and `master_name` do not read `url`, so they need `tls: true`. The certificate files are read once at startup, so restart the gateway after replacing them. Manifold adds no setting that turns off server certificate verification. The `skip_verify=true` query of a `rediss://` URL (a go-redis option) does turn it off, and the `tls_*` fields do not override it. Remove `skip_verify` and point `tls_ca_file` at your private CA instead.
+
+With `cluster_mode` or `master_name`, `tls_server_name` applies to every node. Leave it unset when each node presents a certificate for its own host name.
+
+Example with a private CA and a client certificate:
+
+```yaml
+redis:
+  addrs: ["redis.internal:6380"]
+  tls: true
+  tls_ca_file: /etc/manifold/redis/ca.pem
+  tls_cert_file: /etc/manifold/redis/client.pem
+  tls_key_file: /etc/manifold/redis/client-key.pem
+```
 
 #### `sqlite`
 
@@ -1401,6 +1420,20 @@ spec:
           memory: 1Gi
 ```
 
+### Upgrading from 1.28.x or earlier
+
+1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
+
+- **During a rolling update**, add the `tls_*` fields only after every pod runs 1.29.0 or later.
+- **Rolling back** to 1.28.x or earlier: older versions have none of the `tls_*` fields. They verify the server certificate against the system trust store and against the host they connect to, and they present no client certificate. While still on 1.29.0, make the config work under those rules, in this order.
+  1. If Redis needs your private CA or a client certificate, first move Redis to a certificate the system trust store accepts and stop requiring client certificates. Removing `tls_*` without this breaks the connection on 1.29.0 as well. If you cannot, rolling back means downtime.
+  2. If you set `tls_server_name` because a host is not on the certificate, make the certificate cover every host the client connects to: the hosts in `addrs` or `url`, the node addresses the cluster advertises (`cluster_mode`), and the master address Sentinel reports (`master_name`). Change those hosts or reissue the certificate. An IP address needs an IP SAN.
+  3. Then remove the `tls_*` fields. TLS stays on, because the `tls_*` fields already require `tls: true` or a `rediss://` URL.
+
+  Until step 3, 1.29.0 still verifies with `tls_ca_file` and `tls_server_name`, so each change in steps 1 and 2 must also pass those checks. Before switching the Redis certificate, list both the current and the new CA in `tls_ca_file` and restart, because `tls_ca_file` replaces the system trust store. A reissued certificate must also keep the name in the current `tls_server_name`.
+
+  A plain `url` connection (without `cluster_mode` or `master_name`) to `rediss://...?skip_verify=true` skips certificate verification on every version, so the trust-store and host-name checks above do not apply to it. `cluster_mode` and `master_name` do not read `url`, so `skip_verify` has no effect there. When rolling back to 1.28.0 or earlier, also see [Upgrading from 1.28.0 or earlier](#upgrading-from-1280-or-earlier) for `url` with `tls: true`.
+
 ### Upgrading from 1.28.0 or earlier
 
 From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more strictly. No config change is needed for a URL that works today.
@@ -1408,7 +1441,7 @@ From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more 
 - **`tls: true` now applies to `url`.** 1.28.0 and earlier ignored `tls` when `url` was set, so `url: redis://...` with `tls: true` connected in plain text. It now connects over TLS. If such a config points at a Redis without TLS, remove `tls: true`.
 - **A `url` that cannot be parsed fails at startup with `invalid redis url: ...`** instead of a panic. go-redis v9.24 also rejects values that never worked, such as a negative database number or a negative `pool_size`, `read_buffer_size` or `write_buffer_size`. The error does not include the URL, so the password does not appear in logs.
 
-Rolling back to 1.28.0 or earlier needs no change. Stored data is unchanged.
+Rolling back to 1.28.0 or earlier needs no change, except for `url: redis://...` with `tls: true`: 1.28.0 and earlier ignore `tls` there and connect in plain text (or fail to connect when Redis requires TLS). Before rolling back, change such a URL to `rediss://...`, which enables TLS on every version. Stored data is unchanged.
 
 ### Upgrading from 1.26.x or earlier
 

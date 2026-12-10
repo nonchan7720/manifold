@@ -36,6 +36,10 @@ sqlite:
 #   db: ${REDIS_DB:-0}
 #   master_name: ${REDIS_MASTER_NAME}
 #   tls: ${REDIS_TLS:-false}
+#   tls_ca_file: ${REDIS_TLS_CA_FILE}
+#   tls_cert_file: ${REDIS_TLS_CERT_FILE}
+#   tls_key_file: ${REDIS_TLS_KEY_FILE}
+#   tls_server_name: ${REDIS_TLS_SERVER_NAME}
 #   cluster_mode: ${REDIS_CLUSTER_MODE:-false}
 #   key_prefix: "manifold:"
 
