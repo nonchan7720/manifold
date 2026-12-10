@@ -39,9 +39,13 @@ func (c RedisConfig) HasTLSOptions() bool {
 }
 
 // usesTLS は TLS で接続する設定か（tls: true か rediss:// の URL）を返す。
+// cluster_mode と master_name の構成は url を読まないので、そこでは rediss:// を数えない。
 func (c RedisConfig) usesTLS() bool {
 	if c.TLS {
 		return true
+	}
+	if c.ClusterMode || c.MasterName != "" {
+		return false
 	}
 	scheme, _, ok := strings.Cut(c.URL, "://")
 	return ok && strings.EqualFold(scheme, "rediss")
@@ -55,7 +59,7 @@ func (c RedisConfig) ValidateWithContext(ctx context.Context) error {
 			if c.HasTLSOptions() && !c.usesTLS() {
 				return errors.New(
 					"tls_ca_file, tls_cert_file, tls_key_file and tls_server_name " +
-						"require tls: true or a rediss:// url",
+						"require tls: true, or a rediss:// url without cluster_mode and master_name",
 				)
 			}
 			return nil

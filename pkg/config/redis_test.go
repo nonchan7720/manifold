@@ -37,17 +37,47 @@ func TestRedisConfig_ValidateWithContext_TLS(t *testing.T) {
 		{
 			name:    "ca without tls",
 			cfg:     RedisConfig{Addrs: []string{"localhost:6379"}, TLSCAFile: "ca.pem"},
-			wantErr: "require tls: true or a rediss:// url",
+			wantErr: "require tls: true, or a rediss:// url",
 		},
 		{
 			name:    "ca with redis url without tls",
 			cfg:     RedisConfig{URL: "redis://localhost:6379/0", TLSCAFile: "ca.pem"},
-			wantErr: "require tls: true or a rediss:// url",
+			wantErr: "require tls: true, or a rediss:// url",
 		},
 		{
 			name:    "server name without tls",
 			cfg:     RedisConfig{TLSServerName: "redis.internal"},
-			wantErr: "require tls: true or a rediss:// url",
+			wantErr: "require tls: true, or a rediss:// url",
+		},
+		{
+			// cluster_mode は url を読まないので、rediss:// では TLS にならない。
+			name: "ca with rediss url in cluster mode",
+			cfg: RedisConfig{
+				URL:         "rediss://localhost:6380/0",
+				ClusterMode: true,
+				Addrs:       []string{"localhost:6380"},
+				TLSCAFile:   "ca.pem",
+			},
+			wantErr: "require tls: true, or a rediss:// url",
+		},
+		{
+			name: "ca with rediss url with master name",
+			cfg: RedisConfig{
+				URL:        "rediss://localhost:6380/0",
+				MasterName: "mymaster",
+				Addrs:      []string{"localhost:26379"},
+				TLSCAFile:  "ca.pem",
+			},
+			wantErr: "require tls: true, or a rediss:// url",
+		},
+		{
+			name: "ca with tls in cluster mode",
+			cfg: RedisConfig{
+				ClusterMode: true,
+				Addrs:       []string{"localhost:6380"},
+				TLS:         true,
+				TLSCAFile:   "ca.pem",
+			},
 		},
 		{
 			name:    "certificate without key",
