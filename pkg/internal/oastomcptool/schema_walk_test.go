@@ -758,3 +758,91 @@ func TestFormChildren_ManyOneOfBranches_KeepsPublishedFiles(t *testing.T) {
 	require.True(t, formChild(newFormParameter(root), first).isFile(),
 		"the runtime treats the first branch's field as a file")
 }
+
+// 展開数の上限に達したあとの浅い表現は、展開したときと同じ型を付ける。型の宣言が無く、
+// properties と items の両方を持つスキーマは、展開すると object なので、array にしない。
+func TestBuildFormPropertySchema_ShallowAfterWalkBudget_MatchesExpandedType(t *testing.T) {
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	obj := func() *openapi3.Schema {
+		return &openapi3.Schema{
+			Properties: openapi3.Schemas{"name": {Value: str}},
+			Items:      &openapi3.SchemaRef{Value: str},
+		}
+	}
+	itemsOnly := func() *openapi3.Schema {
+		return &openapi3.Schema{Items: &openapi3.SchemaRef{Value: str}}
+	}
+	objBranches := func() *openapi3.Schema {
+		return &openapi3.Schema{OneOf: openapi3.SchemaRefs{
+			{Value: &openapi3.Schema{Properties: openapi3.Schemas{"a": {Value: str}}}},
+			{Value: &openapi3.Schema{Type: &openapi3.Types{"object"}}},
+		}}
+	}
+	mixedBranches := func() *openapi3.Schema {
+		return &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+			{Value: &openapi3.Schema{Type: &openapi3.Types{"object"}}},
+			{Value: str},
+		}}
+	}
+
+	for name, tc := range map[string]struct {
+		schema func() *openapi3.Schema
+		want   any
+	}{
+		"properties and items":     {obj, "object"},
+		"items only":               {itemsOnly, "string"},
+		"all branches are objects": {objBranches, "object"},
+		"mixed branches":           {mixedBranches, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			expanded := buildFormPropertySchema(tc.schema())
+			require.Equal(t, tc.want, expanded["type"], "the expanded schema")
+
+			walk := newSchemaWalk[*openapi3.Schema]()
+			walk.budget = 0
+			shallow := buildFormPropertySchemaVisited(tc.schema(), walk)
+			require.Equal(t, tc.want, shallow["type"], "the shallow schema")
+		})
+	}
+}
+
+// 循環参照で打ち切ったスキーマが、すべて object の oneOf だけを持つなら、浅い表現も object に
+// する。型が無いと、打ち切った位置の値がどのブランチにも合い、ブランチを区別できない
+// （{"child":"ok"} が両方のブランチに合って oneOf が成り立たない）。
+func TestBuildFormPropertySchema_CycleCutOneOf_KeepsObjectType(t *testing.T) {
+	spec := `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+	  "/x":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object",
+	    "required":["z"],"properties":{"z":{"$ref":"#/components/schemas/S"}}}}}},
+	  "responses":{"200":{"description":"ok"}}}}},
+	  "components":{"schemas":{"S":{"oneOf":[
+	    {"required":["child"],"properties":{"child":{"$ref":"#/components/schemas/S"}}},
+	    {"required":["child"],"properties":{"child":{"type":"string"}}}]}}}}`
+	doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+	require.NoError(t, err)
+
+	z := findProperty(t, BuildInputSchema(doc.Paths.Find("/x").Post), "z")
+	branches := z["oneOf"].([]any)
+	require.Len(t, branches, 2)
+	child := func(i int) map[string]any {
+		return branches[i].(map[string]any)["properties"].(map[string]any)["child"].(map[string]any)
+	}
+	require.Equal(t, "object", child(0)["type"], "the cycle-cut child stays an object")
+	require.Equal(t, "string", child(1)["type"])
+}
+
+// 浅い解析は、訪問済みのスキーマへの allOf の参照も手間として数える。同じ定義を何度も参照する
+// allOf を、解析のたびに上限なしで調べない。
+func TestShallowFormSchemaN_CountsRepeatedAllOfRefs(t *testing.T) {
+	leaf := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	shared := &openapi3.Schema{}
+	for range maxSchemaWalkNodes {
+		shared.AllOf = append(shared.AllOf, &openapi3.SchemaRef{Value: leaf})
+	}
+
+	_, used := shallowFormSchemaN(shared, 50)
+	require.Equal(t, 50, used, "the repeated references count against the limit")
+
+	info, used := shallowFormSchemaN(shared, 3*maxSchemaWalkNodes)
+	require.Equal(t, maxSchemaWalkNodes+1, used)
+	require.Equal(t, "string", info.typ)
+}

@@ -670,70 +670,148 @@ func formFileMetadata(isFile bool) map[string]any {
 
 // shallowSchema は、スキーマの子（プロパティ・items）を展開せずに分かること。
 type shallowSchema struct {
-	// typ は宣言された型。宣言が無く、手がかりも無ければ空（型の制約を付けない）。
+	// typ は、展開したときに付ける型。型の制約を付けないときは空。
 	typ    string
 	format string
 	isFile bool
 }
 
-// shallowFormSchemaN は、循環参照や展開数の上限で展開できないスキーマについて、子を展開せずに
-// 型・format・ファイルかどうかを求める。allOf は入れ子までたどり、mergeAllOf と同じく、
-// 自身に無い型・format を最初に宣言したブランチ（深さ優先）から取る。allOf をたどるときは
-// 同じスキーマを 1 度しか見ない（循環参照や、同じ定義を何度も参照する spec に備える）。
+// shallowFormSchemaN は、循環参照や展開数の上限で展開できないスキーマについて、子（プロパティ・
+// items）を展開せずに型・format・ファイルかどうかを求める。型は buildFormPropertySchemaVisited が
+// 展開したときに付ける型とそろえる。
+//   - allOf は入れ子までたどり、mergeAllOf と同じく、自身に無い型・format を最初に宣言した
+//     ブランチ（深さ優先）から取る。同じスキーマは 1 度しか見ない（循環参照や、同じ定義を
+//     何度も参照する spec に備える）。
+//   - プロパティが無く、自身に oneOf（無ければ anyOf）があれば、宣言された型に関わらず、
+//     すべてのブランチが object のときだけ object（ブランチの型も同じ規則で求める）。
+//   - それ以外は、宣言された型。宣言が無ければ、プロパティがあれば object、無ければ string
+//     （items があっても、展開したときと同じく string）。
 //
-// たどるスキーマの数は limit（1 以上）までにして、たどった数を返す。limit で打ち切ったときは、
-// 宣言の無い型を推測しない（見ていないブランチが型を宣言しているかもしれないので、string などの
-// 根拠の無い型の制約を付けない）。
+// 解析の手間（たどったスキーマと、調べた allOf・oneOf・anyOf の参照の数）は limit（1 以上）までに
+// して、使った数を返す。limit で打ち切ったときは、宣言の無い型を推測しない（見ていないブランチが
+// 型を宣言しているかもしれないので、根拠の無い型の制約を付けない）。
 func shallowFormSchemaN(s *openapi3.Schema, limit int) (shallowSchema, int) {
-	var out shallowSchema
-	var hasProps, hasItems, hasAlternatives, truncated bool
-	seen := map[*openapi3.Schema]bool{}
-	var walk func(*openapi3.Schema)
-	walk = func(s *openapi3.Schema) {
-		if s == nil || seen[s] {
-			return
+	used := 0
+	memo := map[*openapi3.Schema]shallowSchema{}
+	onPath := map[*openapi3.Schema]bool{}
+	var analyze func(*openapi3.Schema) shallowSchema
+	analyze = func(root *openapi3.Schema) shallowSchema {
+		if info, ok := memo[root]; ok {
+			return info
 		}
-		if len(seen) >= limit {
-			truncated = true
-			return
+		if onPath[root] {
+			// oneOf/anyOf のブランチから自身に戻る循環: 型は分からない
+			return shallowSchema{}
 		}
-		seen[s] = true
-		if out.typ == "" {
-			out.typ = schemaTypeStr(s.Type)
-		}
-		if out.format == "" {
-			out.format = s.Format
-		}
-		if schemaIsBinary(s) {
-			out.isFile = true
-		}
-		hasProps = hasProps || len(s.Properties) > 0
-		hasItems = hasItems || s.Items != nil
-		hasAlternatives = hasAlternatives || len(s.OneOf) > 0 || len(s.AnyOf) > 0
-		for _, ref := range s.AllOf {
-			if ref != nil {
-				walk(ref.Value)
+		onPath[root] = true
+		defer delete(onPath, root)
+
+		var out shallowSchema
+		var hasProps, truncated bool
+		seen := map[*openapi3.Schema]bool{}
+		var walk func(*openapi3.Schema)
+		walk = func(s *openapi3.Schema) {
+			if s == nil {
+				return
+			}
+			// 訪問済みのスキーマへの参照も 1 つと数える（同じ定義を何度も参照する allOf を、
+			// 解析のたびに上限なしで調べない）
+			if used >= limit {
+				truncated = true
+				return
+			}
+			used++
+			if seen[s] {
+				return
+			}
+			seen[s] = true
+			if out.typ == "" {
+				out.typ = schemaTypeStr(s.Type)
+			}
+			if out.format == "" {
+				out.format = s.Format
+			}
+			if schemaIsBinary(s) {
+				out.isFile = true
+			}
+			hasProps = hasProps || len(s.Properties) > 0
+			for _, ref := range s.AllOf {
+				if ref != nil {
+					walk(ref.Value)
+				}
 			}
 		}
-	}
-	walk(s)
-	if out.format == "binary" {
-		out.isFile = true
-	}
-	if out.typ == "" && !truncated {
-		switch {
-		case hasItems:
-			out.typ = "array"
-		case hasProps:
-			out.typ = "object"
-		case hasAlternatives:
-			// oneOf/anyOf の分岐は展開しないので、根拠の無い型の制約は付けない
-		default:
-			// buildFormPropertySchemaVisited が型の無い葉を string にするのと揃える
-			out.typ = "string"
+		walk(root)
+		if out.format == "binary" {
+			out.isFile = true
 		}
+		if !truncated {
+			out.typ = shallowFormType(root, out.typ, hasProps, func(refs openapi3.SchemaRefs) bool {
+				return allShallowBranchesObject(refs, limit, &used, analyze)
+			})
+		}
+		memo[root] = out
+		return out
 	}
-	return out, len(seen)
+	info := analyze(s)
+	return info, used
+}
+
+// shallowFormType は、展開したときに buildFormPropertySchemaVisited が付ける型を返す。declared は
+// allOf から求めた宣言された型、hasProps は allOf から集めたプロパティがあるか。allObject は、
+// oneOf/anyOf のブランチがすべて object と分かるかを返す。
+func shallowFormType(
+	root *openapi3.Schema,
+	declared string,
+	hasProps bool,
+	allObject func(openapi3.SchemaRefs) bool,
+) string {
+	switch {
+	case !hasProps && (len(root.OneOf) > 0 || len(root.AnyOf) > 0):
+		// buildFormPropBranches は、mergeAllOf が残す自身の oneOf（無ければ anyOf）を分岐にし、
+		// 宣言された型に関わらず、すべてのブランチが object のときだけ type: object を付ける
+		branches := root.OneOf
+		if len(branches) == 0 {
+			branches = root.AnyOf
+		}
+		if allObject(branches) {
+			return "object"
+		}
+		return ""
+	case declared != "":
+		return declared
+	case hasProps:
+		return "object"
+	default:
+		// buildFormPropertySchemaVisited が型の無い葉を string にするのと揃える
+		return "string"
+	}
+}
+
+// allShallowBranchesObject は、oneOf/anyOf のブランチがすべて object と分かるかを返す
+// （allBranchesObject の浅い解析版）。調べた参照は used に数え、limit に達したら false にする。
+func allShallowBranchesObject(
+	refs openapi3.SchemaRefs,
+	limit int,
+	used *int,
+	analyze func(*openapi3.Schema) shallowSchema,
+) bool {
+	n := 0
+	for _, ref := range refs {
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		if *used >= limit {
+			return false
+		}
+		*used++
+		info := analyze(ref.Value)
+		if info.format == "binary" || info.typ != "object" {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 // shallowFormPropertySchema は、展開できないスキーマ（循環参照・展開数の上限）の浅い表現。
