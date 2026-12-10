@@ -1425,7 +1425,11 @@ spec:
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
 
 - **During a rolling update**, add the `tls_*` fields only after every pod runs 1.29.0 or later.
-- **Rolling back** to 1.28.x or earlier: first remove the `tls_*` fields. TLS stays on, because the `tls_*` fields already require `tls: true` or a `rediss://` URL. Older versions verify the server certificate against the system trust store and present no client certificate, so they cannot connect to a Redis that needs your private CA or a client certificate. A `rediss://` URL with `skip_verify=true` is the exception: it skips verification on every version. Older versions also check the certificate against the host in `addrs` or `url`, so if you set `tls_server_name` because that host (for example an IP address) is not on the certificate, change it to a name the certificate covers before rolling back. When rolling back to 1.28.0 or earlier, also see [Upgrading from 1.28.0 or earlier](#upgrading-from-1280-or-earlier) for `url` with `tls: true`.
+- **Rolling back** to 1.28.x or earlier: change the config while still on 1.29.0, in this order.
+  1. If you set `tls_server_name` because the host in `addrs` or `url` (for example an IP address) is not on the certificate, first change that host to a name the certificate covers. Older versions check the certificate against that host, and they have no `tls_server_name`.
+  2. Then remove the `tls_*` fields. TLS stays on, because the `tls_*` fields already require `tls: true` or a `rediss://` URL.
+
+  Older versions verify the server certificate against the system trust store and present no client certificate, so they cannot connect to a Redis that needs your private CA or a client certificate. A `rediss://` URL with `skip_verify=true` is the exception: it skips verification on every version. When rolling back to 1.28.0 or earlier, also see [Upgrading from 1.28.0 or earlier](#upgrading-from-1280-or-earlier) for `url` with `tls: true`.
 
 ### Upgrading from 1.28.0 or earlier
 
