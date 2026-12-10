@@ -709,3 +709,22 @@ func TestBuildFormPropertySchema_ShallowAfterWalkBudget_Bounded(t *testing.T) {
 	require.GreaterOrEqual(t, walk.shallowBudget, -wrappers,
 		"at most one schema per call after the shared limit is used up")
 }
+
+// 長い allOf の連鎖（maxSchemaWalkNodes より長い）の奥にだけ binary があっても、公開スキーマが
+// ファイル入力と宣言するなら、実行時もファイルとして送る。
+func TestNewFormParameter_BinaryDeepInLongAllOf_IsFile(t *testing.T) {
+	schema := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	for range maxSchemaWalkNodes + 2000 {
+		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: schema}}}
+	}
+	root := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"x": {Value: schema}},
+	}
+
+	published := buildFormPropertySchema(root)["properties"].(map[string]any)["x"].(map[string]any)
+	require.Equal(t, true, published["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares x as a file")
+	require.True(t, formChild(newFormParameter(root), "x").isFile(),
+		"the runtime treats x as a file")
+}

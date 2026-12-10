@@ -19,7 +19,7 @@ type schemaWalk[S comparable] struct {
 	// refused は、展開数の上限で展開を断った回数。ある範囲を組み立てる前後で比べると、その範囲で
 	// 打ち切りがあったか分かる（budget が 0 でも、最後のスキーマまで展開できたことはある）。
 	refused int
-	// shallow は、展開できないスキーマの浅い解析（shallowFormSchema）の結果。展開数の上限に
+	// shallow は、展開できないスキーマの浅い解析（shallowFormSchemaN）の結果。展開数の上限に
 	// 達したあとで、同じ定義を参照するプロパティごとに解析し直さない。
 	shallow map[S]shallowSchema
 	// shallowBudget は、浅い解析があと何個のスキーマをたどってよいか（1 回の走査で共有する）。

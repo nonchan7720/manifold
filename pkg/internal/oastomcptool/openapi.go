@@ -268,25 +268,38 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // isFile は、この項目の値をファイルとして送るかを返す。
 //
 // 公開スキーマ（buildFormPropertySchemaVisited）がファイル入力と宣言するもの、つまり allOf を
-// 併合した結果が binary（binary の配列を含む）か、展開できないときの浅い表現がファイルである
-// ものは、必ずファイルとして扱う。加えて、oneOf / anyOf のブランチ（ブランチごとにファイル入力を
-// 公開する）や allOf のブランチに binary を含むものもファイルとして扱う。
+// 併合した結果（mergeAllOf と同じく、型・format は先行順で最初に宣言したもの）が binary か
+// binary の配列であるもの、または allOf でたどれるスキーマに binary を含むもの（展開できない
+// ときの浅い表現）は、必ずファイルとして扱う。加えて、oneOf / anyOf のブランチ（ブランチごとに
+// ファイル入力を公開する）に binary を含むものもファイルとして扱う。
+//
+// mergeAllOf と同じく、たどる数に上限は設けない（どのスキーマも 1 度しか見ないので、作業は
+// たどれるスキーマの数に比例する）。上限で打ち切ると、長い allOf の奥の binary を、公開
+// スキーマはファイルと宣言するのに、実行時は通常のフィールドとして送ってしまう。
 func (p formParameter) isFile() bool {
 	s := p.schema
 	if s == nil {
 		return false
 	}
-	info := shallowFormSchema(s)
-	if info.isFile {
+	var typ, format string
+	for _, n := range allOfPreorder(s) {
+		if typ == "" {
+			typ = schemaTypeStr(n.Type)
+		}
+		if format == "" {
+			format = n.Format
+		}
+	}
+	if format == "binary" {
 		return true
 	}
-	if info.typ == "array" && s.Items != nil && s.Items.Value != nil &&
+	if typ == "array" && s.Items != nil && s.Items.Value != nil &&
 		s.Items.Value.Format == "binary" {
 		return true
 	}
 	seen := map[*openapi3.Schema]bool{}
 	stack := []*openapi3.Schema{s}
-	for len(stack) > 0 && len(seen) < maxSchemaWalkNodes {
+	for len(stack) > 0 {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if n == nil || seen[n] {
@@ -659,18 +672,14 @@ type shallowSchema struct {
 	isFile bool
 }
 
-// shallowFormSchema は、循環参照や展開数の上限で展開できないスキーマについて、子を展開せずに
+// shallowFormSchemaN は、循環参照や展開数の上限で展開できないスキーマについて、子を展開せずに
 // 型・format・ファイルかどうかを求める。allOf は入れ子までたどり、mergeAllOf と同じく、
 // 自身に無い型・format を最初に宣言したブランチ（深さ優先）から取る。allOf をたどるときは
 // 同じスキーマを 1 度しか見ない（循環参照や、同じ定義を何度も参照する spec に備える）。
-func shallowFormSchema(s *openapi3.Schema) shallowSchema {
-	out, _ := shallowFormSchemaN(s, maxSchemaWalkNodes)
-	return out
-}
-
-// shallowFormSchemaN は shallowFormSchema の実体で、たどるスキーマの数を limit（1 以上）までに
-// して、たどった数を返す。limit で打ち切ったときは、宣言の無い型を推測しない（見ていない
-// ブランチが型を宣言しているかもしれないので、string などの根拠の無い型の制約を付けない）。
+//
+// たどるスキーマの数は limit（1 以上）までにして、たどった数を返す。limit で打ち切ったときは、
+// 宣言の無い型を推測しない（見ていないブランチが型を宣言しているかもしれないので、string などの
+// 根拠の無い型の制約を付けない）。
 func shallowFormSchemaN(s *openapi3.Schema, limit int) (shallowSchema, int) {
 	var out shallowSchema
 	var hasProps, hasItems, hasAlternatives, truncated bool
@@ -2333,7 +2342,7 @@ func CreateToolFunction( //nolint: gocyclo
 	return tool_function
 }
 
-// shallowOf は、s の浅い解析（shallowFormSchema）を、走査 w の間スキーマごとに使い回して返す。
+// shallowOf は、s の浅い解析（shallowFormSchemaN）を、走査 w の間スキーマごとに使い回して返す。
 // 解析でたどるスキーマの数は、1 回の走査で合わせて shallowBudget までにする（使い切ったあとは、
 // s 自身だけを見る）。別々のプロパティが同じ長い allOf の連鎖を参照しても、連鎖を何度も
 // たどらない。
