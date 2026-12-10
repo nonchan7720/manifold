@@ -396,12 +396,20 @@ func (g *ReverseGateway) rebuildUserServer(
 	g.registerPairingTool(ctx, srv, binding.IdentityKey)
 
 	if session != nil {
-		result, err := session.ListTools(ctx, nil)
+		callTimeout := config.DefaultCallTimeout
+		if cfg := g.byName[name]; cfg != nil {
+			callTimeout = cfg.CallTimeoutOrDefault()
+		}
+		// 応答しないタブで app.up の処理が止まらないよう、tools/list にも
+		// callTimeout を掛ける。
+		listCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		result, err := session.ListTools(listCtx, nil)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("list tools for app %s: %w", binding.Origin, err)
 		}
 		tools := dropReservedSessionTools(ctx, binding.Origin, result.Tools)
-		RegisterSessionTools(ctx, srv, tools, g.sessionResolver(binding))
+		RegisterSessionTools(ctx, srv, tools, g.sessionResolver(binding), callTimeout)
 	}
 
 	key := userServerKey(binding.IdentityKey, binding.Origin)

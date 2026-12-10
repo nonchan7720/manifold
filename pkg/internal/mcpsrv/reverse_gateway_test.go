@@ -905,3 +905,68 @@ func TestReverseGateway_HandleAppUp_InvalidTabToolDefinition_DoesNotPanic(t *tes
 	}
 	require.ElementsMatch(t, []string{"create_pairing_code", "fine"}, names)
 }
+
+// TestReverseGateway_CallTimeout_ReturnsToolError は、mcpServers.<name>.callTimeout が
+// タブへの tools/call に掛かり、応答しないタブがツールエラーになることを確かめる。
+func TestReverseGateway_CallTimeout_ReturnsToolError(t *testing.T) {
+	servers := staticReverseServers()
+	servers["app1"].CallTimeout = 100 * time.Millisecond
+	gateway := newTestReverseGateway(t, servers, staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	page := connectFakeTab(t, gateway, binding)
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	page.AddTool(
+		&mcp.Tool{Name: "hang", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+
+	connect := func() *mcp.ClientSession {
+		srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
+		require.NoError(t, err)
+		callerTransport, serverTransport := mcp.NewInMemoryTransports()
+		_, err = srv.Connect(t.Context(), serverTransport, nil)
+		require.NoError(t, err)
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "0.0.1"}, nil).
+			Connect(t.Context(), callerTransport, nil)
+		require.NoError(t, err)
+		return session
+	}
+	require.Eventually(t, func() bool {
+		session := connect()
+		defer session.Close()
+		list, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			return false
+		}
+		for _, tool := range list.Tools {
+			if tool.Name == "hang" {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 10*time.Millisecond, "hang should be registered after list_changed")
+
+	session := connect()
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "hang"})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	require.Contains(t, text.Text, "did not respond within 100ms")
+}
