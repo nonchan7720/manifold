@@ -119,14 +119,14 @@ func sortedSuccessStatusKeys(keys []string) []string {
 
 func dedupeBinaryFields(fields []BinaryField) []BinaryField {
 	var out []BinaryField
+	seen := map[string]bool{}
 	for _, f := range fields {
 		if len(f.Path) == 0 {
 			continue
 		}
-		if !slices.ContainsFunc(
-			out,
-			func(o BinaryField) bool { return slices.Equal(o.Path, f.Path) },
-		) {
+		key := binaryPathKey(f.Path)
+		if !seen[key] {
+			seen[key] = true
 			out = append(out, f)
 		}
 	}
@@ -142,7 +142,7 @@ func appendSeg(path []string, seg string) []string {
 // 大きさもこの数に収まる。spec は外部から来る入力で、同じ定義を複数のプロパティから
 // 参照すると位置の数そのものが指数的に増える。上限に達したら、それまでに見つけた
 // 位置だけを返す（見つからなかったフィールドは base64 のまま返り、カタログの構築は止めない）。
-// 幅優先でたどるので、ルートに近いフィールドから先に見つかる。
+// 幅優先でたどるので、上限に達しても、ルートに近いフィールドは見つかる。
 const maxBinaryWalkVisits = 10000
 
 // binaryNode は、walkBinary が 1 つのスキーマについて知る必要のあること。
@@ -168,6 +168,10 @@ type binaryWalkItem[S comparable] struct {
 	path   []string
 	// ancestors は、ルートからこのスキーマまでの経路にあるスキーマ（循環参照対策）。
 	ancestors []S
+	// order は、ルートからこのスキーマまでの各段で何番目の子か（ルートは roots の何番目か）。
+	// 子は allOf/oneOf/anyOf、items、プロパティの名前順に数える。辞書順に比べると、深さ優先で
+	// たどったときの順になる。
+	order []int
 }
 
 type binaryWalkKey[S comparable] struct {
@@ -179,15 +183,25 @@ type binaryWalkKey[S comparable] struct {
 // 同じ（スキーマ, 位置）は 1 度しかたどらない（allOf で同じ定義を何度も参照する spec でも、
 // 探索量が経路の数ではなく位置の数で済む）。経路上に同じスキーマがあれば、循環参照として
 // それ以上たどらない。登録する数は maxBinaryWalkVisits で打ち切る。
+//
+// 返す順は、深さ優先でたどったとき（roots の順、各スキーマでは allOf/oneOf/anyOf、items、
+// プロパティの名前順）の順にそろえる。同じ位置に contentMediaType の違う宣言があるとき、
+// dedupeBinaryFields は最初のものを残すので、ステータスの若い応答や allOf の宣言が、
+// 従来どおり後の応答や直接の宣言より優先される。
 func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryField {
 	var zero S
-	var fields []BinaryField
+	type found struct {
+		field BinaryField
+		order []int
+	}
+	var fields []found
 	seen := map[binaryWalkKey[S]]bool{}
 	// nodes は node の結果。同じ定義を多くの位置から参照する spec で、プロパティの一覧を
 	// 位置ごとに作り直さないようにする。
 	nodes := map[S]binaryNode[S]{}
 	queue := make([]binaryWalkItem[S], 0, len(roots))
-	push := func(schema S, path []string, ancestors []S) {
+	// order は親の order、child は親の何番目の子か（1 始まり、ルートは 0 で roots の番号を order に入れる）。
+	push := func(schema S, path []string, ancestors []S, order []int, child int) {
 		if schema == zero || len(seen) >= maxBinaryWalkVisits ||
 			slices.Contains(ancestors, schema) {
 			return
@@ -197,10 +211,18 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 			return
 		}
 		seen[key] = true
-		queue = append(queue, binaryWalkItem[S]{schema: schema, path: path, ancestors: ancestors})
+		if child > 0 {
+			order = append(slices.Clone(order), child)
+		}
+		queue = append(queue, binaryWalkItem[S]{
+			schema:    schema,
+			path:      path,
+			ancestors: ancestors,
+			order:     order,
+		})
 	}
-	for _, root := range roots {
-		push(root, nil, nil)
+	for i, root := range roots {
+		push(root, nil, nil, []int{i}, 0)
 	}
 	for len(queue) > 0 {
 		item := queue[0]
@@ -211,7 +233,10 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 			nodes[item.schema] = n
 		}
 		if n.binary {
-			fields = append(fields, BinaryField{Path: item.path, MediaType: n.mediaType})
+			fields = append(fields, found{
+				field: BinaryField{Path: item.path, MediaType: n.mediaType},
+				order: item.order,
+			})
 			continue
 		}
 		if len(seen) >= maxBinaryWalkVisits {
@@ -219,17 +244,29 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 			continue
 		}
 		ancestors := append(slices.Clone(item.ancestors), item.schema)
+		child := 0
 		for _, s := range n.same {
-			push(s, item.path, ancestors)
+			child++
+			push(s, item.path, ancestors, item.order, child)
 		}
 		if n.items != nil {
-			push(*n.items, appendSeg(item.path, BinaryArrayItem), ancestors)
+			child++
+			push(*n.items, appendSeg(item.path, BinaryArrayItem), ancestors, item.order, child)
 		}
 		for _, p := range n.props {
-			push(p.schema, appendSeg(item.path, p.name), ancestors)
+			if len(seen) >= maxBinaryWalkVisits {
+				break // 上限に達したら、残りのプロパティの位置は作らない
+			}
+			child++
+			push(p.schema, appendSeg(item.path, p.name), ancestors, item.order, child)
 		}
 	}
-	return fields
+	slices.SortStableFunc(fields, func(a, b found) int { return slices.Compare(a.order, b.order) })
+	out := make([]BinaryField, len(fields))
+	for i, f := range fields {
+		out[i] = f.field
+	}
+	return out
 }
 
 // binaryPathKey は path を、区切りが曖昧にならない文字列にする（各セグメントの長さを前に付ける）。

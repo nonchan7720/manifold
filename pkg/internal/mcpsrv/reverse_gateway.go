@@ -194,12 +194,20 @@ func (g *ReverseGateway) HandleAppUp(
 	// would publish this connection's catalog while the registry may still
 	// point at the previous one (and keep it there if the initial tools/list
 	// below fails), so the rebuild is replayed once binding has succeeded.
+	//
+	// rebuildMu serializes rebuilds of this connection from tools/list through
+	// publishing: otherwise the replay below (or an earlier notification) could
+	// fetch a list, stall, and then publish it over the newer list a later
+	// notification already published, dropping the tab's latest changes.
 	var (
 		sessionMu          sync.Mutex
 		session            *mcp.ClientSession
 		changedBeforeBound bool
+		rebuildMu          sync.Mutex
 	)
 	rebuild := func(ctx context.Context, live *mcp.ClientSession) {
+		rebuildMu.Lock()
+		defer rebuildMu.Unlock()
 		// Runs outside middleware.Recover (on the SDK's read goroutine, or after
 		// binding): a panic here (e.g. from a tab-supplied tool definition the
 		// SDK rejects) would otherwise terminate the whole gateway process.

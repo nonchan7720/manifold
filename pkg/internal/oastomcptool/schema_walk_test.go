@@ -199,3 +199,115 @@ func TestBuildInputSchema_WideSharedRefs_Bounded(t *testing.T) {
 	require.Less(t, countSchemaNodes(body["properties"]), maxSchemaWalkNodes+2*n)
 	require.Less(t, strings.Count(body["description"].(string), "("), 2*maxSchemaWalkNodes)
 }
+
+// D1 の allOf が D0 を 2 回参照し…という spec で、required が段ごとに倍にならないことを確認する。
+func TestMergeAllOf_SharedBranches_DedupesRequired(t *testing.T) {
+	schema := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"s": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+		Required: []string{"s"},
+	}
+	for range 40 {
+		ref := &openapi3.SchemaRef{Value: schema}
+		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref, ref}}
+	}
+
+	var merged *openapi3.Schema
+	finishesWithin(t, 10*time.Second, func() { merged = mergeAllOf(schema) })
+	require.Equal(t, []string{"s"}, merged.Required)
+}
+
+// 展開数の上限に達しても、葉のフィールドは型・enum・ファイル入力であることを保つ
+// （上限は再帰の展開だけを止める）。
+func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) {
+	exhausted := func() *schemaWalk[*openapi3.Schema] {
+		walk := newSchemaWalk[*openapi3.Schema]()
+		walk.budget = 0
+		return walk
+	}
+	stringType := &openapi3.Types{"string"}
+
+	t.Run("string with enum", func(t *testing.T) {
+		got := buildFormPropertySchemaVisited(
+			&openapi3.Schema{Type: stringType, Enum: []any{"x", "y"}},
+			exhausted(),
+		)
+		require.Equal(t, "string", got["type"])
+		require.Equal(t, []any{"x", "y"}, got["enum"])
+	})
+
+	t.Run("type from allOf", func(t *testing.T) {
+		got := buildFormPropertySchemaVisited(
+			&openapi3.Schema{
+				AllOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{Type: stringType}}},
+			},
+			exhausted(),
+		)
+		require.Equal(t, "string", got["type"])
+	})
+
+	t.Run("binary", func(t *testing.T) {
+		binary := &openapi3.Schema{Type: stringType, Format: "binary"}
+		got := buildFormPropertySchemaVisited(binary, exhausted())
+		want := buildFormPropertySchemaVisited(binary, newSchemaWalk[*openapi3.Schema]())
+		require.Equal(t, want, got)
+		require.True(t, newFormParameterVisited(binary, exhausted()).isFile,
+			"the runtime file detection must agree with the published schema")
+	})
+
+	t.Run("cycle stays a shallow object", func(t *testing.T) {
+		node := &openapi3.Schema{Type: &openapi3.Types{"object"}}
+		node.Properties = openapi3.Schemas{"next": {Value: node}}
+		got := buildFormPropertySchemaVisited(node, newSchemaWalk[*openapi3.Schema]())
+		next := got["properties"].(map[string]any)["next"].(map[string]any)
+		require.Equal(t, "object", next["type"])
+		require.NotContains(t, next, "properties")
+	})
+}
+
+// 前のプロパティが展開数の上限を使い切っても、後ろの必須の string は string のまま宣言される。
+func TestBuildInputSchema_LeafAfterWalkBudget_KeepsType(t *testing.T) {
+	for _, ct := range []string{"application/json", "multipart/form-data"} {
+		t.Run(ct, func(t *testing.T) {
+			spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+			  "/x":{"post":{"requestBody":{"content":{%q:{"schema":{"type":"object","required":["z"],
+			    "properties":{"a":{"$ref":"#/components/schemas/D20"},"z":{"type":"string"}}}}}},
+			  "responses":{"200":{"description":"ok"}}}}
+			},"components":{"schemas":{%s}}}`,
+				ct, sharedRefDefinitions("properties", "#/components/schemas/D", 20))
+			doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+			require.NoError(t, err)
+
+			schema := BuildInputSchema(doc.Paths.Find("/x").Post)
+			z := findProperty(t, schema, "z")
+			require.Equal(t, "string", z["type"])
+		})
+	}
+}
+
+// findProperty は入力スキーマ（map の入れ子）から、名前が name のプロパティを探す。
+func findProperty(t *testing.T, v any, name string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	var walk func(v any)
+	walk = func(v any) {
+		m, ok := v.(map[string]any)
+		if !ok || found != nil {
+			return
+		}
+		if props, ok := m["properties"].(map[string]any); ok {
+			if p, ok := props[name].(map[string]any); ok {
+				found = p
+				return
+			}
+		}
+		for _, c := range m {
+			walk(c)
+		}
+	}
+	walk(v)
+	require.NotNil(t, found, "property %q not found", name)
+	return found
+}

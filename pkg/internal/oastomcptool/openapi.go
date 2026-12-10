@@ -306,13 +306,18 @@ func mergeFormParameterBranches(
 
 // newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
 // 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。循環で再訪したスキーマや上限を超えた
-// スキーマでは、空の formParameter を返す（それ以上再帰しない）。
+// スキーマでは、それ以上再帰せず、展開せずに分かるファイルかどうかだけを持つ formParameter を
+// 返す（buildFormPropertySchemaVisited の浅い表現と判定を揃える）。
 func newFormParameterVisited(
 	schema *openapi3.Schema,
 	visited *schemaWalk[*openapi3.Schema],
 ) formParameter {
 	fp := formParameter{parameters: formParameters{}}
-	if schema == nil || !visited.enter(schema) {
+	if schema == nil {
+		return fp
+	}
+	if !visited.enter(schema) {
+		fp.isFile = shallowFormSchema(schema).isFile
 		return fp
 	}
 	defer visited.leave(schema)
@@ -410,7 +415,19 @@ func mergeAllOfVisited(
 	properties := openapi3.Schemas{}
 	maps.Copy(properties, merged.Properties)
 
-	required := append([]string{}, merged.Required...)
+	// required は重複を除いて併合する。同じブランチを何度も取り込む spec（D1 の allOf が D0 を
+	// 2 回参照し…）で、要素数が段ごとに倍になる（深さ 40 で 2^40 要素）のを防ぐ。
+	var required []string
+	requiredSeen := map[string]bool{}
+	addRequired := func(names []string) {
+		for _, name := range names {
+			if !requiredSeen[name] {
+				requiredSeen[name] = true
+				required = append(required, name)
+			}
+		}
+	}
+	addRequired(merged.Required)
 
 	visited[prop] = true
 	defer delete(visited, prop)
@@ -434,7 +451,7 @@ func mergeAllOfVisited(
 			}
 		}
 		maps.Copy(properties, sub.Properties)
-		required = append(required, sub.Required...)
+		addRequired(sub.Required)
 		if merged.Type == nil || len(*merged.Type) == 0 {
 			merged.Type = sub.Type
 		}
@@ -514,6 +531,99 @@ func binaryFieldMCPSchema(description string, metadata map[string]any) map[strin
 	}
 }
 
+// formPropertyDescription は prop の説明（x-mcp.description があればそちら）を返す。
+func formPropertyDescription(prop *openapi3.Schema) string {
+	desc := prop.Description
+	if ext := prop.Extensions; ext != nil {
+		if x, ok := ext["x-mcp"].(map[string]any); ok && x != nil {
+			if v, ok := x["description"].(string); ok {
+				desc = v
+			}
+		}
+	}
+	return desc
+}
+
+// formFileMetadata は、ファイル入力のフィールドに付ける _meta を返す。
+func formFileMetadata(isFile bool) map[string]any {
+	metadata := map[string]any{}
+	if isFile {
+		metadata["manifold"] = map[string]any{
+			"file":          true,
+			"fileInputHint": fileInputHint,
+		}
+	}
+	return metadata
+}
+
+// shallowSchema は、スキーマを展開せずに分かること（allOf は 1 段だけ見る）。
+type shallowSchema struct {
+	typ    string
+	format string
+	isFile bool
+}
+
+// shallowFormSchema は、循環参照や展開数の上限で展開できないスキーマについて、再帰せずに
+// 型・format・ファイルかどうかを求める。allOf は直下のブランチだけを見る（mergeAllOf と同じく、
+// 自身に無い型・format を最初に宣言したブランチから取る）。
+func shallowFormSchema(s *openapi3.Schema) shallowSchema {
+	out := shallowSchema{
+		typ:    schemaTypeStr(s.Type),
+		format: s.Format,
+		isFile: schemaIsBinary(s),
+	}
+	for _, ref := range s.AllOf {
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		if out.typ == "" {
+			out.typ = schemaTypeStr(ref.Value.Type)
+		}
+		if out.format == "" {
+			out.format = ref.Value.Format
+		}
+		if schemaIsBinary(ref.Value) {
+			out.isFile = true
+		}
+	}
+	if out.format == "binary" {
+		out.isFile = true
+	}
+	if out.typ == "" {
+		switch {
+		case s.Items != nil:
+			out.typ = "array"
+		case len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0:
+			out.typ = "object"
+		default:
+			// buildFormPropertySchemaVisited が型の無い葉を string にするのと揃える
+			out.typ = "string"
+		}
+	}
+	return out
+}
+
+// shallowFormPropertySchema は、展開できないスキーマ（循環参照・展開数の上限）の浅い表現。
+// 子は展開しないが、葉の型・enum・ファイル入力であることは保つ（上限に達しただけの
+// string のフィールドを object と宣言すると、正しい入力がスキーマに合わなくなる）。
+func shallowFormPropertySchema(prop *openapi3.Schema) map[string]any {
+	info := shallowFormSchema(prop)
+	desc := formPropertyDescription(prop)
+	metadata := formFileMetadata(info.isFile)
+	if info.format == "binary" {
+		return binaryFieldMCPSchema(desc, metadata)
+	}
+	result := map[string]any{
+		"type":        info.typ,
+		"description": desc,
+		"_meta":       metadata,
+	}
+	if len(prop.Enum) > 0 {
+		result["enum"] = prop.Enum
+	}
+	return result
+}
+
 // buildFormPropertySchema はフォームプロパティを MCP input schema のプロパティへ再帰変換する。
 func buildFormPropertySchema(prop *openapi3.Schema) map[string]any {
 	return buildFormPropertySchemaVisited(prop, newSchemaWalk[*openapi3.Schema]())
@@ -538,11 +648,7 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 	}
 	if !visited.enter(prop) {
 		// 循環参照か展開数の上限: これ以上再帰しない
-		return map[string]any{
-			"type":        "object",
-			"description": prop.Description,
-			"_meta":       map[string]any{},
-		}
+		return shallowFormPropertySchema(prop)
 	}
 	defer visited.leave(prop)
 
@@ -550,22 +656,8 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 		prop = mergeAllOf(prop)
 	}
 
-	desc := prop.Description
-	if ext := prop.Extensions; ext != nil {
-		if x, ok := ext["x-mcp"].(map[string]any); ok && x != nil {
-			if v, ok := x["description"].(string); ok {
-				desc = v
-			}
-		}
-	}
-
-	metadata := map[string]any{}
-	if schemaIsBinary(prop) {
-		metadata["manifold"] = map[string]any{
-			"file":          true,
-			"fileInputHint": fileInputHint,
-		}
-	}
+	desc := formPropertyDescription(prop)
+	metadata := formFileMetadata(schemaIsBinary(prop))
 
 	if prop.Format == "binary" {
 		return binaryFieldMCPSchema(desc, metadata)

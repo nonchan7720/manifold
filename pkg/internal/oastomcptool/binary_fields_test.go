@@ -214,3 +214,30 @@ func TestResponseBinaryFieldsSwagger_EmptyPropertyName(t *testing.T) {
 	got := ResponseBinaryFieldsSwagger(doc.Paths["/x"].Get, &doc)
 	require.Equal(t, [][]string{{""}}, paths(got))
 }
+
+// 同じ位置に contentMediaType の違う宣言があるとき、従来の深さ優先の順（ステータスの昇順、
+// allOf が直接の宣言より先）で最初の宣言が残ることを確認する。
+func TestResponseBinaryFields_MediaTypeConflict_KeepsDepthFirstOrder(t *testing.T) {
+	const png = `{"type":"string","format":"binary","contentMediaType":"image/png"}`
+	const pdf = `{"type":"string","format":"binary","contentMediaType":"application/pdf"}`
+	cases := map[string]string{
+		"across 2xx responses": `"200":{"description":"ok","content":{"application/json":{"schema":
+		    {"allOf":[{"type":"object","properties":{"f":` + png + `}}]}}}},
+		  "202":{"description":"ok","content":{"application/json":{"schema":
+		    {"type":"object","properties":{"f":` + pdf + `}}}}}`,
+		"allOf and direct property in one response": `"200":{"description":"ok","content":{"application/json":{"schema":
+		    {"allOf":[{"type":"object","properties":{"f":` + png + `}}],
+		     "type":"object","properties":{"f":` + pdf + `}}}}}`,
+	}
+	for name, responses := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := `{"openapi":"3.1.0","info":{"title":"t","version":"1"},
+			  "paths":{"/x":{"get":{"responses":{` + responses + `}}}}}`
+			doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+			require.NoError(t, err)
+
+			got := ResponseBinaryFields(doc.Paths.Find("/x").Get)
+			require.Equal(t, []BinaryField{{Path: []string{"f"}, MediaType: "image/png"}}, got)
+		})
+	}
+}

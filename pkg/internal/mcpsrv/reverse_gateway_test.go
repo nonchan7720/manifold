@@ -1147,3 +1147,57 @@ func TestReverseGateway_HandleAppUp_ListChangedDuringInit_ReplayedAfterBinding(t
 		return slices.Contains(listUserServerTools(t, gateway), "added")
 	}, 2*time.Second, 10*time.Millisecond, "the change during app.up must be reflected after binding")
 }
+
+func lateTool() (*mcp.Tool, mcp.ToolHandler) {
+	return &mcp.Tool{Name: "late", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		}
+}
+
+// A tools/list_changed that arrives while the replayed rebuild (after binding)
+// is still between its tools/list and publishing must not be overwritten by
+// the replay's older list: rebuilds of one connection are serialized.
+func TestReverseGateway_HandleAppUp_ReplayAndLaterChange_Serialized(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	gateway.Init(t.Context())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+
+	err := appUpWithListHook(
+		t,
+		gateway,
+		binding,
+		func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+			switch call {
+			case 1:
+				// Initial tools/list: change the list so the rebuild is replayed after binding.
+				result, err := next()
+				page.AddTool(addedTool())
+				time.Sleep(100 * time.Millisecond)
+				return result, err
+			case 2:
+				// Replayed rebuild: answer with a list that a later change makes stale,
+				// and stall long enough for that change's rebuild to run.
+				result, err := next()
+				page.AddTool(lateTool())
+				time.Sleep(300 * time.Millisecond)
+				return result, err
+			default:
+				return next()
+			}
+		},
+	)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), "late")
+	}, 2*time.Second, 10*time.Millisecond, "a later change must not be overwritten by the replay's older list")
+	// No stale publish may follow.
+	time.Sleep(300 * time.Millisecond)
+	require.Contains(t, listUserServerTools(t, gateway), "late")
+}
