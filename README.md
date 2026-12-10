@@ -1181,9 +1181,28 @@ Accepts downstream clients that present an HTTPS `client_id` resolving to a clie
 | `password`     | string   | Password                                              |
 | `db`           | int      | Database number                                       |
 | `master_name`  | string   | Sentinel master name                                  |
-| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store. Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
+| `tls`          | bool     | Connect over TLS 1.2 or later and verify the server certificate against the system trust store (or `tls_ca_file`). Also applies to `url`; a `rediss://` URL enables TLS without it. Use it for services that require in-transit encryption, such as Amazon ElastiCache |
+| `tls_ca_file`  | string   | PEM file of the CA certificates that verify the server certificate. When set, these CAs replace the system trust store. Requires `tls: true` or a `rediss://` URL |
+| `tls_cert_file` | string  | PEM file of the client certificate presented to the server (mutual TLS). Set together with `tls_key_file`. Requires `tls: true` or a `rediss://` URL |
+| `tls_key_file` | string   | PEM file of the private key for `tls_cert_file` |
+| `tls_server_name` | string | Host name matched against the server certificate (default: the host being connected to). Requires `tls: true` or a `rediss://` URL |
 | `cluster_mode` | bool     | Enable Cluster mode                                   |
 | `key_prefix`   | string   | Prefix prepended to every key stored in Redis (default: empty) |
+
+Setting a `tls_*` field without `tls: true` or a `rediss://` URL fails validation at startup instead of connecting in plain text. The certificate files are read once at startup, so restart the gateway after replacing them. There is no setting that turns off server certificate verification; point `tls_ca_file` at your private CA instead.
+
+With `cluster_mode` or `master_name`, `tls_server_name` applies to every node. Leave it unset when each node presents a certificate for its own host name.
+
+Example with a private CA and a client certificate:
+
+```yaml
+redis:
+  addrs: ["redis.internal:6380"]
+  tls: true
+  tls_ca_file: /etc/manifold/redis/ca.pem
+  tls_cert_file: /etc/manifold/redis/client.pem
+  tls_key_file: /etc/manifold/redis/client-key.pem
+```
 
 #### `sqlite`
 
@@ -1400,6 +1419,13 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### Upgrading from 1.28.x or earlier
+
+1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
+
+- **During a rolling update**, add the `tls_*` fields only after every pod runs 1.29.0 or later.
+- **Rolling back** to 1.28.x or earlier: first remove the `tls_*` fields. Older versions can connect only to a Redis whose certificate the system trust store accepts and that does not require a client certificate.
 
 ### Upgrading from 1.28.0 or earlier
 

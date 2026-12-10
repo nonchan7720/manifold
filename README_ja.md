@@ -1181,9 +1181,28 @@ DCR で登録する代わりに、Client ID Metadata Document を指す HTTPS �
 | `password`     | string   | パスワード                                            |
 | `db`           | int      | データベース番号                                      |
 | `master_name`  | string   | Sentinel マスター名                                   |
-| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストアで検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
+| `tls`          | bool     | TLS 1.2 以上で接続し、サーバー証明書をシステムの信頼ストア（または `tls_ca_file`）で検証する。`url` にも適用する（`rediss://` の URL なら指定しなくても TLS になる）。Amazon ElastiCache など、転送中の暗号化が必要なサービスで使う |
+| `tls_ca_file`  | string   | サーバー証明書の検証に使う CA 証明書の PEM ファイル。指定すると、システムの信頼ストアの代わりにこの CA だけで検証する。`tls: true` か `rediss://` の URL が必要 |
+| `tls_cert_file` | string  | サーバーに提示するクライアント証明書の PEM ファイル（mTLS）。`tls_key_file` と一緒に指定する。`tls: true` か `rediss://` の URL が必要 |
+| `tls_key_file` | string   | `tls_cert_file` の秘密鍵の PEM ファイル |
+| `tls_server_name` | string | サーバー証明書と照合するホスト名（既定: 接続先のホスト名）。`tls: true` か `rediss://` の URL が必要 |
 | `cluster_mode` | bool     | Cluster モード有効化                                  |
 | `key_prefix`   | string   | Redis に保存するすべてのキーの先頭に付ける接頭辞（既定: 空） |
+
+`tls: true` も `rediss://` の URL もないまま `tls_*` を指定すると、平文で接続せず、起動時の検証でエラーになります。証明書のファイルは起動時に一度だけ読むので、差し替えたらゲートウェイを再起動してください。サーバー証明書の検証を無効にする設定はありません。プライベート CA を使う場合は `tls_ca_file` にその CA を指定してください。
+
+`cluster_mode` や `master_name` を使う場合、`tls_server_name` はすべてのノードに適用されます。ノードごとに自分のホスト名の証明書を提示する構成では、指定しないでください。
+
+プライベート CA とクライアント証明書を使う例:
+
+```yaml
+redis:
+  addrs: ["redis.internal:6380"]
+  tls: true
+  tls_ca_file: /etc/manifold/redis/ca.pem
+  tls_cert_file: /etc/manifold/redis/client.pem
+  tls_key_file: /etc/manifold/redis/client-key.pem
+```
 
 #### `sqlite`
 
@@ -1400,6 +1419,13 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+### 1.28.x 以前からのアップグレード
+
+1.29.0 で `redis.tls_ca_file`、`tls_cert_file`、`tls_key_file`、`tls_server_name` を追加しました。既存の設定の変更は不要です。1.28.x 以前はこれらを無視し、サーバー証明書をシステムの信頼ストアで検証します。そのため、プライベート CA を使う構成では、旧バージョンの Pod は起動時に接続に失敗します。検証なしの接続に切り替わることはありません。
+
+- **ローリングアップデート中は**、すべての Pod が 1.29.0 以降になってから `tls_*` を追加してください。
+- **1.28.x 以前へロールバックする場合は**、先に `tls_*` を外してください。旧バージョンが接続できるのは、システムの信頼ストアで検証できる証明書を提示し、クライアント証明書を求めない Redis だけです。
 
 ### 1.28.0 以前からのアップグレード
 
