@@ -253,8 +253,14 @@ func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) 
 		got := buildFormPropertySchemaVisited(binary, exhausted())
 		want := buildFormPropertySchemaVisited(binary, newSchemaWalk[*openapi3.Schema]())
 		require.Equal(t, want, got)
-		require.True(t, newFormParameterVisited(binary, exhausted()).isFile,
-			"the runtime file detection must agree with the published schema")
+		require.True(
+			t,
+			newFormParameterVisited(
+				binary,
+				&formParamWalk{schemaWalk: exhausted(), done: map[*openapi3.Schema]formParameter{}},
+			).isFile,
+			"the runtime file detection must agree with the published schema",
+		)
 	})
 
 	t.Run("cycle stays a shallow object", func(t *testing.T) {
@@ -310,4 +316,53 @@ func findProperty(t *testing.T, v any, name string) map[string]any {
 	walk(v)
 	require.NotNil(t, found, "property %q not found", name)
 	return found
+}
+
+// 共有 allOf を経路ごとに組み立て直すと、実行時の木だけが先に展開数の上限に達し、公開スキーマに
+// あるフィールドが実行時の木に無くなる。公開スキーマでファイル入力のフィールドは、実行時も
+// ファイルとして扱われることを確認する。
+func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
+	const depth = 40
+	spec := fmt.Sprintf(`{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+	  "/x":{"post":{"requestBody":{"content":{"multipart/form-data":{"schema":{
+	    "allOf":[{"$ref":"#/components/schemas/D%d"}],
+	    "properties":{"z":{"type":"object","properties":{"f":{"type":"string","format":"binary"}}}}}}}},
+	  "responses":{"200":{"description":"ok"}}}}
+	},"components":{"schemas":{%s}}}`,
+		depth, sharedRefDefinitions("allOf", "#/components/schemas/D", depth))
+	doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+	require.NoError(t, err)
+	op := doc.Paths.Find("/x").Post
+
+	published := findProperty(t, BuildInputSchema(op), "f")
+	require.Equal(t, true, published["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares z.f as a file")
+
+	var fp formParameter
+	finishesWithin(t, 10*time.Second, func() {
+		fp = newFormParameter(op.RequestBody.Value.Content["multipart/form-data"].Schema.Value)
+	})
+	z, ok := fp.parameters["z"]
+	require.True(t, ok, "the runtime tree must contain z")
+	require.True(t, z.parameters["f"].isFile, "the runtime tree must treat z.f as a file")
+}
+
+// 展開数の上限に達したときの浅い表現でも、入れ子の allOf の型をたどる。型の手がかりが無い
+// oneOf には、型の制約を付けない。
+func TestBuildFormPropertySchema_AtWalkBudget_NestedAllOfType(t *testing.T) {
+	exhausted := func() *schemaWalk[*openapi3.Schema] {
+		walk := newSchemaWalk[*openapi3.Schema]()
+		walk.budget = 0
+		return walk
+	}
+	nested := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{
+		AllOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}},
+	}}}}
+	require.Equal(t, "string", buildFormPropertySchemaVisited(nested, exhausted())["type"])
+
+	oneOf := &openapi3.Schema{OneOf: openapi3.SchemaRefs{
+		{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		{Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}}},
+	}}
+	require.NotContains(t, buildFormPropertySchemaVisited(oneOf, exhausted()), "type")
 }

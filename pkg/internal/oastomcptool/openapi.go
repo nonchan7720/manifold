@@ -261,7 +261,25 @@ func schemaIsBinary(schema *openapi3.Schema) bool {
 
 // newFormParameter はフォームスキーマから formParameter を再帰的に構築する。
 func newFormParameter(schema *openapi3.Schema) formParameter {
-	return newFormParameterVisited(schema, newSchemaWalk[*openapi3.Schema]())
+	return newFormParameterVisited(schema, newFormParamWalk())
+}
+
+// formParamWalk は newFormParameterVisited の状態。
+type formParamWalk struct {
+	*schemaWalk[*openapi3.Schema]
+	// done は組み立て終えたスキーマの formParameter。共有参照（allOf で同じ定義を何度も参照する
+	// spec など）を経路ごとに組み立て直さず使い回す。経路ごとに組み立てると、共有ブランチを
+	// 1 度だけマージする公開スキーマ側（mergeAllOf）より先に展開数の上限に達し、公開した
+	// フィールドが実行時の木に無い（ファイルとして扱われない）ことが起きる。
+	// formParameter の map は組み立て後に書き換えないので、共有してよい。
+	done map[*openapi3.Schema]formParameter
+}
+
+func newFormParamWalk() *formParamWalk {
+	return &formParamWalk{
+		schemaWalk: newSchemaWalk[*openapi3.Schema](),
+		done:       map[*openapi3.Schema]formParameter{},
+	}
 }
 
 // mergeFormParameterBranches は oneOf/anyOf の各ブランチを処理する。ブランチの formParameters は
@@ -272,7 +290,7 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // discBranches に記録する。
 func mergeFormParameterBranches(
 	refs openapi3.SchemaRefs,
-	visited *schemaWalk[*openapi3.Schema],
+	visited *formParamWalk,
 	discriminator *openapi3.Discriminator,
 	merged formParameters,
 ) (isFile bool, discBranches map[string]formParameters) {
@@ -304,23 +322,29 @@ func mergeFormParameterBranches(
 	return isFile, discBranches
 }
 
-// newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
-// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。循環で再訪したスキーマや上限を超えた
+// newFormParameterVisited は newFormParameter の実体。visited（formParamWalk）は循環参照による
+// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見て、組み立て終えたスキーマの結果を使い回す。循環で再訪したスキーマや上限を超えた
 // スキーマでは、それ以上再帰せず、展開せずに分かるファイルかどうかだけを持つ formParameter を
 // 返す（buildFormPropertySchemaVisited の浅い表現と判定を揃える）。
 func newFormParameterVisited(
 	schema *openapi3.Schema,
-	visited *schemaWalk[*openapi3.Schema],
-) formParameter {
-	fp := formParameter{parameters: formParameters{}}
+	visited *formParamWalk,
+) (fp formParameter) {
+	fp = formParameter{parameters: formParameters{}}
 	if schema == nil {
 		return fp
+	}
+	if done, ok := visited.done[schema]; ok {
+		return done
 	}
 	if !visited.enter(schema) {
 		fp.isFile = shallowFormSchema(schema).isFile
 		return fp
 	}
-	defer visited.leave(schema)
+	defer func() {
+		visited.leave(schema)
+		visited.done[schema] = fp
+	}()
 
 	fp.isFile = schemaIsBinary(schema)
 
@@ -556,45 +580,58 @@ func formFileMetadata(isFile bool) map[string]any {
 	return metadata
 }
 
-// shallowSchema は、スキーマを展開せずに分かること（allOf は 1 段だけ見る）。
+// shallowSchema は、スキーマの子（プロパティ・items）を展開せずに分かること。
 type shallowSchema struct {
+	// typ は宣言された型。宣言が無く、手がかりも無ければ空（型の制約を付けない）。
 	typ    string
 	format string
 	isFile bool
 }
 
-// shallowFormSchema は、循環参照や展開数の上限で展開できないスキーマについて、再帰せずに
-// 型・format・ファイルかどうかを求める。allOf は直下のブランチだけを見る（mergeAllOf と同じく、
-// 自身に無い型・format を最初に宣言したブランチから取る）。
+// shallowFormSchema は、循環参照や展開数の上限で展開できないスキーマについて、子を展開せずに
+// 型・format・ファイルかどうかを求める。allOf は入れ子までたどり、mergeAllOf と同じく、
+// 自身に無い型・format を最初に宣言したブランチ（深さ優先）から取る。allOf をたどるときは
+// 同じスキーマを 1 度しか見ない（循環参照や、同じ定義を何度も参照する spec に備える）。
 func shallowFormSchema(s *openapi3.Schema) shallowSchema {
-	out := shallowSchema{
-		typ:    schemaTypeStr(s.Type),
-		format: s.Format,
-		isFile: schemaIsBinary(s),
-	}
-	for _, ref := range s.AllOf {
-		if ref == nil || ref.Value == nil {
-			continue
+	var out shallowSchema
+	var hasProps, hasItems, hasAlternatives bool
+	seen := map[*openapi3.Schema]bool{}
+	var walk func(*openapi3.Schema)
+	walk = func(s *openapi3.Schema) {
+		if s == nil || seen[s] || len(seen) >= maxSchemaWalkNodes {
+			return
 		}
+		seen[s] = true
 		if out.typ == "" {
-			out.typ = schemaTypeStr(ref.Value.Type)
+			out.typ = schemaTypeStr(s.Type)
 		}
 		if out.format == "" {
-			out.format = ref.Value.Format
+			out.format = s.Format
 		}
-		if schemaIsBinary(ref.Value) {
+		if schemaIsBinary(s) {
 			out.isFile = true
 		}
+		hasProps = hasProps || len(s.Properties) > 0
+		hasItems = hasItems || s.Items != nil
+		hasAlternatives = hasAlternatives || len(s.OneOf) > 0 || len(s.AnyOf) > 0
+		for _, ref := range s.AllOf {
+			if ref != nil {
+				walk(ref.Value)
+			}
+		}
 	}
+	walk(s)
 	if out.format == "binary" {
 		out.isFile = true
 	}
 	if out.typ == "" {
 		switch {
-		case s.Items != nil:
+		case hasItems:
 			out.typ = "array"
-		case len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0:
+		case hasProps:
 			out.typ = "object"
+		case hasAlternatives:
+			// oneOf/anyOf の分岐は展開しないので、根拠の無い型の制約は付けない
 		default:
 			// buildFormPropertySchemaVisited が型の無い葉を string にするのと揃える
 			out.typ = "string"
@@ -614,9 +651,11 @@ func shallowFormPropertySchema(prop *openapi3.Schema) map[string]any {
 		return binaryFieldMCPSchema(desc, metadata)
 	}
 	result := map[string]any{
-		"type":        info.typ,
 		"description": desc,
 		"_meta":       metadata,
+	}
+	if info.typ != "" {
+		result["type"] = info.typ
 	}
 	if len(prop.Enum) > 0 {
 		result["enum"] = prop.Enum
