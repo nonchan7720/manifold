@@ -3,10 +3,12 @@ package oastomcptool
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/getkin/kin-openapi/openapi2"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -554,4 +556,105 @@ func TestMergeAllOf_Precedence(t *testing.T) {
 	require.Same(t, fromB, merged.Properties["x"].Value)
 	require.Equal(t, "a", merged.Format)
 	require.Nil(t, merged.AllOf)
+}
+
+// retainedEntries は、done からたどれる formParameters の map の要素数を、同じ map を 1 度だけ
+// 数えて返す（親が参照する子の map も含む）。
+func retainedEntries(done map[*openapi3.Schema]formParameter) int {
+	seen := map[unsafe.Pointer]bool{}
+	total := 0
+	var stack []formParameters
+	push := func(m formParameters) {
+		if m == nil {
+			return
+		}
+		ptr := reflect.ValueOf(m).UnsafePointer()
+		if !seen[ptr] {
+			seen[ptr] = true
+			stack = append(stack, m)
+		}
+	}
+	for _, fp := range done {
+		push(fp.parameters)
+		for _, b := range fp.discriminatorBranches {
+			push(b)
+		}
+	}
+	for len(stack) > 0 {
+		m := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		total += len(m)
+		for _, child := range m {
+			push(child.parameters)
+			for _, b := range child.discriminatorBranches {
+				push(b)
+			}
+		}
+	}
+	return total
+}
+
+// 保持する要素数の上限には、親が参照する子の map も含める。上限を埋めたあとで、使い回せない
+// 大きな共有スキーマ C を多くの親が参照しても、親ごとに組み立て直した C の map を done 経由で
+// 保持し続けない。
+func TestNewFormParameter_CacheBound_CountsChildMaps(t *testing.T) {
+	str := &openapi3.Schema{Type: &openapi3.Types{"string"}}
+	shared := &openapi3.Schema{Properties: openapi3.Schemas{}}
+	for i := range 2000 {
+		shared.Properties[fmt.Sprintf("c%04d", i)] = &openapi3.SchemaRef{Value: str}
+	}
+	root := &openapi3.Schema{Properties: openapi3.Schemas{
+		// 名前順で最初にたどり、保持する要素数の上限をほぼ埋める。
+		"a": {Value: chain("oneOf", 630)},
+	}}
+	for i := range 1000 {
+		parent := &openapi3.Schema{Properties: openapi3.Schemas{"c": {Value: shared}}}
+		root.Properties[fmt.Sprintf("p%04d", i)] = &openapi3.SchemaRef{Value: parent}
+	}
+
+	walk := newFormParamWalk()
+	var fp formParameter
+	finishesWithin(t, 20*time.Second, func() { fp = newFormParameterVisited(root, walk) })
+
+	require.LessOrEqual(t, retainedEntries(walk.done), maxFormParamCachedEntries)
+	require.Len(
+		t,
+		fp.parameters["p0999"].parameters["c"].parameters,
+		2000,
+		"results are not truncated",
+	)
+}
+
+// 実行時の allOf の展開は、処理中の祖先へ戻る allOf をたどらない（ブランチを組み立てていたとき
+// と同じ）。祖先の通常の定義が、公開スキーマでファイル入力として宣言するフィールドを上書きしない。
+//
+//	A = {allOf: [C], y: string, z: B}
+//	B = {allOf: [C, A]}
+//	C = {y: binary}
+func TestNewFormParameter_AllOfBackToAncestor_KeepsFileField(t *testing.T) {
+	c := &openapi3.Schema{Properties: openapi3.Schemas{
+		"y": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}},
+	}}
+	b := &openapi3.Schema{}
+	a := &openapi3.Schema{
+		Type:  &openapi3.Types{"object"},
+		AllOf: openapi3.SchemaRefs{{Value: c}},
+		Properties: openapi3.Schemas{
+			"y": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+			"z": {Value: b},
+		},
+	}
+	b.AllOf = openapi3.SchemaRefs{{Value: c}, {Value: a}}
+
+	publishedZ := buildFormPropertySchema(a)["properties"].(map[string]any)["z"].(map[string]any)
+	publishedY := publishedZ["properties"].(map[string]any)["y"].(map[string]any)
+	require.Equal(
+		t,
+		true,
+		publishedY["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
+		"the published schema declares z.y as a file",
+	)
+
+	require.True(t, newFormParameter(a).parameters["z"].parameters["y"].isFile,
+		"the runtime tree treats z.y as a file")
 }

@@ -268,10 +268,10 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // formParamWalk は newFormParameterVisited の状態。
 type formParamWalk struct {
 	*schemaWalk[*openapi3.Schema]
-	// done は組み立て終えたスキーマの formParameter。共有参照（oneOf や items、プロパティで同じ定義を
-	// 何度も参照する spec など）を経路ごとに組み立て直さず使い回す。経路ごとに組み立てると作業が
-	// 指数的に増え、公開スキーマ側より先に展開数の上限に達して、公開したフィールドが実行時の木に
-	// 無い（ファイルとして扱われない）ことが起きる（allOf は使い回さずに 1 度ずつ訪れる）。
+	// done は組み立て終えたスキーマの formParameter。共有参照（allOf で同じ定義を何度も参照する
+	// spec など）を経路ごとに組み立て直さず使い回す。経路ごとに組み立てると作業が指数的に増え、
+	// 公開スキーマ側（mergeAllOf は同じ定義を 1 度しか訪れない）より先に展開数の上限に達して、
+	// 公開したフィールドが実行時の木に無い（ファイルとして扱われない）ことが起きる。
 	// formParameter の map は組み立て後に書き換えないので、共有してよい。
 	//
 	// ただし、結果が経路に依存するもの（自身より上の祖先への循環参照で打ち切った部分を含むもの）
@@ -290,10 +290,11 @@ type formParamWalk struct {
 // maxFormParamCachedEntries は、1 回の newFormParameter が使い回すために保持する結果（done）の
 // 要素数の上限。
 //
-// oneOf / anyOf / items は、子の formParameters を親へ書き写す。D<i> の oneOf が D<i-1> を参照する
+// allOf / oneOf / anyOf / items は、子の formParameters を親へ書き写す。D<i> の allOf が D<i-1> を参照する
 // 連鎖では、段ごとの結果がそれまでの段の要素をすべて持つので、全段の結果を保持すると、展開数の
 // 上限（maxSchemaWalkNodes）の内側でも要素数が段数の二乗で増える。上限を超える結果は保持しない
 // （結果そのものは欠けない。使い回せないぶん組み立て直すが、展開数の上限で作業量は抑えられる）。
+// 保持する結果から参照される子孫の map も、この上限に含める（formParamWalk.remember を参照）。
 const maxFormParamCachedEntries = 20 * maxSchemaWalkNodes
 
 func newFormParamWalk() *formParamWalk {
@@ -306,16 +307,16 @@ func newFormParamWalk() *formParamWalk {
 }
 
 // remember は、組み立て終えた schema の結果を、保持する要素数の上限に収まるときだけ done に残す。
-func (w *formParamWalk) remember(schema *openapi3.Schema, fp formParameter) {
-	size := len(fp.parameters)
-	for _, branch := range fp.discriminatorBranches {
-		size += len(branch)
+// retained は、fp からたどれる map の要素のうち、まだ cached に数えていないもの（fp 自身の要素と、
+// done に無い子孫の要素）の数。残したら、それらは数えたことになるので 0 を返す。残さなければ
+// retained をそのまま返し、呼び出し元（親）が自分の分に足す。
+func (w *formParamWalk) remember(schema *openapi3.Schema, fp formParameter, retained int) int {
+	if w.cached+retained > maxFormParamCachedEntries {
+		return retained
 	}
-	if w.cached+size > maxFormParamCachedEntries {
-		return
-	}
-	w.cached += size
+	w.cached += retained
 	w.done[schema] = fp
+	return 0
 }
 
 // mergeFormParameterBranches は oneOf/anyOf の各ブランチを処理する。ブランチの formParameters は
@@ -329,12 +330,15 @@ func mergeFormParameterBranches(
 	visited *formParamWalk,
 	discriminator *openapi3.Discriminator,
 	merged formParameters,
-) (isFile bool, discBranches map[string]formParameters) {
+) (isFile bool, discBranches map[string]formParameters, retained int) {
 	for _, ref := range refs {
 		if ref == nil || ref.Value == nil {
 			continue
 		}
-		branch := newFormParameterVisited(ref.Value, visited)
+		branch, branchRetained := buildFormParameter(ref.Value, visited)
+		// ブランチの map は discBranches から参照されることがあり、その子孫は書き写した要素から
+		// 参照される。多めに数える（書き写した分と重なる）が、上限を超えて保持することはない。
+		retained += branchRetained
 		maps.Copy(merged, branch.parameters)
 		if branch.isFile {
 			isFile = true
@@ -355,35 +359,43 @@ func mergeFormParameterBranches(
 		}
 		discBranches[fmt.Sprintf("%v", key)] = branch.parameters
 	}
-	return isFile, discBranches
+	return isFile, discBranches, retained
 }
 
-// newFormParameterVisited は newFormParameter の実体。visited（formParamWalk）は循環参照による
-// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見て、組み立て終えたスキーマの結果を使い回す。循環で再訪したスキーマや上限を超えた
-// スキーマでは、それ以上再帰せず、展開せずに分かるファイルかどうかだけを持つ formParameter を
-// 返す（buildFormPropertySchemaVisited の浅い表現と判定を揃える）。
-func newFormParameterVisited(
+// newFormParameterVisited は newFormParameter の実体。
+func newFormParameterVisited(schema *openapi3.Schema, visited *formParamWalk) formParameter {
+	fp, _ := buildFormParameter(schema, visited)
+	return fp
+}
+
+// buildFormParameter は schema の formParameter を組み立て、まだ cached に数えていない、保持される
+// map の要素数（formParamWalk.remember を参照）とともに返す。visited（formParamWalk）は循環参照に
+// よる無限再帰と、展開数の上限（maxSchemaWalkNodes）を見て、組み立て終えたスキーマの結果を
+// 使い回す。循環で再訪したスキーマや上限を超えたスキーマでは、それ以上再帰せず、展開せずに
+// 分かるファイルかどうかだけを持つ formParameter を返す（buildFormPropertySchemaVisited の浅い
+// 表現と判定を揃える）。
+func buildFormParameter(
 	schema *openapi3.Schema,
 	visited *formParamWalk,
-) (fp formParameter) {
+) (fp formParameter, retained int) {
 	fp = formParameter{parameters: formParameters{}}
 	if schema == nil {
-		return fp
+		return fp, 0
 	}
 	if done, ok := visited.done[schema]; ok {
-		return done
+		return done, 0
 	}
 	if d, onPath := visited.depth[schema]; onPath {
 		// 循環参照: これ以上再帰しない
 		visited.low = min(visited.low, d)
 		fp.isFile = shallowFormSchema(schema).isFile
-		return fp
+		return fp, 0
 	}
 	if !visited.enter(schema) {
 		// 展開数の上限
 		visited.low = -1
 		fp.isFile = shallowFormSchema(schema).isFile
-		return fp
+		return fp, 0
 	}
 	d := len(visited.depth)
 	visited.depth[schema] = d
@@ -392,72 +404,78 @@ func newFormParameterVisited(
 	defer func() {
 		visited.leave(schema)
 		delete(visited.depth, schema)
+		retained += len(fp.parameters)
 		if visited.low >= d {
-			visited.remember(schema, fp)
+			retained = visited.remember(schema, fp, retained)
 		}
 		visited.low = min(outer, visited.low)
 	}()
 
-	// allOf は、ブランチを 1 つずつ組み立てて書き写すのではなく、allOf でたどれるスキーマ（自身を
-	// 含む）を 1 度ずつ訪れて、それぞれの oneOf / anyOf / items / properties を直接書き込む。
-	// ブランチごとの結果を作らないので、allOf の連鎖や共有でも、作業と保持する量はたどれる
-	// スキーマの数に比例する。書き込む順序はブランチを組み立てて書き写していたときと同じ
-	// （ブランチが先、自身が最後。同じスキーマが何度も現れるときは最後に現れた位置）で、
-	// 後に書いたものが勝つ。discriminator は、これまでどおり自身のものだけを使う。
-	for _, member := range allOfLastPostorder(schema) {
-		self := member == schema
-		if schemaIsBinary(member) {
+	fp.isFile = schemaIsBinary(schema)
+
+	// allOf のブランチは、組み立てた結果を書き写す。ブランチの map は書き写したあと保持されない
+	// が、その子孫は書き写した要素から参照されるので、ブランチの retained を足す（多めに数える）。
+	for _, ref := range schema.AllOf {
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		branch, branchRetained := buildFormParameter(ref.Value, visited)
+		retained += branchRetained
+		maps.Copy(fp.parameters, branch.parameters)
+		if branch.isFile {
 			fp.isFile = true
-		}
-
-		oneOfFile, oneOfBranches := mergeFormParameterBranches(
-			member.OneOf,
-			visited,
-			member.Discriminator,
-			fp.parameters,
-		)
-		anyOfFile, anyOfBranches := mergeFormParameterBranches(
-			member.AnyOf,
-			visited,
-			member.Discriminator,
-			fp.parameters,
-		)
-		if oneOfFile || anyOfFile {
-			fp.isFile = true
-		}
-		switch {
-		case !self:
-		case oneOfBranches != nil:
-			fp.discriminatorProperty = sanitizeParamName(member.Discriminator.PropertyName)
-			fp.discriminatorBranches = oneOfBranches
-		case anyOfBranches != nil:
-			fp.discriminatorProperty = sanitizeParamName(member.Discriminator.PropertyName)
-			fp.discriminatorBranches = anyOfBranches
-		}
-
-		// 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object
-		// （report_form_inputs の各要素など）の場合、その properties / discriminator 情報を配列自身
-		// の formParameter にマージし、writeMultipartValue が配列の各要素（map[string]any）を展開
-		// する際に同じ formParameter を使い回せるようにする。
-		if member.Items != nil && member.Items.Value != nil {
-			items := newFormParameterVisited(member.Items.Value, visited)
-			maps.Copy(fp.parameters, items.parameters)
-			if self && items.discriminatorProperty != "" {
-				fp.discriminatorProperty = items.discriminatorProperty
-				fp.discriminatorBranches = items.discriminatorBranches
-			}
-		}
-
-		// 展開数に上限があるので、どのプロパティが展開されるかが走査順で変わらないよう名前順にたどる。
-		for _, name := range slices.Sorted(maps.Keys(member.Properties)) {
-			if field := member.Properties[name]; field != nil {
-				child := newFormParameterVisited(field.Value, visited)
-				child.originalName = name
-				fp.parameters[sanitizeParamName(name)] = child
-			}
 		}
 	}
-	return fp
+
+	oneOfFile, oneOfBranches, oneOfRetained := mergeFormParameterBranches(
+		schema.OneOf,
+		visited,
+		schema.Discriminator,
+		fp.parameters,
+	)
+	anyOfFile, anyOfBranches, anyOfRetained := mergeFormParameterBranches(
+		schema.AnyOf,
+		visited,
+		schema.Discriminator,
+		fp.parameters,
+	)
+	retained += oneOfRetained + anyOfRetained
+	if oneOfFile || anyOfFile {
+		fp.isFile = true
+	}
+	switch {
+	case oneOfBranches != nil:
+		fp.discriminatorProperty = sanitizeParamName(schema.Discriminator.PropertyName)
+		fp.discriminatorBranches = oneOfBranches
+	case anyOfBranches != nil:
+		fp.discriminatorProperty = sanitizeParamName(schema.Discriminator.PropertyName)
+		fp.discriminatorBranches = anyOfBranches
+	}
+
+	// 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object
+	// （report_form_inputs の各要素など）の場合、その properties / discriminator 情報を配列自身
+	// の formParameter にマージし、writeMultipartValue が配列の各要素（map[string]any）を展開
+	// する際に同じ formParameter を使い回せるようにする。
+	if schema.Items != nil && schema.Items.Value != nil {
+		items, itemsRetained := buildFormParameter(schema.Items.Value, visited)
+		retained += itemsRetained
+		maps.Copy(fp.parameters, items.parameters)
+		if items.discriminatorProperty != "" {
+			fp.discriminatorProperty = items.discriminatorProperty
+			fp.discriminatorBranches = items.discriminatorBranches
+		}
+	}
+
+	// 展開数に上限があるので、どのプロパティが展開されるかが走査順で変わらないよう名前順にたどる。
+	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+		if field := schema.Properties[name]; field != nil {
+			child, childRetained := buildFormParameter(field.Value, visited)
+			retained += childRetained
+			child.originalName = name
+			fp.parameters[sanitizeParamName(name)] = child
+		}
+	}
+	return fp, retained
 }
 
 // mergeAllOf は allOf の各ブランチをマージした合成スキーマを返す。
@@ -570,29 +588,6 @@ func allOfLastPreorder(root *openapi3.Schema) []*openapi3.Schema {
 		}
 		order = append(order, top.s)
 		stack = stack[:len(stack)-1]
-	}
-	slices.Reverse(order)
-	return order
-}
-
-// allOfLastPostorder は、root から allOf でたどれるスキーマを、後行順（各ブランチとその先を順に、
-// 自身を最後に）に展開した並びで最後に現れた位置の順に返す。root は常に最後になる。展開した
-// 並びを逆にたどると「自身、ブランチを逆順に」の先行順になるので、その順で最初に現れた位置を
-// 集めて逆にする（展開はしない）。
-func allOfLastPostorder(root *openapi3.Schema) []*openapi3.Schema {
-	var order []*openapi3.Schema
-	seen := map[*openapi3.Schema]bool{}
-	stack := []*openapi3.Schema{root}
-	for len(stack) > 0 {
-		s := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		order = append(order, s)
-		// ブランチを逆順に訪れるよう、元の順に積む。
-		stack = append(stack, allOfBranches(s)...)
 	}
 	slices.Reverse(order)
 	return order
