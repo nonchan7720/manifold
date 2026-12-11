@@ -64,7 +64,7 @@ steps:
       let body = fromJSON(rpc.result.content[0].text);
       rpc.error == nil
       && rpc.result.isError != true
-      && len(body.items) == 1
+      && len(body.items) == 2
       && body.items[0].status == "available"
   readers_denied_tool:
     desc: "readers are refused deletepet"

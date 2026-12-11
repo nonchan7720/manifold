@@ -66,7 +66,7 @@ func newTestEdgeWSHandlerWithDeps(
 // issueMultiKeyEdgeToken pairs a single edge token to every key in keys, as
 // if the extension had paired once per profile-scoped server sharing that
 // token (see "ペアリングのプロファイル対応" in
-// docs/design/webmcp-reverse-gateway-phase2.ja.md).
+// docs/design/webmcp-reverse-gateway-phase2_ja.md).
 func issueMultiKeyEdgeToken(
 	t *testing.T,
 	pairing *edgeservices.PairingService,

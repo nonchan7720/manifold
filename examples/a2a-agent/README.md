@@ -30,8 +30,11 @@ curl http://localhost:9999/mcp/list?tools=true
 Connect from Claude Code and call a skill:
 
 ```bash
-claude mcp add --transport http translator http://localhost:9999/mcp/translator
+claude mcp add --transport http translator http://localhost:9999/mcp/translator \
+  --header "Authorization: Bearer dummy"
 ```
+
+Requests to `/mcp/{server_name}` must carry a Bearer token. The gateway does not verify its value for a top-level `agents` entry, so any value works here: `auth.jwt` is a `mcpServers.<name>` setting and an `agents` entry has no such field. If callers of the agent must be authenticated, do it in front of the gateway, or attach the agent to an `mcpServers.<name>` entry that sets `auth.jwt`. In this example the token is not forwarded to the agent either: to authenticate to an agent, set `authValue`, `oauth2` or `tokenExchange` (see [A2A agents](../../docs/a2a-agents.md)).
 
 A call looks like this (tool name = skill id):
 

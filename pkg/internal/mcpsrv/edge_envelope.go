@@ -3,7 +3,7 @@ package mcpsrv
 import "encoding/json"
 
 // EdgeFrameType is the "type" discriminator of an edge WebSocket envelope
-// frame (see the "フレーム定義" table in docs/design/webmcp-reverse-gateway.ja.md).
+// frame (see the "フレーム定義" table in docs/design/webmcp-reverse-gateway_ja.md).
 type EdgeFrameType string
 
 const (

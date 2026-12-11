@@ -3,9 +3,12 @@ package redis
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
 	"time"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -29,12 +32,10 @@ func (c *Client) prefixed(key string) string {
 // NewClient initializes a new Redis connection based on the provided configuration.
 func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	var tlsConfig *tls.Config
-	if cfg.TLS {
-		// Provide a basic TLS configuration
-		tlsConfig = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			// You can add more specific TLS configurations here if needed
-			// such as RootCAs or InsecureSkipVerify depending on the environment.
+	if cfg.TLS || cfg.HasTLSOptions() {
+		var err error
+		if tlsConfig, err = newTLSConfig(cfg); err != nil {
+			return nil, err
 		}
 	}
 
@@ -60,7 +61,23 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	default:
 		var opt *redis.Options
 		if cfg.URL != "" {
-			opt, _ = redis.ParseURL(cfg.URL)
+			// 解析に失敗した opt（nil）を NewClient に渡すと panic するので、エラーを返す。
+			parsed, err := redis.ParseURL(cfg.URL)
+			if err != nil {
+				return nil, fmt.Errorf("invalid redis url: %w", redactURLError(err))
+			}
+			opt = parsed
+			// rediss:// なら ParseURL が TLS を設定する。redis:// でも tls: true なら TLS で
+			// 接続する（ElastiCache の転送中の暗号化など）。証明書のホスト名は、go-redis が
+			// 使う tls.Dialer が接続先のアドレスから補う。
+			switch {
+			case opt.TLSConfig == nil:
+				opt.TLSConfig = tlsConfig
+			case tlsConfig != nil:
+				// rediss:// の設定（URL のホスト名、skip_verify など）は残し、
+				// tls_* で指定した CA、クライアント証明書、サーバー名だけを重ねる。
+				mergeTLSOptions(opt.TLSConfig, tlsConfig)
+			}
 		} else {
 			// Single node mode
 			addr := "localhost:6379"
@@ -96,6 +113,64 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	}
 
 	return &Client{client: rdb, keyPrefix: cfg.KeyPrefix}, nil
+}
+
+// newTLSConfig は redis の設定から TLS の設定を作る。証明書のファイルは起動時に一度だけ
+// 読むので、証明書を差し替えたら再起動が要る。
+func newTLSConfig(cfg *config.RedisConfig) (*tls.Config, error) {
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// 空なら tls.Dialer が接続先のホスト名を使う。
+		ServerName: cfg.TLSServerName,
+	}
+	if cfg.TLSCAFile != "" {
+		pem, err := os.ReadFile(cfg.TLSCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("redis tls_ca_file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf(
+				"redis tls_ca_file: no PEM certificates found in %s", cfg.TLSCAFile,
+			)
+		}
+		// システムの信頼ストアの代わりに、指定した CA だけで検証する。
+		tlsConfig.RootCAs = pool
+	}
+	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+		// 秘密鍵の中身はエラー文に出ない（crypto/tls はファイルの内容を含めない）。
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("redis tls_cert_file / tls_key_file: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+	return tlsConfig, nil
+}
+
+// mergeTLSOptions は src の CA、クライアント証明書、サーバー名のうち、指定されたものを
+// dst に重ねる。
+func mergeTLSOptions(dst, src *tls.Config) {
+	if src.RootCAs != nil {
+		dst.RootCAs = src.RootCAs
+	}
+	if len(src.Certificates) > 0 {
+		dst.Certificates = src.Certificates
+	}
+	if src.ServerName != "" {
+		dst.ServerName = src.ServerName
+	}
+}
+
+// redactURLError は redis.ParseURL のエラーから URL を取り除く。
+// url.Parse のエラー（*url.Error）は URL 全体を含み、そこにパスワードが入り得るので、
+// 中身を出さない固定の文言に置き換える。go-redis 自身のエラーはスキームや DB 番号、
+// クエリのオプション名だけを含むので、そのまま返す。
+func redactURLError(err error) error {
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return errors.New("malformed URL")
+	}
+	return err
 }
 
 // Set stores a value with an expiration type

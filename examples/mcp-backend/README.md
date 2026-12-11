@@ -27,8 +27,11 @@ curl http://localhost:9999/mcp/list
 Connect from Claude Code:
 
 ```bash
-claude mcp add --transport http everything http://localhost:9999/mcp/everything
+claude mcp add --transport http everything http://localhost:9999/mcp/everything \
+  --header "Authorization: Bearer dummy"
 ```
+
+Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified, so any value works here.
 
 ## Why put a gateway in front of MCP servers?
 

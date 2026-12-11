@@ -23,7 +23,7 @@ A chat page whose agent can change data in the [Swagger Petstore](https://petsto
 
 ## What it shows
 
-- **`a2ui` on an OpenAPI server** ([`config.yaml`](config.yaml)): `forms`, `assumeSupport` and `inline`. See [A2UI forms for write tools](../../README.md#a2ui-forms-for-write-tools-a2ui).
+- **`a2ui` on an OpenAPI server** ([`config.yaml`](config.yaml)): `forms`, `assumeSupport` and `inline`. See [A2UI forms for write tools](../../docs/a2ui-forms.md).
 - **Enforcing the review on the agent side** ([`server/main.ts`](server/main.ts), `canUseTool`): Manifold cannot tell whether the user really submitted a form, so the backend does. A `<tool>__submit` call is allowed only when the page sent a submit action for it, and its arguments are replaced by the values the user submitted, so the model can neither skip the form nor alter what the user entered.
 - **A page that knows nothing about MCP** ([`src/main.ts`](src/main.ts)): it renders A2UI messages and posts A2UI actions, nothing else.
 
@@ -57,7 +57,7 @@ The backend reads `MANIFOLD_URL` (default `http://localhost:9999/mcp/petstore`),
 
 ## Notes
 
-- **Catalog**: this example uses the A2UI v1.0 basic catalog on all three sides: Manifold writes the form with it (the default), the backend compiles with it, and the page renders it. An agent with its own catalog sets `a2ui.catalog` (and `a2ui.components` where names differ) in `config.yaml`, so that Manifold writes the form with that catalog's components. See [Using the agent's catalog](../../README.md#using-the-agents-catalog-catalog).
+- **Catalog**: this example uses the A2UI v1.0 basic catalog on all three sides: Manifold writes the form with it (the default), the backend compiles with it, and the page renders it. An agent with its own catalog sets `a2ui.catalog` (and `a2ui.components` where names differ) in `config.yaml`, so that Manifold writes the form with that catalog's components. See [Using the agent's catalog](../../docs/a2ui-forms.md#using-the-agents-catalog-catalog).
 - **Token**: Manifold requires a Bearer token on `/mcp/<name>` and, by default, passes it to the backend API. The Petstore needs none, so the example sends a placeholder. In a real service, send the signed-in user's token.
 - **The agent copies the block**: the form reaches the page through the agent's reply, so a large schema costs output tokens. If the agent gets the copy wrong, the backend reports that the block could not be read.
 - **Public sandbox**: the Petstore is a shared public API. What you add is visible to everyone and disappears on its own.

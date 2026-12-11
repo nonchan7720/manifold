@@ -578,3 +578,51 @@ func TestA2UIForms_CatalogMismatchFailsInit(t *testing.T) {
 		`server "orders": a2ui.catalog: the catalog has no component "Text"`,
 	)
 }
+
+// tools.resultFilter が足す JMESPath の式の引数は、エージェントが書くもので、ユーザーの
+// 入力欄にはしない。
+func TestA2UIForms_HidesResultFilterArgument(t *testing.T) {
+	t.Setenv("TEST", "true")
+	backend, api := newA2UIOrdersAPI(t)
+	servers := config.Servers{"orders": &config.Server{
+		Name:    "orders",
+		Spec:    "fixtures/a2ui_orders_oas.json",
+		BaseURL: backend.URL,
+		A2UI:    &config.A2UIConfig{Forms: true, AssumeSupport: true, Inline: true},
+		Tools:   &config.ToolsConfig{ResultFilter: &config.ResultFilterConfig{Enabled: true}},
+	}}
+	mediaURL, err := url.Parse("https://media.example.com")
+	require.NoError(t, err)
+	s := NewMCPServer(servers,
+		storage.NewContentManagementService(mediaURL, storage.NewNoopUploader()))
+	require.NoError(t, s.Init(t.Context()))
+	t.Cleanup(s.Close)
+	session := connectInMemory(t, s, "orders")
+
+	// 前提: 結果の絞り込みが、ツールの入力スキーマに式の引数を足している。
+	listed, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	schema, err := json.Marshal(toolByName(listed.Tools, "createorder").InputSchema)
+	require.NoError(t, err)
+	require.Contains(t, string(schema), config.DefaultResultFilterArgument)
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "createorder",
+		Arguments: map[string]any{
+			"body":                             map[string]any{"title": "desk"},
+			config.DefaultResultFilterArgument: "id",
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	require.Empty(t, api.recorded())
+	block := strings.Join(inlineA2UIBlock(t, res), "\n")
+	require.NotContains(t, block, config.DefaultResultFilterArgument)
+	require.Contains(t, block, `action=Event("createorder__submit", {body: $/input/body})`)
+
+	read, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{
+		URI: "a2ui://form/createorder",
+	})
+	require.NoError(t, err)
+	require.NotContains(t, read.Contents[0].Text, config.DefaultResultFilterArgument)
+}

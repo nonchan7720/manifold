@@ -102,7 +102,7 @@ func TestNormalizeOrigin_KeepsIPv6HostWithNonDefaultPort(t *testing.T) {
 // --- EdgeConfig.WithDefaults ---
 
 func TestEdgeConfig_WithDefaults_FillsPairingRemote(t *testing.T) {
-	// 正本 docs/design/webmcp-reverse-gateway.ja.md の「拡張と identity の
+	// 正本 docs/design/webmcp-reverse-gateway_ja.md の「拡張と identity の
 	// 紐づけ」表のとおり、既定は pairing + type: remote。
 	got := EdgeConfig{}.WithDefaults()
 	require.Equal(t, EdgeAuthPairing, got.Auth)
@@ -146,7 +146,7 @@ func TestEdgeConfig_ValidateWithContext_RejectsForwardAuth(t *testing.T) {
 
 func TestEdgeConfig_ValidateWithContext_AcceptsRemotePairing(t *testing.T) {
 	// remote pairing is implemented in Phase 2a (see
-	// docs/design/webmcp-reverse-gateway-phase2.ja.md).
+	// docs/design/webmcp-reverse-gateway-phase2_ja.md).
 	c := EdgeConfig{Auth: EdgeAuthPairing, Pairing: PairingConfig{Type: PairingTypeRemote}}
 	require.NoError(t, c.ValidateWithContext(t.Context()))
 }

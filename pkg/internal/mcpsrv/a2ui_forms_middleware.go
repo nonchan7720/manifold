@@ -89,7 +89,12 @@ func a2uiFormUIMeta(tool string) map[string]any {
 // メソッド（と x-mcp.annotations）から annotations が付くので、それが読み取り専用で
 // ないものを対象にする。annotations の無いツール（エージェントのスキル等）と、
 // 既に UI を持つツールは対象にしない。
-func a2uiFormTarget(tool *mcp.Tool, vocab *a2uiVocabulary) ([]*a2uiField, bool) {
+//
+// hidden はフォームに出さないトップレベルの引数。エージェントだけが使う引数
+// （tools.resultFilter が足す JMESPath の式など）は、ユーザーの入力欄にしない。
+func a2uiFormTarget(
+	tool *mcp.Tool, vocab *a2uiVocabulary, hidden ...string,
+) ([]*a2uiField, bool) {
 	if tool == nil || tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
 		return nil, false
 	}
@@ -100,6 +105,9 @@ func a2uiFormTarget(tool *mcp.Tool, vocab *a2uiVocabulary) ([]*a2uiField, bool) 
 	if !ok {
 		return nil, false
 	}
+	fields = slices.DeleteFunc(fields, func(f *a2uiField) bool {
+		return slices.Contains(hidden, f.name)
+	})
 	// エージェントのカタログに無い種類の入力欄を、ある部品で表せるものに置き換える。
 	vocab.adapt(fields)
 	return fields, true
@@ -147,6 +155,8 @@ type a2uiFormsMiddleware struct {
 	// vocab はエージェントのカタログに合わせた部品の語彙（a2ui.catalog）。nil は
 	// basic カタログ。
 	vocab *a2uiVocabulary
+	// hidden はフォームに出さないトップレベルの引数（a2uiFormTarget 参照）。
+	hidden []string
 }
 
 // newA2UIFormsMiddleware は書き込み系ツールの A2UI フォームを配信するミドルウェアを
@@ -154,6 +164,11 @@ type a2uiFormsMiddleware struct {
 // 外側へ追加する。
 func newA2UIFormsMiddleware(name string, cfg *config.Server) (mcp.Middleware, error) {
 	m := &a2uiFormsMiddleware{server: name}
+	if cfg != nil && cfg.Tools != nil && cfg.Tools.ResultFilter != nil &&
+		cfg.Tools.ResultFilter.Enabled {
+		// 結果の絞り込みの式はエージェントが書く引数で、ユーザーが入力するものではない。
+		m.hidden = append(m.hidden, cfg.Tools.ResultFilter.ArgumentName())
+	}
 	if cfg != nil && cfg.A2UI != nil {
 		m.assumeSupport, m.inline = cfg.A2UI.AssumeSupport, cfg.A2UI.Inline
 		vocab, err := loadA2UIVocabulary(cfg.A2UI)
@@ -212,7 +227,7 @@ func (m *a2uiFormsMiddleware) listTools(
 	// 内側（SDK やキャッシュ）が保持している結果を書き換えないよう、複製して足す。
 	tools := make([]*mcp.Tool, 0, len(list.Tools))
 	for _, tool := range list.Tools {
-		if _, target := a2uiFormTarget(tool, m.vocab); !target {
+		if _, target := a2uiFormTarget(tool, m.vocab, m.hidden...); !target {
 			tools = append(tools, tool)
 			continue
 		}
@@ -289,7 +304,7 @@ func (m *a2uiFormsMiddleware) callTool(
 
 	if tool, exists := tools[name]; exists {
 		// 実在するツール。名前が __submit で終わっていても、そのツール自身が優先。
-		fields, target := a2uiFormTarget(tool, m.vocab)
+		fields, target := a2uiFormTarget(tool, m.vocab, m.hidden...)
 		if !target || !m.supports(req) {
 			return next(ctx, authzMethodToolsCall, req)
 		}
@@ -298,7 +313,7 @@ func (m *a2uiFormsMiddleware) callTool(
 	if !isSubmit {
 		return next(ctx, authzMethodToolsCall, req)
 	}
-	fields, target := a2uiFormTarget(tools[base], m.vocab)
+	fields, target := a2uiFormTarget(tools[base], m.vocab, m.hidden...)
 	if !target {
 		return next(ctx, authzMethodToolsCall, req)
 	}
@@ -463,7 +478,7 @@ func (m *a2uiFormsMiddleware) listResources(
 ) (mcp.Result, error) {
 	res := &mcp.ListResourcesResult{Resources: []*mcp.Resource{}}
 	err := walkServiceTools(ctx, next, req, "", func(tool *mcp.Tool) bool {
-		if _, target := a2uiFormTarget(tool, m.vocab); target {
+		if _, target := a2uiFormTarget(tool, m.vocab, m.hidden...); target {
 			res.Resources = append(res.Resources, &mcp.Resource{
 				URI:         a2uiFormURI(tool.Name),
 				Name:        tool.Name + " form",
@@ -496,7 +511,7 @@ func (m *a2uiFormsMiddleware) readResource(
 		return nil, err
 	}
 	tool := tools[name]
-	fields, target := a2uiFormTarget(tool, m.vocab)
+	fields, target := a2uiFormTarget(tool, m.vocab, m.hidden...)
 	if !target {
 		return nil, mcp.ResourceNotFoundError(params.URI)
 	}

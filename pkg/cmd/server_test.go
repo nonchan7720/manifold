@@ -276,7 +276,7 @@ func newTestMCPAuthMux(
 func TestMCPAuthMiddleware_StaticPairing_ReverseServer_NoAuthRequired(t *testing.T) {
 	// edge.pairing.type=static の reverse サーバーには転送先バックエンドが無く、
 	// パススルーの Bearer 存在チェックにも意味が無いため JWT を適用しない
-	// (docs/design/webmcp-reverse-gateway.ja.md「type: static」)。
+	// (docs/design/webmcp-reverse-gateway_ja.md「type: static」)。
 	servers := config.Servers{
 		"app1": {
 			Name:      "app1",
