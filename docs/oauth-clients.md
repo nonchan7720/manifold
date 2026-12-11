@@ -48,10 +48,10 @@ When enabled, `/.well-known/oauth-authorization-server/mcp/{server_name}` advert
 The address filter refuses to connect to loopback, link-local (which includes the `169.254.169.254` metadata address), unspecified, `0.0.0.0/8`, multicast and limited-broadcast (`255.255.255.255`) addresses, and to private ranges (RFC 1918, `100.64.0.0/10`, `fc00::/7`). `SKIP_SECURE_CLIENT` does not lift it. Its limits:
 
 - It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15` are not refused, and a directed broadcast address is not refused for being one (it is refused only when it falls in a range listed above).
-- It checks the address the gateway connects to, when the document is fetched. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since.
+- It checks an address when the gateway opens a connection to it. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since. A fetch that reuses a connection kept open from an earlier fetch (an idle connection is kept for up to 45 seconds) is sent to the address checked back then, without a new DNS lookup or check.
 - When `HTTPS_PROXY` applies to the host, the gateway connects to the proxy: only the proxy's address is checked, and the proxy decides whether the host is reachable.
 
-A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
+A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching, with one limitation: directives are read in order, so a `max-age` shorter than `cacheTTL` that precedes `no-store` / `no-cache` in the same header (`max-age=60, no-store`) is applied instead. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
 
 `private_key_jwt` and `jwks_uri` are not supported.
 

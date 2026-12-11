@@ -18,13 +18,21 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 | バックエンド | 送られる `Authorization` ヘッダー |
 | ------------ | --------------------------------- |
 | OpenAPI / Swagger | 呼び出し元のトークン（`Authorization: Bearer`） |
-| MCP の `http` | 呼び出し元のトークン。ただし、バックエンドが OAuth 2.1 を広告していて Manifold が自動検出した場合だけです。それ以外は送りません |
+| MCP の `http` | 呼び出し元のトークン。ただし、バックエンドが OAuth 2.1 を広告していることを Manifold が検出した後だけです（下記）。それ以外は送りません |
 | A2A エージェント | 送りません |
 | MCP の `stdio` | 送りません（HTTP リクエストがありません） |
 
+検出は `tools/list` や `tools/call` では始まりません。クライアントがゲートウェイ経由でログインしたとき（`/{server_name}/auth/login`）に実行し、結果はそのログインを処理したゲートウェイのプロセスがメモリに保持します。それまでの間と、そのプロセスを再起動した後は、`/mcp/<name>` に送った Bearer トークンをバックエンドへ転送しません。
+
 `oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します。
 
-`headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。優先順位は最も低く、上記のいずれかの場合や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。具体的には、OAuth を使わない（自動検出もされず、`oauth2` も設定していない）MCP の `http` バックエンドと、`oauth2` を設定していない A2A エージェントです。OpenAPI / Swagger バックエンドには届きません。呼び出し元のトークンか、バックエンドへの認証の設定で置き換わります。
+`headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。MCP の `http` バックエンドと A2A エージェントでは優先順位が最も低く、上記の転送や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。
+
+- OAuth を使わない（検出もされず、`oauth2` も設定していない）MCP の `http` バックエンド
+- `oauth2` を設定していない A2A エージェント
+- A2A エージェントの Agent Card の取得（`authValue` が `Authorization` を付ける場合を除く）。このリクエストに適用されるのは `authValue` と `headers` だけです。そのため `oauth2` を設定したエージェントには、Agent Card の取得時は `headers` の値が、`message/send` では呼び出し元のトークンが届きます
+
+OpenAPI / Swagger バックエンドでは、`headers` に `Authorization` を書かないでください。バックエンドへの認証の設定が `Authorization` を付ける場合を除き、リクエストは呼び出し元のトークンと `headers` の値の両方から組み立てられ、どちらがバックエンドに届くかは決まっていません（リクエストごとに変わり得ます）。固定の資格情報を送るには [`authValue`](#静的ヘッダーauthvalue) を使います。
 
 ## バックエンドへの認証
 
@@ -100,7 +108,7 @@ redis:
 
 `clients` の各要素は `downstreamClientID` / `clientID` / `clientSecret` を取ります。`downstreamClientID` は下流 `client_id` と完全一致で照合し（正規化しません）、重複は指定できません。`authParams` には Manifold 自身が組み立てるパラメータ（`client_id` / `redirect_uri` / `response_type` / `scope` / `state` / `code_challenge` / `code_challenge_method`）を指定できません。
 
-`unknownClient` を省略した場合、`clients` が非空なら `reject`、空なら `default` になります。つまり `clients` を書かない設定は従来どおり動作します。共用の `clientID` / `clientSecret` は、実効値が `default` のときにちょうど必須になります。`clients` で全ての下流クライアントを網羅していても `unknownClient: default` を明示していれば必須のままで、欠けていると起動時に落ちます。例外は、`clientID` が CIMD のクライアント ID（パスを持つ `https` の URL）の場合の `clientSecret` です。このクライアントはパブリッククライアントなので、必須なのは `clientID` だけです。
+`unknownClient` を省略した場合、`clients` が非空なら `reject`、空なら `default` になります。つまり `clients` を書かない設定は従来どおり動作します。共用の `clientID` / `clientSecret` は、実効値が `default` のときにちょうど必須になります。`clients` で全ての下流クライアントを網羅していても `unknownClient: default` を明示していれば必須のままで、欠けていると起動時に落ちます。例外は、`clientID` が CIMD のクライアント ID の場合の `clientSecret` です。CIMD のクライアント ID とは、ホストと `/` 以外のパスを持ち、userinfo・フラグメント・`.` / `..` のパス要素を含まない `https` の URL です（`https://example.com/` は該当しません）。このクライアントはパブリッククライアントなので、必須なのは `clientID` だけです。
 
 | `unknownClient` | `clients` | 共用 `clientID` / `clientSecret` |
 | --------------- | --------- | -------------------------------- |

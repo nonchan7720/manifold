@@ -18,13 +18,21 @@ With none of the [backend authentication](#backend-authentication) settings:
 | Backend | `Authorization` header sent to it |
 | ------- | --------------------------------- |
 | OpenAPI / Swagger | The caller's token, as `Authorization: Bearer` |
-| MCP `http` | The caller's token, but only when the backend advertises OAuth 2.1, which Manifold discovers automatically. Otherwise none |
+| MCP `http` | The caller's token, but only once Manifold has discovered that the backend advertises OAuth 2.1 (see below). Otherwise none |
 | A2A agent | None |
 | MCP `stdio` | None (there is no HTTP request) |
 
+Discovery does not run on `tools/list` or `tools/call`. It runs when a client logs in through the gateway (`/{server_name}/auth/login`), and the gateway process that handled the login keeps the result in memory. Until then, and again after that process restarts, a Bearer token sent to `/mcp/<name>` is not forwarded to the backend.
+
 With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
 
-A header written under `headers` is a configured value, not the caller's token, and it has the lowest precedence: whenever one of the cases above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one: an MCP `http` backend without OAuth (neither auto-discovered nor configured with `oauth2`), or an A2A agent without `oauth2`. On an OpenAPI / Swagger backend it never does: the caller's token, or a backend authentication setting, takes its place.
+A header written under `headers` is a configured value, not the caller's token. On an MCP `http` backend and an A2A agent it has the lowest precedence: whenever the forwarding described above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one:
+
+- an MCP `http` backend without OAuth (neither discovered nor configured with `oauth2`)
+- an A2A agent without `oauth2`
+- the Agent Card fetch of any A2A agent, unless `authValue` sets `Authorization`: only `authValue` and `headers` apply to that request, so an agent with `oauth2` receives the `headers` value when its card is fetched and the caller's token on `message/send`
+
+Do not write `Authorization` under `headers` on an OpenAPI / Swagger backend. Unless a backend authentication setting puts its own `Authorization` on the request, the request is built from both the caller's token and the `headers` value, and which of the two the backend receives is not defined: it can differ from one request to the next. To send a fixed credential, use [`authValue`](#static-header-authvalue).
 
 ## Backend authentication
 
@@ -100,7 +108,7 @@ redis:
 
 Each `clients` entry takes `downstreamClientID`, `clientID` and `clientSecret`. `downstreamClientID` is compared against the downstream `client_id` exactly, with no normalization, and must not be repeated. `authParams` may not set the parameters Manifold builds itself (`client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `code_challenge`, `code_challenge_method`).
 
-When `unknownClient` is omitted it is `reject` if `clients` is non-empty and `default` if `clients` is empty, so a configuration without `clients` keeps behaving as before. The shared `clientID` / `clientSecret` are required exactly when the effective value is `default` — including when you write `unknownClient: default` explicitly while mapping every client in `clients`. A missing shared client in that case fails at startup. The one exception is `clientSecret` when `clientID` is a CIMD client ID (an `https` URL with a path): such a client is public, so only `clientID` is required.
+When `unknownClient` is omitted it is `reject` if `clients` is non-empty and `default` if `clients` is empty, so a configuration without `clients` keeps behaving as before. The shared `clientID` / `clientSecret` are required exactly when the effective value is `default` — including when you write `unknownClient: default` explicitly while mapping every client in `clients`. A missing shared client in that case fails at startup. The one exception is `clientSecret` when `clientID` is a CIMD client ID: an `https` URL that has a host and a path other than `/`, and no userinfo, fragment, or `.` / `..` path segment (`https://example.com/` does not qualify). Such a client is public, so only `clientID` is required.
 
 | `unknownClient` | `clients` | Shared `clientID` / `clientSecret` |
 | --------------- | --------- | ---------------------------------- |
