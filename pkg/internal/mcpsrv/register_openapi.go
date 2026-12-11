@@ -14,6 +14,7 @@ import (
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
+	"github.com/nonchan7720/manifold/pkg/internal/resultshape"
 )
 
 // RegisterOpenAPI fetches and loads specPath, then builds an MCPToolRegistry
@@ -191,6 +192,7 @@ func BuildCatalog(
 	case oastomcptool.SpecFormatSwagger2:
 		if err := swagger(
 			ctx, client, register, source.Swagger, source.SpecPath, baseUrl, headers, exclude,
+			opt.describesResult,
 		); err != nil {
 			return nil, err
 		}
@@ -198,6 +200,7 @@ func BuildCatalog(
 		register.setOpenAPISpec(source.OpenAPI)
 		if err := openapi(
 			ctx, client, register, source.OpenAPI, source.SpecPath, baseUrl, headers, exclude,
+			opt.describesResult,
 		); err != nil {
 			return nil, err
 		}
@@ -216,6 +219,7 @@ func swagger(
 	baseUrl string,
 	headers map[string]string,
 	exclude operationExcluder,
+	describesResult func(toolName string) bool,
 ) (rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/swagger")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -232,18 +236,6 @@ func swagger(
 				continue
 			}
 
-			description := fmt.Sprintf("%s %s", strings.ToUpper(method), path)
-			if operation.Summary != "" {
-				description = operation.Summary
-			} else if operation.Description != "" {
-				description = operation.Description
-			}
-
-			inputSchema := oastomcptool.BuildInputSchemaSwagger(
-				operation,
-				pathItem.Parameters,
-				spec,
-			)
 			isBinaryResponse := oastomcptool.ResponseIsBinarySwagger(operation, spec)
 			toolFunc := oastomcptool.CreateToolFunctionSwagger(
 				client,
@@ -256,34 +248,26 @@ func swagger(
 				headers,
 				isBinaryResponse,
 			)
-
-			annotations := parseAnnotationsExtensionOrWarn(ctx, operation.Extensions, method, path)
-
-			// ボディ全体が binary の応答の扱いは openapi() と揃える。
-			opts := make([]RegisterToolOptions, 0, 10)
-			opts = append(opts,
-				WithRegisterToolOperation(method, path),
-				WithRegisterToolAnnotationsExtension(annotations),
-				WithRegisterToolDocs(operation.Summary, operation.Description),
-			)
-			if isBinaryResponse {
-				opts = append(opts, WithRegisterToolMeta(map[string]any{
-					"manifold": map[string]any{
-						"binaryResponse": true,
-					},
-				}))
-			} else {
-				opts = append(opts, WithRegisterToolBinaryFields(
-					oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
-				))
-			}
-			register.RegisterTool(
-				baseToolName,
-				description,
-				inputSchema,
-				ToolFunc(toolFunc),
-				opts...,
-			)
+			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
+				method:      method,
+				path:        path,
+				summary:     operation.Summary,
+				description: operation.Description,
+				extensions:  operation.Extensions,
+				inputSchema: oastomcptool.BuildInputSchemaSwagger(
+					operation,
+					pathItem.Parameters,
+					spec,
+				),
+				isBinaryResponse: isBinaryResponse,
+				binaryFields:     oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
+				resultFields: func() string {
+					if !describesResult(baseToolName) {
+						return ""
+					}
+					return responseResultFields(oastomcptool.ResponseShapeSwagger(operation, spec))
+				},
+			})
 		}
 	}
 	return nil
@@ -298,6 +282,7 @@ func openapi(
 	baseUrl string,
 	headers map[string]string,
 	exclude operationExcluder,
+	describesResult func(toolName string) bool,
 ) (rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/openapi")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -314,14 +299,6 @@ func openapi(
 				continue
 			}
 
-			description := fmt.Sprintf("%s %s", strings.ToUpper(method), path)
-			if operation.Summary != "" {
-				description = operation.Summary
-			} else if operation.Description != "" {
-				description = operation.Description
-			}
-
-			inputSchema := oastomcptool.BuildInputSchema(operation)
 			isBinaryResponse := oastomcptool.ResponseIsBinary(operation)
 			toolFunc := oastomcptool.CreateToolFunction(
 				client,
@@ -332,34 +309,92 @@ func openapi(
 				headers,
 				isBinaryResponse,
 			)
-			annotations := parseAnnotationsExtensionOrWarn(ctx, operation.Extensions, method, path)
-			opts := make([]RegisterToolOptions, 0, 10)
-			opts = append(opts,
-				WithRegisterToolOperation(method, path),
-				WithRegisterToolAnnotationsExtension(annotations),
-				WithRegisterToolDocs(operation.Summary, operation.Description),
-			)
-			if !isBinaryResponse {
-				opts = append(opts, WithRegisterToolBinaryFields(
-					oastomcptool.ResponseBinaryFields(operation),
-				))
-			}
-			if isBinaryResponse {
-				opts = append(opts, WithRegisterToolMeta(map[string]any{
-					"manifold": map[string]any{
-						"binaryResponse": true,
-					},
-				}))
-			}
-			register.RegisterTool(
-				baseToolName,
-				description,
-				inputSchema,
-				ToolFunc(toolFunc),
-				opts...)
+			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
+				method:           method,
+				path:             path,
+				summary:          operation.Summary,
+				description:      operation.Description,
+				extensions:       operation.Extensions,
+				inputSchema:      oastomcptool.BuildInputSchema(operation),
+				isBinaryResponse: isBinaryResponse,
+				binaryFields:     oastomcptool.ResponseBinaryFields(operation),
+				resultFields: func() string {
+					if !describesResult(baseToolName) {
+						return ""
+					}
+					return responseResultFields(oastomcptool.ResponseShape(operation))
+				},
+			})
 		}
 	}
 	return nil
+}
+
+// operationTool は、spec の 1 つの operation からツールを登録するための情報。
+// OpenAPI 3（openapi()）と Swagger 2（swagger()）の差は、これを作るところまでで吸収する。
+type operationTool struct {
+	method, path         string
+	summary, description string
+	extensions           map[string]any
+	inputSchema          map[string]any
+	// isBinaryResponse は、ボディ全体が binary の 2xx 応答を持つかどうか。
+	isBinaryResponse bool
+	// binaryFields は、JSON 応答の中にある binary フィールドの位置。
+	binaryFields []oastomcptool.BinaryField
+	// resultFields は、ツールの説明に書く結果のフィールド一覧を返す（不要なら空文字列）。
+	// ボディ全体が binary の operation では呼ばない。
+	resultFields func() string
+}
+
+// registerOperationTool は、operationTool から説明文とオプションを組み立てて登録する。
+func registerOperationTool(
+	ctx context.Context,
+	register *MCPToolRegistry,
+	baseToolName string,
+	toolFunc ToolFunc,
+	op operationTool,
+) {
+	description := fmt.Sprintf("%s %s", strings.ToUpper(op.method), op.path)
+	if op.summary != "" {
+		description = op.summary
+	} else if op.description != "" {
+		description = op.description
+	}
+
+	annotations := parseAnnotationsExtensionOrWarn(ctx, op.extensions, op.method, op.path)
+	opts := make([]RegisterToolOptions, 0, 10)
+	opts = append(opts,
+		WithRegisterToolOperation(op.method, op.path),
+		WithRegisterToolAnnotationsExtension(annotations),
+		WithRegisterToolDocs(op.summary, op.description),
+		// ボディ全体が binary の 2xx 応答と、JSON 内に binary フィールドを持つ 2xx 応答が
+		// 同じ operation に混在することがある（#249）。フィールドの位置は常に登録する。
+		// 書き換えは実際のレスポンスが JSON のときだけ行われる（attachTools）。
+		WithRegisterToolBinaryFields(op.binaryFields),
+	)
+	if op.isBinaryResponse {
+		opts = append(opts, WithRegisterToolMeta(map[string]any{
+			"manifold": map[string]any{
+				"binaryResponse": true,
+			},
+		}))
+	} else if fields := op.resultFields(); fields != "" {
+		opts = append(opts, WithRegisterToolResultFields(fields))
+	}
+	register.RegisterTool(baseToolName, description, op.inputSchema, toolFunc, opts...)
+}
+
+// responseResultFields は、spec のレスポンス定義から読んだ形（oastomcptool.ResponseShape の
+// 戻り値）を、ツールが実際に返す JSON のフィールド一覧にする。配列のボディは wrapToolFunc が
+// {"items": [...]} に包むので、形も同じように包む。形が分からなければ空文字列。
+func responseResultFields(shape resultshape.Node, mediaType string, ok bool) string {
+	if !ok {
+		return ""
+	}
+	if _, wraps := wrapsJSONArray(mediaType); wraps && shape.Arrays > 0 {
+		shape = resultshape.Node{Fields: []resultshape.Field{{Name: "items", Node: shape}}}
+	}
+	return shape.Describe(maxResultFieldsBytes)
 }
 
 // operationIDOrDerived returns the operation's operationId, or the

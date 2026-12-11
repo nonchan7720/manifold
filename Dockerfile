@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS builder
 
 ARG TARGETARCH
 ARG TARGETPLATFORM
@@ -30,7 +30,7 @@ FROM gcr.io/distroless/static:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864
 # so the private-range (RFC1918 etc.) block is relaxed for operator-configured upstream URLs and
 # for tool-caller file URLs. Loopback/link-local (cloud metadata)/multicast stay blocked for
 # caller-supplied URLs, CIMD client_id URLs keep the full block, and fileFetch.deniedCIDRs /
-# deniedHosts can fence off further internal targets. See README "fileFetch".
+# deniedHosts can fence off further internal targets. See docs/files.md ("fileFetch").
 ENV TZ=Asia/Tokyo \
   SKIP_SECURE_CLIENT=true
 

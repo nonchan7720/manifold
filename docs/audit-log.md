@@ -1,0 +1,50 @@
+# Audit log (`audit`)
+
+[← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
+
+Every `tools/call` writes one JSON line, separate from the application log.
+
+```yaml
+audit:
+  enabled: true
+  output: /var/log/manifold/audit.jsonl   # stdout, stderr (default) or a file path
+  includeArguments: false                 # arguments may contain personal or secret data
+```
+
+A record looks like this:
+
+```json
+{"time":"2026-10-03T05:00:00Z","level":"INFO","msg":"audit","event":"tool_call","server":"petstore","service":"petstore","tool":"get_pet","outcome":"success","duration_ms":42,"user":"alice","groups":"dev","token":"9f86d081884c"}
+```
+
+- `outcome` is `success`, `tool_error` (the tool returned an error result), `denied` (refused by authz) or `error` (unknown tool, backend failure, ...). `error` holds the message for the last two.
+- `user` / `groups` come from the `authz.headers.userID` / `userGroups` headers when present (even with authz disabled). `token` is the first 12 hex characters of the SHA-256 of the caller's bearer token — enough to correlate calls, without recording the token.
+- `identity` is the identityKey a reverse (WebMCP) server routed the call by (e.g. `static` under static pairing, or the resolved user under remote pairing). Those endpoints skip JWT validation, so `user` / `groups` / `token` are empty and this is the only caller identity recorded.
+
+## Redacting secrets (`audit.redact`)
+
+Before a record is written, secrets are replaced with `[REDACTED]` in-process (no external call), in the recorded `arguments` and in `error`:
+
+- **Key names**: the value of any argument key — at any depth — whose name ends with one of `password`, `passwd`, `secret`, `token`, `apikey`, `authorization`, `cookie`, `privatekey`, `credential`, `credentials` is redacted, comparing case-insensitively and ignoring `-`, `_` and `.` (so `githubToken`, `client_secret` and `X-Api-Key` match, `max_tokens` does not). `redact.keys` adds names to this list.
+- **Patterns**: `redact.patterns` are regular expressions (Go RE2); every match inside a string argument value or the error message is redacted.
+
+```yaml
+audit:
+  enabled: true
+  includeArguments: true
+  redact:
+    keys: [ssn, cardNumber]
+    patterns:
+      - '[\w.+-]+@[\w-]+\.[\w.]+'  # e-mail addresses
+      - 'AKIA[0-9A-Z]{16}'            # AWS access key IDs
+```
+
+## Configuration reference
+
+| Field              | Type   | Description |
+| ------------------ | ------ | ----------- |
+| `enabled`          | bool   | Write one JSON line per `tools/call` (see [Audit log](#audit-log-audit)) |
+| `output`           | string | `stdout`, `stderr` (default) or a file path (appended to) |
+| `includeArguments` | bool   | Also record the call's arguments (default: `false`) |
+| `redact.keys`      | []string | Argument key names whose values are redacted, in addition to the defaults (see [Redacting secrets](#redacting-secrets-auditredact)) |
+| `redact.patterns`  | []string | Regular expressions redacted from string argument values and the error message |

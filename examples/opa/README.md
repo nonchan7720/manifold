@@ -2,7 +2,7 @@
 
 # Tool authorization example — OPA sidecar
 
-Adds an [OPA](https://www.openpolicyagent.org/) sidecar in front of two example servers — the [`openapi-backend`](../openapi-backend/) Petstore example (OpenAPI mode) and the [`mcp-backend`](../mcp-backend/) `server-everything` reference server (MCP backend mode, stdio transport) — so that `tools/call` and `tools/list` on either are authorized per caller group. The policy is the same for both modes: the OPA input's `server` field is just the `mcpServers` key and `tool` is the name the backend reports in `tools/list`, so `policy.rego` doesn't need to know or care whether a server is OpenAPI-backed or an MCP backend. See the [root README's "Tool authorization (OPA sidecar)"](../../README.md#tool-authorization-opa-sidecar) section for the full configuration reference.
+Adds an [OPA](https://www.openpolicyagent.org/) sidecar in front of two example servers — the [`openapi-backend`](../openapi-backend/) Petstore example (OpenAPI mode) and the [`mcp-backend`](../mcp-backend/) `server-everything` reference server (MCP backend mode, stdio transport) — so that `tools/call` and `tools/list` on either are authorized per caller group. The policy is the same for both modes: the OPA input's `server` field is just the `mcpServers` key and `tool` is the name the backend reports in `tools/list`, so `policy.rego` doesn't need to know or care whether a server is OpenAPI-backed or an MCP backend. See [Tool authorization (OPA sidecar)](../../docs/authorization.md) for the full configuration reference.
 
 ## What's here
 
@@ -22,7 +22,7 @@ The `everything` server needs Node.js / `npx` (same prerequisite as [`examples/m
 | `pet-lookup` | `getpetbyid` on any server (`*/getpetbyid`) — shows a cross-server pattern |
 | `policy-authors` | No tools at all — can't call or list anything, but can read the unfiltered tool catalog (`catalog: true`); for policy authors who need to see every `<server>/<tool>` pair without any execution rights |
 
-These group IDs are readable names for this example only; the root README recommends [immutable opaque IDs](../../README.md#tool-authorization-opa-sidecar) (e.g. ULIDs) rather than display names in production, since display names can change.
+These group IDs are readable names for this example only; the documentation recommends [immutable opaque IDs](../../docs/authorization.md) (e.g. ULIDs) rather than display names in production, since display names can change.
 
 ## Run
 
@@ -38,7 +38,7 @@ manifold gateway
 
 ## Try it
 
-`x-user-id` / `x-user-groups` stand in for the headers a fronting proxy would inject after authenticating the caller (see the root README's prerequisites — Manifold trusts them as-is).
+`x-user-id` / `x-user-groups` stand in for the headers a fronting proxy would inject after authenticating the caller (see [Prerequisites](../../docs/authorization.md#prerequisites) — Manifold trusts them as-is).
 
 `/mcp/{name}` also requires an `Authorization: Bearer <token>` header; Manifold's pass-through JWT middleware only checks that it is present and forwards it to the upstream API without verifying it. The Petstore backend doesn't require authentication, so any value works here.
 
@@ -144,7 +144,7 @@ curl -s http://localhost:9999/mcp/petstore \
 # {"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"tool not allowed by policy"}}
 ```
 
-`x-authz-bypass: true` disables authz entirely for a single request (see the root README's ["Disabling authorization per tenant"](../../README.md#disabling-authorization-per-tenant)). The read-only group can now call `deletepet`, which its policy does not grant:
+`x-authz-bypass: true` disables authz entirely for a single request (see ["Disabling authorization per tenant"](../../docs/authorization.md#disabling-authorization-per-tenant)). The read-only group can now call `deletepet`, which its policy does not grant:
 
 ```bash
 curl -s http://localhost:9999/mcp/petstore \
@@ -161,4 +161,4 @@ curl -s http://localhost:9999/mcp/petstore \
 
 Replace `policy.rego` / `data.json` with your own, keeping the `allow`, `allowed_tools`, and `allow_catalog` rule names (or point `authz.decisionPath` at different ones). For production, prefer distributing `data.json` and `policy.rego` as an OPA [bundle](https://www.openpolicyagent.org/docs/management-bundles) served over HTTP rather than mounting local files, and enable OPA's [decision log](https://www.openpolicyagent.org/docs/management-decision-logs) for an audit trail of every `allow` / `allowed_tools` / `allow_catalog` query.
 
-Once bundles come from a real server, a fetch failure doesn't stop enforcement — OPA keeps deciding with the last bundle it activated. Only the case where OPA has never activated a bundle since startup denies everything (`data` stays empty). Watch for that with the Health API's `bundles=true` check (see the root README's "Operating recommendations").
+Once bundles come from a real server, a fetch failure doesn't stop enforcement — OPA keeps deciding with the last bundle it activated. Only the case where OPA has never activated a bundle since startup denies everything (`data` stays empty). Watch for that with the Health API's `bundles=true` check (see [Operating recommendations](../../docs/authorization.md#operating-recommendations)).

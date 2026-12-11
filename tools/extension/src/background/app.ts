@@ -71,7 +71,7 @@ function isGetStatusMessage(message: unknown): boolean {
  * appSession the content script generated for its current page load; the
  * port's sender gives the origin and tabId Chrome already verified, so
  * neither is trusted from message content, per
- * docs/design/webmcp-reverse-gateway.ja.md ("拡張と identity の紐づけ").
+ * docs/design/webmcp-reverse-gateway_ja.md ("拡張と identity の紐づけ").
  */
 export function createBackgroundApp(deps: BackgroundAppDeps): BackgroundApp {
   const registry = createAppSessionRegistry();

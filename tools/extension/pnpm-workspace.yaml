@@ -1,2 +1,15 @@
 allowBuilds:
   spawn-sync: true
+
+# vite-plugin-web-extension → web-ext-run が固定している推移的依存に High / Critical の
+# 脆弱性があり、上流に修正版がないため上書きする。
+# いずれも Firefox の起動（fx-runner / firefox-profile）や一時ファイルの経路で、
+# この拡張は browser: "chrome" でビルドするため通常は通らない。
+# web-ext-run が修正版に追随したら削除する。
+overrides:
+  # GHSA-w7jw-789q-3m8p (critical), GHSA-395f-4hp3-45gv (high)
+  fx-runner>shell-quote: ^1.9.0
+  # GHSA-xcpc-8h2w-3j85 ほか (high)
+  firefox-profile>adm-zip: ^0.6.1
+  # GHSA-ph9p-34f9-6g65 (high)
+  web-ext-run>tmp: ^0.2.6

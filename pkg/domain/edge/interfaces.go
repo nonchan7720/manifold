@@ -2,7 +2,7 @@
 // gateway: the state that tracks which browser tab (per user, per origin) is
 // currently reachable through an edge WebSocket connection.
 //
-// See docs/design/webmcp-reverse-gateway.ja.md for the full design.
+// See docs/design/webmcp-reverse-gateway_ja.md for the full design.
 package edge
 
 import "context"

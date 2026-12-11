@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -44,7 +45,7 @@ func TestRegisterSessionTools_ForwardsCallToResolvedSession(t *testing.T) {
 	RegisterSessionTools(t.Context(), front, tools,
 		func(context.Context) (*mcp.ClientSession, error) {
 			return backendSession, nil
-		})
+		}, 0)
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	_, err := front.Connect(t.Context(), serverTransport, nil)
@@ -70,7 +71,7 @@ func TestRegisterSessionTools_ResolveError_ReturnsToolError(t *testing.T) {
 	RegisterSessionTools(t.Context(), front, tools,
 		func(context.Context) (*mcp.ClientSession, error) {
 			return nil, resolveErr
-		})
+		}, 0)
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	_, err := front.Connect(t.Context(), serverTransport, nil)
@@ -130,7 +131,7 @@ func TestRegisterSessionTools_InvalidDefinition_SkippedWithoutPanic(t *testing.T
 				RegisterSessionTools(t.Context(), front, list.Tools,
 					func(context.Context) (*mcp.ClientSession, error) {
 						return nil, errors.New("unused")
-					})
+					}, 0)
 			})
 
 			clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -238,4 +239,55 @@ func TestRecoverAddTool_ConvertsPanicToError(t *testing.T) {
 	err := recoverAddTool("boom", func() { panic("unexpected") })
 	require.ErrorContains(t, err, `add tool "boom": unexpected`)
 	require.NoError(t, recoverAddTool("fine", func() {}))
+}
+
+// TestRegisterSessionTools_CallTimeout_ReturnsToolError は、タブが callTimeout 内に
+// 応答しない場合、RPC エラーではなくツールエラーが返ることを確かめる。
+func TestRegisterSessionTools_CallTimeout_ReturnsToolError(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	backend := mcp.NewServer(&mcp.Implementation{Name: "backend", Version: "0.0.1"}, nil)
+	backend.AddTool(
+		&mcp.Tool{Name: "hang", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+	backendClientTransport, backendServerTransport := mcp.NewInMemoryTransports()
+	_, err := backend.Connect(t.Context(), backendServerTransport, nil)
+	require.NoError(t, err)
+	backendSession, err := mcp.NewClient(&mcp.Implementation{Name: "manifold", Version: "0.0.1"}, nil).
+		Connect(t.Context(), backendClientTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backendSession.Close() })
+	list, err := backendSession.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+
+	front := mcp.NewServer(&mcp.Implementation{Name: "front", Version: "0.0.1"}, nil)
+	RegisterSessionTools(t.Context(), front, list.Tools,
+		func(context.Context) (*mcp.ClientSession, error) {
+			return backendSession, nil
+		}, 50*time.Millisecond)
+
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	_, err = front.Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "caller", Version: "0.0.1"}, nil).
+		Connect(t.Context(), clientTransport, nil)
+	require.NoError(t, err)
+	defer session.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "hang"})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	require.Contains(t, text.Text, "did not respond within 50ms")
 }

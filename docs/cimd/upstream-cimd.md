@@ -1,6 +1,6 @@
 # Upstream CIMD (OAuth Client ID Metadata Document)
 
-[日本語](upstream-cimd.ja.md)
+[日本語](upstream-cimd_ja.md)
 
 When Manifold connects to an upstream MCP server as an OAuth client, it can identify itself with a Client ID Metadata Document (CIMD) instead of Dynamic Client Registration (DCR). Manifold does not serve the document. You host it at a public HTTPS URL (S3, a CDN, and so on) and pass that URL in the configuration.
 

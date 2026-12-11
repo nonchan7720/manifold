@@ -1,6 +1,6 @@
 # Attaching A2A Agents to a Service (`mcpServers.<name>.agents`)
 
-English | [日本語](service-agents.ja.md)
+English | [日本語](service-agents_ja.md)
 
 Status: accepted
 
