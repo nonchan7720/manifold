@@ -28,10 +28,12 @@ type RecorderOptions struct {
 }
 
 // Recorder はイベントをメモリ上にバッファし、バックグラウンドの単一の
-// goroutine からバッチで送信する。イベントは記録なので 1 件も破棄しない。
+// goroutine からバッチで送信する。イベントは記録なので黙って破棄しない（送れない
+// ものは error ログに残す）。
 //
 //   - バッファが満杯の間、Record はワーカーが空きを作るまで待つ
-//     （取りこぼす代わりにツール呼び出し側を待たせる）。
+//     （取りこぼす代わりにツール呼び出し側を待たせる）。待っている間に呼び出し元の
+//     ctx が終わったら、待つのをやめてイベントを error ログに出力する。
 //   - 送信に失敗したバッチは成功するまで指数バックオフで再試行する。そのため
 //     配送は at-least-once になり、受信側は Event.MessageId で重複を排除する。
 //   - Close が送り切る前に打ち切られた場合、未送信のイベントはすべて全文を
@@ -74,23 +76,34 @@ func NewRecorder(ctx context.Context, pub domain.Publisher, opts RecorderOptions
 }
 
 // Record は e をワーカーへ渡す。バッファが満杯の間は待つ。並行に呼んでよい。
-// Close の開始後、または Close が待つのを打ち切った後は、キューに積む代わりに
-// e を error ログに出力する。
-func (r *Recorder) Record(e *domain.Event) {
+// Close の開始後、Close が待つのを打ち切った後、または待っている間に ctx が
+// 終わった後（呼び出し元が切断したなど）は、キューに積む代わりに e を error ログに
+// 出力する。キューが止まっている間に、応答を待つ相手のいないリクエストが
+// 際限なく溜まらないようにするため。
+func (r *Recorder) Record(ctx context.Context, e *domain.Event) {
 	r.mu.RLock()
 	if r.closed {
 		r.mu.RUnlock()
-		logUndelivered(context.Background(), e)
+		logUndelivered(context.WithoutCancel(ctx), e)
 		return
 	}
 	r.inflight.Add(1)
 	r.mu.RUnlock()
 	defer r.inflight.Done()
 
+	// 空きがあれば ctx の状態に関係なく積む（ツールの実行中に呼び出し元が切断して
+	// ctx が終わっていても、select の選択で error ログへ回さないようにする）。
+	select {
+	case r.ch <- e:
+		return
+	default:
+	}
 	select {
 	case r.ch <- e:
 	case <-r.abort:
-		logUndelivered(context.Background(), e)
+		logUndelivered(context.WithoutCancel(ctx), e)
+	case <-ctx.Done():
+		logUndelivered(context.WithoutCancel(ctx), e)
 	}
 }
 

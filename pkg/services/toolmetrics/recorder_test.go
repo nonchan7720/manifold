@@ -124,7 +124,7 @@ func TestRecorder_FlushesWhenBatchIsFull(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close(context.Background()) })
 
 	for i := range 3 {
-		r.Record(&domain.Event{Tool: string(rune('a' + i))})
+		r.Record(context.Background(), &domain.Event{Tool: string(rune('a' + i))})
 	}
 	require.Eventually(t, func() bool { return pub.total() == 3 }, time.Second, 5*time.Millisecond)
 	batches, _ := pub.snapshot()
@@ -140,7 +140,7 @@ func TestRecorder_FlushesOnInterval(t *testing.T) {
 	r := NewRecorder(t.Context(), pub, opts)
 	t.Cleanup(func() { _ = r.Close(context.Background()) })
 
-	r.Record(&domain.Event{Tool: "only"})
+	r.Record(context.Background(), &domain.Event{Tool: "only"})
 	require.Eventually(t, func() bool { return pub.total() == 1 }, time.Second, 5*time.Millisecond)
 }
 
@@ -149,7 +149,7 @@ func TestRecorder_CloseDrainsBufferAndClosesPublisher(t *testing.T) {
 	r := NewRecorder(t.Context(), pub, testOptions())
 
 	for range 5 {
-		r.Record(&domain.Event{})
+		r.Record(context.Background(), &domain.Event{})
 	}
 	require.NoError(t, r.Close(context.Background()))
 
@@ -167,14 +167,14 @@ func TestRecorder_BlocksInsteadOfDroppingWhenBufferIsFull(t *testing.T) {
 	r := NewRecorder(t.Context(), pub, opts)
 
 	// 1 件目でワーカーが Publish に入ってブロックするのを待つ。
-	r.Record(&domain.Event{})
+	r.Record(context.Background(), &domain.Event{})
 	require.Eventually(t, func() bool { return len(r.ch) == 0 }, time.Second, time.Millisecond)
 	// バッファ（2 件）を埋めると、3 件目の Record は空きが出るまで待つ。
-	r.Record(&domain.Event{})
-	r.Record(&domain.Event{})
+	r.Record(context.Background(), &domain.Event{})
+	r.Record(context.Background(), &domain.Event{})
 	returned := make(chan struct{})
 	go func() {
-		r.Record(&domain.Event{})
+		r.Record(context.Background(), &domain.Event{})
 		close(returned)
 	}()
 	select {
@@ -196,7 +196,7 @@ func TestRecorder_RetriesFailedPublishUntilSuccess(t *testing.T) {
 	opts.BatchSize = 1
 	r := NewRecorder(t.Context(), pub, opts)
 
-	r.Record(&domain.Event{MessageId: "e1"})
+	r.Record(context.Background(), &domain.Event{MessageId: "e1"})
 	require.NoError(t, r.Close(context.Background()))
 
 	batches, _ := pub.snapshot()
@@ -215,7 +215,7 @@ func TestRecorder_CloseTimeoutLogsEveryUndeliveredEvent(t *testing.T) {
 
 	// 2 件はワーカーの再試行中のバッチ、残り 3 件はバッファに残る。
 	for range 5 {
-		r.Record(&domain.Event{})
+		r.Record(context.Background(), &domain.Event{})
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -234,7 +234,7 @@ func TestRecorder_RecordAfterCloseIsLogged(t *testing.T) {
 	r := NewRecorder(t.Context(), pub, testOptions())
 	require.NoError(t, r.Close(context.Background()))
 
-	r.Record(&domain.Event{})
+	r.Record(context.Background(), &domain.Event{})
 	require.Equal(t, 1, logs.undelivered())
 }
 
@@ -246,12 +246,12 @@ func TestRecorder_CloseTimeoutReleasesBlockedRecord(t *testing.T) {
 	opts.BatchSize = 1
 	r := NewRecorder(t.Context(), pub, opts)
 
-	r.Record(&domain.Event{}) // ワーカーが取り出して再試行し続ける
+	r.Record(context.Background(), &domain.Event{}) // ワーカーが取り出して再試行し続ける
 	require.Eventually(t, func() bool { return len(r.ch) == 0 }, time.Second, time.Millisecond)
-	r.Record(&domain.Event{}) // バッファを埋める
+	r.Record(context.Background(), &domain.Event{}) // バッファを埋める
 	returned := make(chan struct{})
 	go func() {
-		r.Record(&domain.Event{}) // 空きが出ないのでブロックする
+		r.Record(context.Background(), &domain.Event{}) // 空きが出ないのでブロックする
 		close(returned)
 	}()
 
@@ -262,6 +262,63 @@ func TestRecorder_CloseTimeoutReleasesBlockedRecord(t *testing.T) {
 	require.Equal(t, 3, logs.undelivered())
 }
 
+// バッファが満杯で待っている Record は、呼び出し元の ctx が終わったら待つのをやめ、
+// イベントを error ログに出力して戻る。
+func TestRecorder_CanceledRecordIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	pub := &fakePublisher{failAll: true}
+	opts := testOptions()
+	opts.BufferSize = 1
+	opts.BatchSize = 1
+	r := NewRecorder(t.Context(), pub, opts)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		_ = r.Close(ctx)
+	})
+
+	r.Record(context.Background(), &domain.Event{}) // ワーカーが取り出して再試行し続ける
+	require.Eventually(t, func() bool { return len(r.ch) == 0 }, time.Second, time.Millisecond)
+	r.Record(context.Background(), &domain.Event{}) // バッファを埋める
+
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		r.Record(ctx, &domain.Event{MessageId: "canceled"}) // 空きが出ないのでブロックする
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		t.Fatal("Record returned before ctx was canceled")
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("Record did not return after ctx was canceled")
+	}
+	require.Equal(t, 1, logs.undelivered())
+	require.Contains(t, logs.String(), `"canceled"`)
+}
+
+// ctx が終わっていてもバッファに空きがあれば、error ログへ回さずにキューへ積む。
+func TestRecorder_CanceledRecordIsQueuedWhenThereIsRoom(t *testing.T) {
+	logs := captureLogs(t)
+	pub := &fakePublisher{}
+	r := NewRecorder(t.Context(), pub, testOptions())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		r.Record(ctx, &domain.Event{})
+	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer closeCancel()
+	require.NoError(t, r.Close(closeCtx))
+	require.Equal(t, 50, pub.total())
+	require.Zero(t, logs.undelivered())
+}
+
 func TestRecorder_CloseTimeoutCancelsInFlightPublish(t *testing.T) {
 	logs := captureLogs(t)
 	pub := &fakePublisher{hang: true}
@@ -270,7 +327,7 @@ func TestRecorder_CloseTimeoutCancelsInFlightPublish(t *testing.T) {
 	opts.PublishTimeout = time.Hour // shutdownTimeout より長い
 	r := NewRecorder(t.Context(), pub, opts)
 
-	r.Record(&domain.Event{})
+	r.Record(context.Background(), &domain.Event{})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -292,14 +349,14 @@ func TestRecorder_CloseTimeoutNeverLosesBlockedRecords(t *testing.T) {
 		opts.BatchSize = 1
 		r := NewRecorder(t.Context(), pub, opts)
 
-		r.Record(&domain.Event{}) // ワーカーが取り出して再試行し続ける
+		r.Record(context.Background(), &domain.Event{}) // ワーカーが取り出して再試行し続ける
 		require.Eventually(t, func() bool { return len(r.ch) == 0 }, time.Second, time.Millisecond)
-		r.Record(&domain.Event{}) // バッファを埋める
+		r.Record(context.Background(), &domain.Event{}) // バッファを埋める
 
 		const blocked = 20
 		var wg sync.WaitGroup
 		for range blocked {
-			wg.Go(func() { r.Record(&domain.Event{}) })
+			wg.Go(func() { r.Record(context.Background(), &domain.Event{}) })
 		}
 		// 全員が満杯のバッファで待つまで少し待つ
 		time.Sleep(20 * time.Millisecond)
@@ -321,7 +378,7 @@ func TestRecorder_PublisherPanic_IsRetried(t *testing.T) {
 	pub := &fakePublisher{panics: 1}
 	r := NewRecorder(t.Context(), pub, testOptions())
 	for range 3 {
-		r.Record(&domain.Event{})
+		r.Record(context.Background(), &domain.Event{})
 	}
 	require.Eventually(
 		t,

@@ -22,7 +22,7 @@ type fakeToolCallEventRecorder struct {
 	events []*toolmetrics.Event
 }
 
-func (r *fakeToolCallEventRecorder) Record(e *toolmetrics.Event) {
+func (r *fakeToolCallEventRecorder) Record(_ context.Context, e *toolmetrics.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
