@@ -871,8 +871,8 @@ func TestExtractParametersSwagger_FormDataFile_SetsIsFile(t *testing.T) {
 	spec := &openapi2.T{}
 
 	ep := extractParametersSwagger(op, nil, spec)
-	require.True(t, ep.formParams["upload"].isFile())
-	require.False(t, ep.formParams["caption"].isFile())
+	require.True(t, ep.formParams["upload"].isFile)
+	require.False(t, ep.formParams["caption"].isFile)
 }
 
 // --- BuildInputSchemaSwagger: type: file スキーマ（openapi.go の buildFormPropertySchema と同じヘルパーを使う） ---

@@ -2056,11 +2056,11 @@ func TestExtractParameters_Multipart_NestedFileAndAllOf(t *testing.T) {
 	extracted := extractParameters(op)
 	require.True(t, extracted.isMultipart)
 
-	require.True(t, extracted.formParams["file"].isFile())
-	require.True(t, extracted.formParams["files"].isFile())
-	require.False(t, extracted.formParams["metadata"].isFile())
-	require.True(t, formChild(extracted.formParams["metadata"], "thumbnail").isFile())
-	require.True(t, formChild(extracted.formParams["doc"], "attachment").isFile())
+	require.True(t, extracted.formParams["file"].isFile)
+	require.True(t, extracted.formParams["files"].isFile)
+	require.False(t, extracted.formParams["metadata"].isFile)
+	require.True(t, extracted.formParams["metadata"].parameters["thumbnail"].isFile)
+	require.True(t, extracted.formParams["doc"].parameters["attachment"].isFile)
 }
 
 // --- CreateToolFunction（multipart データの書き込み） ---
@@ -2098,63 +2098,6 @@ func TestCreateToolFunction_Multipart_FileBase64(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "file.json", capturedFilename)
 	require.Equal(t, content, capturedContent)
-}
-
-// 長い allOf の連鎖（maxSchemaWalkNodes より長い）の奥にだけ binary があるネストした項目も、
-// 公開スキーマのとおり、multipart のファイルパートとして送る。
-func TestCreateToolFunction_Multipart_BinaryDeepInLongAllOf_SendsFilePart(t *testing.T) {
-	content := []byte("deep file")
-
-	// ハンドラはテストのゴルーチンの外で動くので、require で止めず、受け取った内容とエラーを
-	// テスト本体で確かめる。
-	var capturedContent []byte
-	var textValues []string
-	var parseErr error
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{}`)) //nolint: errcheck
-		}()
-		if parseErr = r.ParseMultipartForm(10 << 20); parseErr != nil {
-			return
-		}
-		textValues = r.MultipartForm.Value["z[x]"]
-		f, _, err := r.FormFile("z[x]")
-		if err != nil {
-			parseErr = err
-			return
-		}
-		defer f.Close() //nolint: errcheck
-		capturedContent, parseErr = io.ReadAll(f)
-	}))
-	defer srv.Close()
-
-	deep := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
-	for range maxSchemaWalkNodes + 2000 {
-		deep = &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: deep}}}
-	}
-	op := multipartOperation(&openapi3.Schema{
-		Properties: openapi3.Schemas{
-			"z": &openapi3.SchemaRef{Value: &openapi3.Schema{
-				Type:       &openapi3.Types{"object"},
-				Properties: openapi3.Schemas{"x": &openapi3.SchemaRef{Value: deep}},
-			}},
-		},
-	})
-
-	z := findProperty(t, BuildInputSchema(op), "z")
-	x := z["properties"].(map[string]any)["x"].(map[string]any)
-	require.Equal(t, true, x["_meta"].(map[string]any)["manifold"].(map[string]any)["file"],
-		"the published schema declares z.x as a file")
-
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
-	_, _, err := fn(context.Background(), map[string]any{
-		"z": map[string]any{"x": base64.StdEncoding.EncodeToString(content)},
-	})
-	require.NoError(t, err)
-	require.NoError(t, parseErr, "the request has a z[x] file part")
-	require.Equal(t, content, capturedContent, "z[x] is sent as a file part")
-	require.Empty(t, textValues, "z[x] is not sent as a text field")
 }
 
 func TestCreateToolFunction_Multipart_FileObjectValue(t *testing.T) {
@@ -3905,8 +3848,8 @@ func TestNewFormParameter_SelfReferentialSchema(t *testing.T) {
 	require.NotPanics(t, func() {
 		fp = newFormParameter(node)
 	})
-	require.Contains(t, formChildren(fp, nil), "name")
-	require.Contains(t, formChildren(fp, nil), "children")
+	require.Contains(t, fp.parameters, "name")
+	require.Contains(t, fp.parameters, "children")
 }
 
 func TestNewFormParameter_MutuallyReferentialSchema(t *testing.T) {
@@ -3916,8 +3859,8 @@ func TestNewFormParameter_MutuallyReferentialSchema(t *testing.T) {
 	require.NotPanics(t, func() {
 		fp = newFormParameter(a)
 	})
-	require.Contains(t, formChildren(fp, nil), "name")
-	require.Contains(t, formChildren(fp, nil), "b")
+	require.Contains(t, fp.parameters, "name")
+	require.Contains(t, fp.parameters, "b")
 }
 
 func TestBuildInputSchema_SelfReferentialSchema_ViaMultipart(t *testing.T) {

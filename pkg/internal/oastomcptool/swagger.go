@@ -381,9 +381,7 @@ func extractParametersSwagger(
 			bodyParams = append(bodyParams, name)
 			// 実行時に JSON ボディを解決（binary 値の読み込み・サニタイズ済みプロパティ名の
 			// 復元）するための formParameter ツリー。OpenAPI 3 の bodyFormParam と同じ形。
-			// 子の項目を持つときだけ使う（OpenAPI 3 の extractParameters と同じ）。
-			if conv := swaggerBodyV3Schema(p, spec); conv != nil &&
-				len(formSchemaChildren(conv)) > 0 {
+			if conv := swaggerBodyV3Schema(p, spec); conv != nil {
 				bodyFormParam = newFormParameter(conv)
 			}
 		case "formData":
@@ -394,7 +392,7 @@ func extractParametersSwagger(
 				collectionFormats[name] = p.CollectionFormat
 			}
 			// type: file requires multipart/form-data
-			if param.isFile() {
+			if param.isFile {
 				isMultipart = true
 			}
 		}
@@ -415,22 +413,22 @@ func extractParametersSwagger(
 // describeSchemaFieldsSwagger recursively builds a human-readable field summary from a
 // Swagger 2.x schema. $refs are resolved via spec.Definitions.
 func describeSchemaFieldsSwagger(schema *openapi2.Schema, spec *openapi2.T) string {
-	return describeSchemaFieldsSwaggerVisited(schema, spec, newSchemaWalk[*openapi2.Schema]())
+	return describeSchemaFieldsSwaggerVisited(schema, spec, map[*openapi2.Schema]bool{})
 }
 
-// describeSchemaFieldsSwaggerVisited は describeSchemaFieldsSwagger の実体。visited
-// （schemaWalk）は、自己参照・相互参照する definitions（$ref の解決で同じポインタが返る）による
-// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。循環で再訪したスキーマや上限を超えた
-// スキーマでは空文字列を返す。
+// describeSchemaFieldsSwaggerVisited は describeSchemaFieldsSwagger の実体。visited は現在の
+// 再帰パス上にあるスキーマポインタの集合で、自己参照・相互参照する definitions（$ref の解決で
+// 同じポインタが返る）による無限再帰を防ぐ。再訪を検知した場合は空文字列を返す。
 func describeSchemaFieldsSwaggerVisited(
 	schema *openapi2.Schema,
 	spec *openapi2.T,
-	visited *schemaWalk[*openapi2.Schema],
+	visited map[*openapi2.Schema]bool,
 ) string {
-	if schema == nil || !visited.enter(schema) {
+	if schema == nil || visited[schema] {
 		return ""
 	}
-	defer visited.leave(schema)
+	visited[schema] = true
+	defer delete(visited, schema)
 
 	return describeSchemaFields(swaggerFieldsView{schema: schema, spec: spec, visited: visited})
 }
@@ -440,7 +438,7 @@ func describeSchemaFieldsSwaggerVisited(
 type swaggerFieldsView struct {
 	schema  *openapi2.Schema
 	spec    *openapi2.T
-	visited *schemaWalk[*openapi2.Schema]
+	visited map[*openapi2.Schema]bool
 }
 
 func (v swaggerFieldsView) propertyNames() []string {
@@ -471,8 +469,6 @@ func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)
 }
 
-func (v swaggerFieldsView) spend() bool { return v.visited.spend() }
-
 // buildBodyDescriptionSwagger constructs a detailed description for a Swagger 2.x body parameter.
 func buildBodyDescriptionSwagger(
 	base_desc string,
@@ -497,8 +493,6 @@ func BuildInputSchemaSwagger(
 ) map[string]any {
 	properties := map[string]any{}
 	required := []string{}
-	// ボディと formData のプロパティは 1 つの展開上限を共有する（BuildInputSchema と同じ）。
-	walk := newSchemaWalk[*openapi3.Schema]()
 
 	merged := mergeSwaggerParams(operation, pathItemParams, spec)
 	for _, p := range merged {
@@ -521,14 +515,12 @@ func BuildInputSchemaSwagger(
 					if len(conv.AllOf) > 0 {
 						conv = mergeAllOf(conv)
 					}
-					for _, propName := range slices.Sorted(maps.Keys(conv.Properties)) {
-						propRef := conv.Properties[propName]
+					for propName, propRef := range conv.Properties {
 						if propRef == nil || propRef.Value == nil {
 							continue
 						}
-						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchemaVisited(
+						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchema(
 							propRef.Value,
-							walk,
 						)
 						if slices.Contains(conv.Required, propName) {
 							bodyRequired = append(bodyRequired, sanitizeParamName(propName))
@@ -553,10 +545,7 @@ func BuildInputSchemaSwagger(
 		} else if p.In == "formData" {
 			// formData は OpenAPI 3 のフォームプロパティと同じ buildFormPropertySchema で組み立てる
 			// （type: file は binaryFieldMCPSchema、配列は items、enum も反映される）。
-			properties[name] = buildFormPropertySchemaVisited(
-				swaggerFormDataV3Schema(p, spec),
-				walk,
-			)
+			properties[name] = buildFormPropertySchema(swaggerFormDataV3Schema(p, spec))
 		} else {
 			// Non-body: "type" is directly on the parameter.
 			paramType := schemaTypeStr(p.Type)
@@ -658,7 +647,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 						}
 						field_name := param.originalName
 						values := []any{v}
-						if !param.isFile() {
+						if !param.isFile {
 							values = swaggerCollectionValues(
 								v, extractParameter.collectionFormats[param_name],
 							)
@@ -742,7 +731,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 			}
 
 			if json_body != nil {
-				if extractParameter.bodyFormParam.schema != nil {
+				if len(extractParameter.bodyFormParam.parameters) > 0 {
 					resolved, err := normalizeJSONBody(
 						ctx,
 						"body",
