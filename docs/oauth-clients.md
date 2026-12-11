@@ -47,7 +47,7 @@ When enabled, `/.well-known/oauth-authorization-server/mcp/{server_name}` advert
 
 The address filter refuses to connect to loopback, link-local (which includes the `169.254.169.254` metadata address), unspecified, `0.0.0.0/8`, multicast and limited-broadcast (`255.255.255.255`) addresses, and to private ranges (RFC 1918, `100.64.0.0/10`, `fc00::/7`). `SKIP_SECURE_CLIENT` does not lift it. Its limits:
 
-- It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15`, and directed broadcast addresses, are not refused.
+- It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15` are not refused, and a directed broadcast address is not refused for being one (it is refused only when it falls in a range listed above).
 - It checks the address the gateway connects to, when the document is fetched. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since.
 - When `HTTPS_PROXY` applies to the host, the gateway connects to the proxy: only the proxy's address is checked, and the proxy decides whether the host is reachable.
 
