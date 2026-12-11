@@ -12,7 +12,7 @@ function edgeHttpOrigin(edgeUrl: string): string {
 /**
  * Exchanges a short-lived pairing code for a long-lived edge token via
  * POST {edgeURL origin}/edge/pair, per
- * docs/design/webmcp-reverse-gateway.ja.md ("pairing モード").
+ * docs/design/webmcp-reverse-gateway_ja.md ("pairing モード").
  */
 export async function exchangePairingCode(
   edgeUrl: string,

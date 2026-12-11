@@ -30,7 +30,7 @@ FROM gcr.io/distroless/static:nonroot@sha256:25ac8f0c3b2334a9eb05452266bd4697864
 # so the private-range (RFC1918 etc.) block is relaxed for operator-configured upstream URLs and
 # for tool-caller file URLs. Loopback/link-local (cloud metadata)/multicast stay blocked for
 # caller-supplied URLs, CIMD client_id URLs keep the full block, and fileFetch.deniedCIDRs /
-# deniedHosts can fence off further internal targets. See README "fileFetch".
+# deniedHosts can fence off further internal targets. See docs/files.md ("fileFetch").
 ENV TZ=Asia/Tokyo \
   SKIP_SECURE_CLIENT=true
 

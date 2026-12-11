@@ -22,7 +22,7 @@ export interface PageBridge {
  * Relays raw MCP JSON-RPC messages between the page's WebMCP server and the
  * background service worker. Neither side is parsed or acted on here — the
  * mcp frame payload is forwarded untouched, per
- * docs/design/webmcp-reverse-gateway.ja.md ("フレーム定義").
+ * docs/design/webmcp-reverse-gateway_ja.md ("フレーム定義").
  */
 export function createPageBridge(deps: PageBridgeDeps): PageBridge {
   const { pageTransport, extensionTransport, onClose } = deps;

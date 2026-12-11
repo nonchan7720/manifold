@@ -30,7 +30,7 @@ type PairingConfig struct {
 }
 
 // EdgeConfig selects how the reverse-connection browser extension binds its
-// WebSocket connection to an identityKey (see docs/design/webmcp-reverse-gateway.ja.md).
+// WebSocket connection to an identityKey (see docs/design/webmcp-reverse-gateway_ja.md).
 type EdgeConfig struct {
 	Auth    EdgeAuth      `mapstructure:"auth"`
 	Pairing PairingConfig `mapstructure:"pairing"`
@@ -38,7 +38,7 @@ type EdgeConfig struct {
 	// TrustCloudflare, when true, additionally trusts Cloudflare's published
 	// edge IP ranges as /edge/pair rate-limit forwarders. Only enable this
 	// when Manifold is actually deployed behind Cloudflare — see
-	// docs/design/webmcp-reverse-gateway-phase2.ja.md「Phase 1 からの持ち越し判断事項」.
+	// docs/design/webmcp-reverse-gateway-phase2_ja.md「Phase 1 からの持ち越し判断事項」.
 	TrustCloudflare bool `mapstructure:"trustCloudflare"`
 
 	// TrustedForwarders adds extra CIDR prefixes to trust as /edge/pair
@@ -49,7 +49,7 @@ type EdgeConfig struct {
 
 // WithDefaults returns a copy of c with zero-value fields replaced by the
 // documented defaults (pairing/remote — forwardAuth remains config structure
-// only, see docs/design/webmcp-reverse-gateway.ja.md「拡張と identity の紐づけ」).
+// only, see docs/design/webmcp-reverse-gateway_ja.md「拡張と identity の紐づけ」).
 func (c EdgeConfig) WithDefaults() EdgeConfig {
 	if c.Auth == "" {
 		c.Auth = EdgeAuthPairing
@@ -70,7 +70,7 @@ func (c EdgeConfig) ValidateWithContext(ctx context.Context) error {
 	c = c.WithDefaults()
 	return validation.ValidateStructWithContext(ctx, &c,
 		// forwardAuth is not implemented yet (config structure only); see
-		// docs/design/webmcp-reverse-gateway.ja.md.
+		// docs/design/webmcp-reverse-gateway_ja.md.
 		validation.Field(&c.Auth, validation.In(EdgeAuthPairing)),
 		validation.Field(&c.Pairing),
 		validation.Field(&c.TrustedForwarders, validation.Each(validation.By(validateCIDR))),

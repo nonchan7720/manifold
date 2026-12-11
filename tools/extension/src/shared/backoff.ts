@@ -3,7 +3,7 @@ const MAX_DELAY_MS = 30000;
 
 /**
  * Exponential backoff (1s -> 30s cap) with half-jitter, per
- * docs/design/webmcp-reverse-gateway.ja.md ("再接続"). `attempt` is 0-based
+ * docs/design/webmcp-reverse-gateway_ja.md ("再接続"). `attempt` is 0-based
  * (0 = first reconnect try after the initial connection drops).
  */
 export function computeReconnectDelayMs(attempt: number, random: () => number = Math.random): number {

@@ -1,6 +1,6 @@
 // @mcp-b/global polyfills document.modelContext for browsers without a
 // native WebMCP implementation yet; it's a no-op bridge otherwise, per
-// docs/design/webmcp-reverse-gateway.ja.md ("document.modelContext が正").
+// docs/design/webmcp-reverse-gateway_ja.md ("document.modelContext が正").
 import "@mcp-b/global";
 
 // @mcp-b/webmcp-types 6.x では document.modelContext が optional になった。

@@ -32,8 +32,11 @@ curl http://localhost:9999/mcp/list
 Connect from Claude Code:
 
 ```bash
-claude mcp add --transport http petstore http://localhost:9999/mcp/petstore
+claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
+  --header "Authorization: Bearer dummy"
 ```
+
+Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified. This example sets no `authValue`, so the token is passed on to the Petstore API as it is, and any value works here.
 
 Then ask something like *"Find available pets in the petstore"*.
 
@@ -56,7 +59,7 @@ manifold openapi generate -c config
 manifold gateway -c config
 ```
 
-The gateway now starts from `./generated/petstore.yaml` with no network access to `spec`. See [Configuration reference](../../README.md#mcpserversnametools) for details, including what happens when the file goes stale.
+The gateway now starts from `./generated/petstore.yaml` with no network access to `spec`. See [Static tool catalog](../../docs/openapi-cli.md#the-generated-file-toolsfile) for details, including what happens when the file goes stale.
 
 Check that the committed file still matches the upstream spec — e.g. in CI — without writing anything:
 

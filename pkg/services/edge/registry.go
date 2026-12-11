@@ -17,7 +17,7 @@ type bindingEntry struct {
 
 // InMemoryRegistry is the v1 implementation of edge.Registry: a single
 // replica's live bindings held in memory. Phase 3 replaces this with a Redis
-// implementation for cross-replica ownership (see docs/design/webmcp-reverse-gateway.ja.md).
+// implementation for cross-replica ownership (see docs/design/webmcp-reverse-gateway_ja.md).
 type InMemoryRegistry struct {
 	mu       sync.Mutex
 	bindings map[string]*bindingEntry
