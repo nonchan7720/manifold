@@ -31,7 +31,7 @@ const (
 
 // EdgeWSHandler serves GET /edge/ws: the browser extension's outbound
 // WebSocket connection for the WebMCP reverse-connection gateway (see
-// docs/design/webmcp-reverse-gateway.ja.md).
+// docs/design/webmcp-reverse-gateway_ja.md).
 type EdgeWSHandler struct {
 	edgeCfg config.EdgeConfig
 	pairing *edgeservices.PairingService
@@ -117,7 +117,7 @@ func (h *EdgeWSHandler) authenticate(
 // envelope frames across its live (origin, appSession) bindings. A connection
 // authenticated with a multi-profile edge token carries every bound
 // identityKey, so the same tab becomes reachable from each of them (see
-// "ペアリングのプロファイル対応" in docs/design/webmcp-reverse-gateway-phase2.ja.md).
+// "ペアリングのプロファイル対応" in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 type edgeConnSession struct {
 	connID       string
 	conn         *websocket.Conn

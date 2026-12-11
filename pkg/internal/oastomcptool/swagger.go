@@ -387,22 +387,22 @@ func extractParametersSwagger(
 // describeSchemaFieldsSwagger recursively builds a human-readable field summary from a
 // Swagger 2.x schema. $refs are resolved via spec.Definitions.
 func describeSchemaFieldsSwagger(schema *openapi2.Schema, spec *openapi2.T) string {
-	return describeSchemaFieldsSwaggerVisited(schema, spec, map[*openapi2.Schema]bool{})
+	return describeSchemaFieldsSwaggerVisited(schema, spec, newSchemaWalk[*openapi2.Schema]())
 }
 
-// describeSchemaFieldsSwaggerVisited は describeSchemaFieldsSwagger の実体。visited は現在の
-// 再帰パス上にあるスキーマポインタの集合で、自己参照・相互参照する definitions（$ref の解決で
-// 同じポインタが返る）による無限再帰を防ぐ。再訪を検知した場合は空文字列を返す。
+// describeSchemaFieldsSwaggerVisited は describeSchemaFieldsSwagger の実体。visited
+// （schemaWalk）は、自己参照・相互参照する definitions（$ref の解決で同じポインタが返る）による
+// 無限再帰と、展開数の上限（maxSchemaWalkNodes）を見る。循環で再訪したスキーマや上限を超えた
+// スキーマでは空文字列を返す。
 func describeSchemaFieldsSwaggerVisited(
 	schema *openapi2.Schema,
 	spec *openapi2.T,
-	visited map[*openapi2.Schema]bool,
+	visited *schemaWalk[*openapi2.Schema],
 ) string {
-	if schema == nil || visited[schema] {
+	if schema == nil || !visited.enter(schema) {
 		return ""
 	}
-	visited[schema] = true
-	defer delete(visited, schema)
+	defer visited.leave(schema)
 
 	return describeSchemaFields(swaggerFieldsView{schema: schema, spec: spec, visited: visited})
 }
@@ -412,7 +412,7 @@ func describeSchemaFieldsSwaggerVisited(
 type swaggerFieldsView struct {
 	schema  *openapi2.Schema
 	spec    *openapi2.T
-	visited map[*openapi2.Schema]bool
+	visited *schemaWalk[*openapi2.Schema]
 }
 
 func (v swaggerFieldsView) propertyNames() []string {
@@ -438,6 +438,8 @@ func (v swaggerFieldsView) child(ref *openapi2.SchemaRef) (schemaFieldsView, boo
 func (v swaggerFieldsView) schemaType() *openapi3.Types { return v.schema.Type }
 
 func (v swaggerFieldsView) description() string { return v.schema.Description }
+
+func (v swaggerFieldsView) spend() bool { return v.visited.spend() }
 
 func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)

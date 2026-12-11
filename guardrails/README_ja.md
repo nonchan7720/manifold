@@ -5,7 +5,7 @@
 `manifold-guardrail` は、[LiteLLM の Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api) を話すガードレールのアダプタです。[Manifold](../README_ja.md) の `guardrail.url` の先にも、LiteLLM のガードレールとしても置けます。
 
 > [!WARNING]
-> **実験的です。** バージョンは 1.x ですが、安定版ではありません。 フラグや挙動は予告なく変わることがあります。Bedrock / Google / Azure との結合は、公式ドキュメントと SDK の型に合わせて実装し、偽のクライアントでテストしていますが、実際のサービスに対しては動かしていません。導入時に実機で確認してください。
+> **実験的です。** バージョンは 1.x ですが、安定版ではありません。フラグや挙動は予告なく変わることがあります。Bedrock / Google / Azure との結合は、公式ドキュメントと SDK の型に合わせて実装し、偽のクライアントでテストしていますが、実際のサービスに対しては動かしていません。導入時に実機で確認してください。
 
 Manifold 本体とは別の Go モジュール・別のバイナリ・別のイメージで、バージョンも本体とは独立しています。LLM や OCR の SDK の依存（とその不具合・脆弱性）を本体に持ち込まないためです。
 

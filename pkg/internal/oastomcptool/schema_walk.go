@@ -1,0 +1,52 @@
+package oastomcptool
+
+// maxSchemaWalkNodes は、入力スキーマの組み立て・フォームパラメータの構築・フィールドの要約が、
+// 1 回の呼び出しで展開するスキーマの数の上限。
+//
+// これらの処理はスキーマを入れ子のまま展開する。spec は外部から来る入力で、同じ定義を複数の
+// プロパティから参照する spec（a: D, b: D を何段も重ねたもの）では、展開する数そのものが
+// 指数的に増え、ツールの登録が終わらなくなる。上限に達したあとのスキーマは、循環参照のときと
+// 同じ浅い表現にする（ツールの登録は止めない）。
+//
+// 上限は呼び出しごとに数える。入力スキーマ（公開する側）とフォームパラメータ（実行時に値を
+// 組み立てる側）は別々に数えるので、上限を超える spec では、どこまで展開されるかが両者で
+// ずれることがある。上限を超えた先の扱いは、正しさより登録が終わることを優先する。
+const maxSchemaWalkNodes = 10000
+
+// schemaWalk は、スキーマを再帰的にたどる処理が共有する状態。
+type schemaWalk[S comparable] struct {
+	// onPath は現在の再帰経路にあるスキーマ。kin-openapi の Loader は $ref をポインタ循環として
+	// 解決するので、自己参照・相互参照するスキーマで無限に再帰しないようにする。
+	onPath map[S]bool
+	// budget は、あと何個のスキーマを展開してよいか。
+	budget int
+}
+
+func newSchemaWalk[S comparable]() *schemaWalk[S] {
+	return &schemaWalk[S]{onPath: map[S]bool{}, budget: maxSchemaWalkNodes}
+}
+
+// enter は s を展開してよいかを返す。s が経路上にある（循環参照）か、上限に達していれば false。
+// true を返したら、呼び出し側は展開を終えたところで leave を呼ぶ。
+func (w *schemaWalk[S]) enter(s S) bool {
+	if w.onPath[s] || w.budget <= 0 {
+		return false
+	}
+	w.budget--
+	w.onPath[s] = true
+	return true
+}
+
+// spend は、子を展開しない要素（フィールドの要約の葉など）の分を上限から引く。上限に達して
+// いれば false。
+func (w *schemaWalk[S]) spend() bool {
+	if w.budget <= 0 {
+		return false
+	}
+	w.budget--
+	return true
+}
+
+func (w *schemaWalk[S]) leave(s S) {
+	delete(w.onPath, s)
+}
