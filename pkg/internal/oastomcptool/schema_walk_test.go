@@ -3,6 +3,7 @@ package oastomcptool
 import (
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -224,4 +225,51 @@ func TestDescribeSchemaFields_WideSharedRefs_Bounded(t *testing.T) {
 		"p0 (object) -> {f0 (string)",
 		"fields within the budget are described",
 	)
+}
+
+// 長い allOf の連鎖でも、途中のマージ結果を抱えず、メモリが段数の二乗にならない。
+func TestMergeAllOf_LongChain_LinearMemory(t *testing.T) {
+	const n = 3000
+	var schema *openapi3.Schema
+	for i := range n {
+		s := &openapi3.Schema{
+			Properties: openapi3.Schemas{fmt.Sprintf("p%d", i): {Value: &openapi3.Schema{}}},
+		}
+		if schema != nil {
+			s.AllOf = openapi3.SchemaRefs{{Value: schema}}
+		}
+		schema = s
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := mergeAllOf(schema)
+	runtime.ReadMemStats(&after)
+
+	require.Len(t, got.Properties, n)
+	// 段ごとにマージ結果を作ると約 380 MB を確保する。1 つの map に取り込めば 1 MB 程度。
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20))
+}
+
+// 同じ定義が allOf に何度も現れるときは、最初に現れた位置で取り込む。共有のない allOf では、
+// 後のブランチの定義が先のものと自身の定義を上書きする（これまでと同じ）。
+func TestMergeAllOf_Precedence(t *testing.T) {
+	prop := func(desc string) *openapi3.SchemaRef {
+		return &openapi3.SchemaRef{Value: &openapi3.Schema{Description: desc}}
+	}
+	shared := &openapi3.Schema{Properties: openapi3.Schemas{"x": prop("shared")}}
+	other := &openapi3.Schema{Properties: openapi3.Schemas{"x": prop("other"), "y": prop("other")}}
+	root := &openapi3.Schema{
+		Properties: openapi3.Schemas{"y": prop("root")},
+		AllOf: openapi3.SchemaRefs{
+			{Value: shared},
+			{Value: &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: other}, {Value: shared}}}},
+		},
+	}
+
+	got := mergeAllOf(root)
+	require.Equal(t, "other", got.Properties["x"].Value.Description,
+		"a schema seen again later is not merged a second time")
+	require.Equal(t, "other", got.Properties["y"].Value.Description,
+		"a branch overrides the schema's own property")
 }

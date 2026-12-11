@@ -390,76 +390,56 @@ func newFormParameterVisited(
 // 各プロパティを再帰的に処理する際は、階層ごとに mergeAllOf を呼び直す必要がある
 // （buildFormPropertySchema がその例）。
 func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
-	return mergeAllOfVisited(
-		prop,
-		map[*openapi3.Schema]bool{},
-		map[*openapi3.Schema]*openapi3.Schema{},
-	)
-}
-
-// mergeAllOfVisited は mergeAllOf の実体。kin-openapi の Loader は $ref をポインタ循環として
-// 解決するため、allOf のブランチが自己参照・相互参照になっているスキーマが存在しうる。
-// visited は現在の再帰パス上にある allOf ブランチのスキーマポインタの集合で、無限再帰を防ぐ。
-// 同じスキーマへの再訪（＝循環）を検知した場合、そのブランチはマージ対象からスキップする。
-//
-// memo は、この呼び出しの中でマージ済みのブランチの結果。同じ定義を allOf で何度も参照する
-// spec（D1 の allOf が D0 を 2 回参照し、D2 の allOf が D1 を 2 回参照し…）では、ブランチごとに
-// マージし直すと作業が指数的に増えるので、同じブランチは 1 度だけマージする。
-func mergeAllOfVisited(
-	prop *openapi3.Schema,
-	visited map[*openapi3.Schema]bool,
-	memo map[*openapi3.Schema]*openapi3.Schema,
-) *openapi3.Schema {
 	merged := *prop
 	merged.AllOf = nil
 
 	properties := openapi3.Schemas{}
 	maps.Copy(properties, merged.Properties)
-
 	required := append([]string{}, merged.Required...)
 
-	visited[prop] = true
-	defer delete(visited, prop)
-
-	for _, ref := range prop.AllOf {
-		if ref == nil || ref.Value == nil {
-			continue
-		}
-		sub := ref.Value
-		if visited[sub] {
-			// 循環参照: このブランチはスキップする
-			continue
-		}
-		if len(sub.AllOf) > 0 {
-			if cached, ok := memo[sub]; ok {
-				sub = cached
-			} else {
-				merged := mergeAllOfVisited(sub, visited, memo)
-				memo[sub] = merged
-				sub = merged
+	// allOf でたどれるスキーマを、深さ優先の前順に 1 度ずつ取り込む。後から取り込んだ
+	// プロパティが先のものを上書きし、型・説明・format は最初に見つかったものを使う
+	// （ブランチを再帰的にマージしてから取り込むのと同じ順序）。
+	//
+	// seen は、取り込み済みのスキーマ。kin-openapi の Loader は $ref をポインタ循環として
+	// 解決するので、自己参照・相互参照する allOf で無限に再帰しないようにする。また、同じ定義を
+	// allOf で何度も参照する spec（D1 の allOf が D0 を 2 回参照し、D2 の allOf が D1 を 2 回
+	// 参照し…）で、作業が指数的に増えないようにする。同じスキーマが何度も現れるときは、最初に
+	// 現れた位置で取り込む。途中のマージ結果は作らないので、長い連鎖でも作業量と保持量は、
+	// たどれるスキーマの数とプロパティの数に比例する。
+	seen := map[*openapi3.Schema]bool{prop: true}
+	var walk func(s *openapi3.Schema)
+	walk = func(s *openapi3.Schema) {
+		for _, ref := range s.AllOf {
+			if ref == nil || ref.Value == nil || seen[ref.Value] {
+				continue
 			}
-		}
-		maps.Copy(properties, sub.Properties)
-		required = append(required, sub.Required...)
-		if merged.Type == nil || len(*merged.Type) == 0 {
-			merged.Type = sub.Type
-		}
-		if merged.Description == "" {
-			merged.Description = sub.Description
-		}
-		if merged.Format == "" {
-			merged.Format = sub.Format
+			sub := ref.Value
+			seen[sub] = true
+			maps.Copy(properties, sub.Properties)
+			required = append(required, sub.Required...)
+			if merged.Type == nil || len(*merged.Type) == 0 {
+				merged.Type = sub.Type
+			}
+			if merged.Description == "" {
+				merged.Description = sub.Description
+			}
+			if merged.Format == "" {
+				merged.Format = sub.Format
+			}
+			walk(sub)
 		}
 	}
+	walk(prop)
 
 	merged.Properties = properties
-	// 同じブランチを何度も取り込むと required が重複して倍々に増えるので、重複を除く。
-	seen := make(map[string]bool, len(required))
+	// 別々のブランチが同じ名前を required にしていることがあるので、重複を除く。
+	seen2 := make(map[string]bool, len(required))
 	merged.Required = slices.DeleteFunc(required, func(r string) bool {
-		if seen[r] {
+		if seen2[r] {
 			return true
 		}
-		seen[r] = true
+		seen2[r] = true
 		return false
 	})
 
