@@ -32,8 +32,8 @@ type ToolMetricsConfig struct {
 	Type    string `mapstructure:"type"`
 
 	// BufferSize はキュー送信待ちイベントを溜めるメモリ上のバッファ長。
-	// イベントは記録として必須のため破棄しない。満杯の間は空きが出るまで
-	// ツール呼び出し側が待つ。
+	// イベントは記録として必須のため黙って破棄しない。満杯の間は空きが出るまで
+	// ツール呼び出し側が待つ（その間に呼び出し元のリクエストが終われば error ログに出力する）。
 	BufferSize int `mapstructure:"bufferSize"`
 	// BatchSize は 1 回の送信にまとめる最大イベント数。
 	BatchSize int `mapstructure:"batchSize"`

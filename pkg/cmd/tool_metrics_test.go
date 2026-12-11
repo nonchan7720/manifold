@@ -31,7 +31,7 @@ func TestStartToolMetrics_StopDeliversBufferedEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rec)
 
-	rec.Record(&toolmetrics.Event{MessageId: "a", Tool: "create_invoice"})
+	rec.Record(t.Context(), &toolmetrics.Event{MessageId: "a", Tool: "create_invoice"})
 	stop()
 
 	entries, err := mr.Stream("tool-metrics")

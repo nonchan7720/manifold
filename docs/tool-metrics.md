@@ -19,13 +19,17 @@ toolMetrics:
   redis:
     stream: manifold:tool-metrics
     maxLen: 100000
+    client:                       # omit to use the top-level `redis`
+      url: redis://redis:6379/0
 ```
 
-Events are records and are never discarded:
+Manifold does not drop events on its own while it is running or shutting down normally:
 
-- A failed batch is retried with exponential backoff (0.5s doubling up to 30s) until it succeeds. Delivery is at-least-once, so consumers should dedupe by the event `messageId` (a UUID v7 issued once per event and kept across retries).
-- While the queue is slow or down and the buffer (`bufferSize`) is full, tool calls wait until there is room.
+- A failed batch is retried with exponential backoff (0.5s doubling up to 30s) until it succeeds. Retries can deliver an event the queue already accepted (when the response was lost), so delivery to the queue is at-least-once; consumers should dedupe by the event `messageId` (a UUID v7 issued once per event and kept across retries).
+- While the queue is slow or down and the buffer (`bufferSize`) is full, tool calls wait until there is room. If the caller's request ends while it waits (e.g. the client disconnects), the event is written to the error log instead.
 - On shutdown, Manifold waits up to `shutdownTimeout` for the remaining events to be delivered. Any event still undelivered after that is written in full to the error log (`tool metrics: event could not be delivered to the queue`).
+
+Undelivered events live only in memory. If the process ends abnormally (SIGKILL, including a `terminationGracePeriodSeconds` that is too short, an OOM kill, or a crash), they are lost without reaching the queue or the log. Do not treat these events as a guaranteed audit trail; use [`audit`](audit-log.md) for that.
 
 | Field                  | Type     | Description                                                                                                       |
 | ---------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -89,7 +93,10 @@ A consumer may receive the same event more than once:
 - Resent by Manifold: a retried publish delivers the same event as a new message (the SQS `MessageId` or Redis entry ID differs)
 - Redelivered by the queue: when a consumer dies mid-processing, the same message is delivered again (SQS visibility timeout expiry, Redis Streams pending entries reclaimed with `XCLAIM` / `XAUTOCLAIM`)
 
-`messageId` is the same in both cases. Record the processed `messageId` values (e.g. a unique constraint in a database, or Redis `SET NX` with a TTL) and skip any message whose `messageId` is already recorded.
+`messageId` is the same in both cases. Record the processed `messageId` values and skip any message whose `messageId` is already recorded. Keep two things in mind:
+
+- Record the `messageId` in the same transaction that commits the result of processing (e.g. insert into a table with a unique constraint on `messageId` together with the result), or make the processing itself idempotent (e.g. an upsert keyed by `messageId`). If you record the ID first (e.g. Redis `SET NX`) and the consumer dies before processing, the redelivered message is skipped and the event is lost.
+- Retries have no time limit, so a duplicate can arrive long after the first delivery. If the record expires (e.g. a TTL), a duplicate arriving after that is processed again. Keep the records at least as long as an outage of the queue may last, or accept occasional reprocessing.
 
 ## Shutdown grace period on Kubernetes
 

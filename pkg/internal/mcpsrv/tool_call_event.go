@@ -19,7 +19,7 @@ import (
 // ToolCallEventRecorder は tools/call 1 回ごとのイベントを受け取る。
 // 実装は services/toolmetrics の *Recorder。
 type ToolCallEventRecorder interface {
-	Record(e *toolmetrics.Event)
+	Record(ctx context.Context, e *toolmetrics.Event)
 }
 
 // NewToolCallEventMiddleware はサーバー serverName（サービス serviceCode）への
@@ -59,7 +59,7 @@ func NewToolCallEventMiddleware(
 				e.TraceId = sc.TraceID().String()
 			}
 			setToolCallEventStatus(e, res, err)
-			rec.Record(e)
+			rec.Record(ctx, e)
 			return res, err
 		}
 	}
