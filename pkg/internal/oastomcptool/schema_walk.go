@@ -7,6 +7,10 @@ package oastomcptool
 // プロパティから参照する spec（a: D, b: D を何段も重ねたもの）では、展開する数そのものが
 // 指数的に増え、ツールの登録が終わらなくなる。上限に達したあとのスキーマは、循環参照のときと
 // 同じ浅い表現にする（ツールの登録は止めない）。
+//
+// 上限は呼び出しごとに数える。入力スキーマ（公開する側）とフォームパラメータ（実行時に値を
+// 組み立てる側）は別々に数えるので、上限を超える spec では、どこまで展開されるかが両者で
+// ずれることがある。上限を超えた先の扱いは、正しさより登録が終わることを優先する。
 const maxSchemaWalkNodes = 10000
 
 // schemaWalk は、スキーマを再帰的にたどる処理が共有する状態。
@@ -30,6 +34,16 @@ func (w *schemaWalk[S]) enter(s S) bool {
 	}
 	w.budget--
 	w.onPath[s] = true
+	return true
+}
+
+// spend は、子を展開しない要素（フィールドの要約の葉など）の分を上限から引く。上限に達して
+// いれば false。
+func (w *schemaWalk[S]) spend() bool {
+	if w.budget <= 0 {
+		return false
+	}
+	w.budget--
 	return true
 }
 

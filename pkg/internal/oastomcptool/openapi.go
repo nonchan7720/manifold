@@ -312,7 +312,13 @@ func newFormParameterVisited(
 	visited *schemaWalk[*openapi3.Schema],
 ) formParameter {
 	fp := formParameter{parameters: formParameters{}}
-	if schema == nil || !visited.enter(schema) {
+	if schema == nil {
+		return fp
+	}
+	if !visited.enter(schema) {
+		// 循環参照か展開数の上限: 子は展開しないが、ファイル入力であることは保つ
+		// （公開する入力スキーマの浅い表現と同じ判定）。
+		fp.isFile = schemaIsBinary(schema)
 		return fp
 	}
 	defer visited.leave(schema)
@@ -447,7 +453,15 @@ func mergeAllOfVisited(
 	}
 
 	merged.Properties = properties
-	merged.Required = required
+	// 同じブランチを何度も取り込むと required が重複して倍々に増えるので、重複を除く。
+	seen := make(map[string]bool, len(required))
+	merged.Required = slices.DeleteFunc(required, func(r string) bool {
+		if seen[r] {
+			return true
+		}
+		seen[r] = true
+		return false
+	})
 
 	return &merged
 }
@@ -538,11 +552,7 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 	}
 	if !visited.enter(prop) {
 		// 循環参照か展開数の上限: これ以上再帰しない
-		return map[string]any{
-			"type":        "object",
-			"description": prop.Description,
-			"_meta":       map[string]any{},
-		}
+		return shallowFormPropertySchema(prop)
 	}
 	defer visited.leave(prop)
 
@@ -633,6 +643,34 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 		result["items"] = buildFormPropertySchemaVisited(prop.Items.Value, visited)
 	}
 
+	return result
+}
+
+// shallowFormPropertySchema は、子を展開しないときの浅い表現を返す。上限で打ち切った葉が
+// object に化けないよう、自身の型・enum・ファイル入力であることは保つ。
+func shallowFormPropertySchema(prop *openapi3.Schema) map[string]any {
+	metadata := map[string]any{}
+	if schemaIsBinary(prop) {
+		metadata["manifold"] = map[string]any{
+			"file":          true,
+			"fileInputHint": fileInputHint,
+		}
+	}
+	if prop.Format == "binary" {
+		return binaryFieldMCPSchema(prop.Description, metadata)
+	}
+	propType := schemaTypeStr(prop.Type)
+	if propType == "" {
+		propType = "object"
+	}
+	result := map[string]any{
+		"type":        propType,
+		"description": prop.Description,
+		"_meta":       metadata,
+	}
+	if len(prop.Enum) > 0 {
+		result["enum"] = prop.Enum
+	}
 	return result
 }
 
@@ -878,6 +916,8 @@ func (v openapiFieldsView) schemaType() *openapi3.Types { return v.schema.Type }
 
 func (v openapiFieldsView) description() string { return v.schema.Description }
 
+func (v openapiFieldsView) spend() bool { return v.visited.spend() }
+
 func (v openapiFieldsView) describeNested() string {
 	return describeSchemaFieldsOpenapiVisited(v.schema, v.visited)
 }
@@ -898,6 +938,8 @@ type schemaFieldsView interface {
 	// describeNested はこのスキーマのフィールド要約を再帰的に作る。循環参照で再訪した
 	// スキーマなど、要約できない場合は空文字列を返す。
 	describeNested() string
+	// spend は、このフィールドを要約に加える分を展開数の上限から引く。上限に達していれば false。
+	spend() bool
 }
 
 // describeSchemaFields は schema のプロパティを名前順に並べ、"; " 区切りのフィールド要約を
@@ -918,6 +960,11 @@ func describeSchemaFields(schema schemaFieldsView) string {
 
 	parts := make([]string, 0, len(fieldNames))
 	for _, name := range fieldNames {
+		// 葉のフィールドも上限に数える。多くのプロパティを持つ同じ定義を多くのプロパティから
+		// 参照する spec で、要約が掛け算で大きくならないようにするため。上限を超えた分は省く。
+		if !schema.spend() {
+			break
+		}
 		prop, ok := schema.property(name)
 		if !ok {
 			continue

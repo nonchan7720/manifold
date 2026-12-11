@@ -465,6 +465,8 @@ func (v swaggerFieldsView) schemaType() *openapi3.Types { return v.schema.Type }
 
 func (v swaggerFieldsView) description() string { return v.schema.Description }
 
+func (v swaggerFieldsView) spend() bool { return v.visited.spend() }
+
 func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)
 }

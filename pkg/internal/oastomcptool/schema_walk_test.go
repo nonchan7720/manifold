@@ -147,3 +147,81 @@ func TestBuildFormPropertySchema_StopsAtWalkBudget(t *testing.T) {
 	require.NotContains(t, b, "properties", "a property past the budget is not expanded")
 	require.Zero(t, walk.budget)
 }
+
+// 同じブランチを allOf で何度も取り込んでも、required は重複しない（重複を残すと深さごとに倍になる）。
+func TestMergeAllOf_SharedBranches_DedupesRequired(t *testing.T) {
+	schema := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"s": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+		Required: []string{"s"},
+	}
+	for range 20 {
+		ref := &openapi3.SchemaRef{Value: schema}
+		schema = &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref, ref}}
+	}
+
+	require.Equal(t, []string{"s"}, mergeAllOf(schema).Required)
+}
+
+// 上限で打ち切った葉は、object に化けずに自身の型・enum・ファイル入力を保つ。実行時の
+// フォームパラメータも、ファイル入力であることを保つ。
+func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) {
+	str := &openapi3.Types{"string"}
+	enumLeaf := &openapi3.Schema{Type: str, Enum: []any{"x", "y"}}
+	fileLeaf := &openapi3.Schema{Type: str, Format: "binary"}
+	schema := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"a": {Value: &openapi3.Schema{
+				Type:       &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{"x": {Value: &openapi3.Schema{Type: str}}},
+			}},
+			"b": {Value: enumLeaf},
+			"c": {Value: fileLeaf},
+		},
+	}
+
+	// root, a, a.x で上限に達し、b と c は浅い表現になる。
+	walk := newSchemaWalk[*openapi3.Schema]()
+	walk.budget = 3
+	got := buildFormPropertySchemaVisited(schema, walk)
+	require.Zero(t, walk.budget)
+	props := got["properties"].(map[string]any)
+	require.Equal(t, buildFormPropertySchema(enumLeaf), props["b"])
+	require.Equal(t, buildFormPropertySchema(fileLeaf), props["c"])
+
+	formWalk := newSchemaWalk[*openapi3.Schema]()
+	formWalk.budget = 3
+	fp := newFormParameterVisited(schema, formWalk)
+	require.Zero(t, formWalk.budget)
+	require.True(t, fp.parameters["c"].isFile)
+}
+
+// 多くのプロパティを持つ同じ定義を、多くのプロパティから参照する spec（1000 × 1000）でも、
+// フィールドの要約は上限に収まる。
+func TestDescribeSchemaFields_WideSharedRefs_Bounded(t *testing.T) {
+	const width = 1000
+	str := &openapi3.Types{"string"}
+	shared := &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{}}
+	for i := range width {
+		shared.Properties[fmt.Sprintf("f%d", i)] = &openapi3.SchemaRef{
+			Value: &openapi3.Schema{Type: str},
+		}
+	}
+	root := &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{}}
+	ref := &openapi3.SchemaRef{Value: shared}
+	for i := range width {
+		root.Properties[fmt.Sprintf("p%d", i)] = ref
+	}
+
+	got := describe_schema_fields_openapi(root)
+	require.LessOrEqual(t, strings.Count(got, "(string)"), maxSchemaWalkNodes)
+	require.Contains(
+		t,
+		got,
+		"p0 (object) -> {f0 (string)",
+		"fields within the budget are described",
+	)
+}
