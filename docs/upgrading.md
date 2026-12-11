@@ -22,6 +22,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **`callTimeout` now applies to `transport: reverse`.** In 1.28.x and earlier, a `tools/call` forwarded to the tab waited until the caller gave up, although the docs said `callTimeout` applies. It now ends after `callTimeout` (default `60s`, also when unset) with a tool error saying the tab did not respond. The `tools/list` sent when a tab connects has the same limit: if the tab does not answer in time, that connection fails, as with any other `tools/list` error. If a tool on the tab can take longer than 60 seconds, set `callTimeout` on that server before upgrading. Older versions accept `callTimeout` on reverse servers and ignore it, so rolling updates and rollbacks need no config change.
 
+**On an OpenAPI / Swagger server, an `Authorization` header under `headers` no longer reaches the backend.** In 1.28.x and earlier, when one was set, whether the backend received it or the caller's token could differ from one request to the next. The caller's token now always takes its place, as on the other kinds of backend (see [What the backend receives](authentication.md#what-the-backend-receives)). If the backend needs a fixed credential, set [`authValue`](authentication.md#static-header-authvalue) instead before upgrading; it takes precedence on every version. Until every pod runs the new version, and after a rollback, pods on 1.28.x or earlier keep sending either value.
+
 ## Upgrading from 1.28.0 or earlier
 
 From 1.28.1 the Redis client is go-redis v9.24, and `redis.url` is handled more strictly. No config change is needed for a URL that works today.
