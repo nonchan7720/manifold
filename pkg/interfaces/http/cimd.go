@@ -143,7 +143,10 @@ func validateCIMDDocument(doc *ClientIDMetadataDocument, clientID string) error 
 
 // cimdCacheTTL は Cache-Control の max-age と設定値の小さい方を返す。
 // no-store / no-cache が付いていればキャッシュしない（0）。
+// 指令の順序に関係なく no-store / no-cache を優先するため、全指令を見てから決める
+// （max-age=60, no-store で 60 秒を返さない）。
 func cimdCacheTTL(cacheControl string, configured time.Duration) time.Duration {
+	ttl := configured
 	for directive := range strings.SplitSeq(cacheControl, ",") {
 		d := strings.ToLower(strings.TrimSpace(directive))
 		if d == "no-store" || d == "no-cache" {
@@ -157,11 +160,11 @@ func cimdCacheTTL(cacheControl string, configured time.Duration) time.Duration {
 		if err != nil || secs < 0 {
 			continue
 		}
-		if maxAge := time.Duration(secs) * time.Second; maxAge < configured {
-			return maxAge
+		if maxAge := time.Duration(secs) * time.Second; maxAge < ttl {
+			ttl = maxAge
 		}
 	}
-	return configured
+	return ttl
 }
 
 // fetchCIMDDocument は client_id URL からメタデータドキュメントを取得する。
