@@ -24,7 +24,7 @@ With none of the [backend authentication](#backend-authentication) settings:
 
 With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
 
-A header written under `headers` is a configured value, not the caller's token, and it has the lowest precedence: whenever one of the cases above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one: an MCP `http` backend without OAuth (neither auto-discovered nor configured with `oauth2`), or an A2A agent without `oauth2`. On an OpenAPI / Swagger backend the caller's token always replaces it.
+A header written under `headers` is a configured value, not the caller's token, and it has the lowest precedence: whenever one of the cases above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one: an MCP `http` backend without OAuth (neither auto-discovered nor configured with `oauth2`), or an A2A agent without `oauth2`. On an OpenAPI / Swagger backend it never does: the caller's token, or a backend authentication setting, takes its place.
 
 ## Backend authentication
 
