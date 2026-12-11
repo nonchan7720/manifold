@@ -388,3 +388,57 @@ func TestNewFormParameter_ArrayOfFileArrays_OuterIsNotFile(t *testing.T) {
 		})
 	}
 }
+
+// oneOf / anyOf で単一のファイルになる要素を持つ配列は、実行時もファイルの配列になる（公開スキーマ
+// では要素のブランチがファイル入力になる）。要素がファイルの配列になるブランチでは、外側の配列を
+// ファイルの配列にしない。
+func TestNewFormParameter_ArrayOfOneOfFiles_IsFile(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	fileArray := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: file},
+	}
+	arrayOf := func(elem *openapi3.Schema) *openapi3.Schema {
+		return &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: elem},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		schema  *openapi3.Schema
+		keyword string
+		want    bool
+	}{
+		"oneOf": {
+			schema:  arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}}}),
+			keyword: "oneOf",
+			want:    true,
+		},
+		"anyOf": {
+			schema:  arrayOf(&openapi3.Schema{AnyOf: openapi3.SchemaRefs{{Value: file}}}),
+			keyword: "anyOf",
+			want:    true,
+		},
+		"inherited oneOf": {
+			schema: &openapi3.Schema{AllOf: openapi3.SchemaRefs{{
+				Value: arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}}}),
+			}}},
+			keyword: "oneOf",
+			want:    true,
+		},
+		"oneOf file array": {
+			schema:  arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: fileArray}}}),
+			keyword: "oneOf",
+			want:    false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			items := buildFormPropertySchema(tc.schema)["items"].(map[string]any)
+			branch := items[tc.keyword].([]any)[0].(map[string]any)
+			require.Equal(t, tc.want, publishedIsFile(branch) && branch["type"] != "array",
+				"the published branch is a single file")
+			require.Equal(t, tc.want, newFormParameter(tc.schema).isFile)
+		})
+	}
+}

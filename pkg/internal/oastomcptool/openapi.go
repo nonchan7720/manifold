@@ -259,6 +259,33 @@ func schemaIsBinary(schema *openapi3.Schema) bool {
 	return false
 }
 
+// schemaIsSingleFile は、schema が単一のファイル入力（ファイルの配列ではない）かを、公開する入力
+// スキーマ（buildFormPropertySchemaVisited）と同じ見方で返す。allOf は併合して format: binary を
+// 見る。properties を持たないスキーマでは、oneOf / anyOf のブランチのどれかが単一のファイルなら
+// 単一のファイルとみなす（公開スキーマでは、そのブランチがファイル入力として出る）。seen は
+// たどったスキーマで、循環参照で無限に再帰せず、共有する定義を 1 度だけ見るために使う。
+func schemaIsSingleFile(schema *openapi3.Schema, seen map[*openapi3.Schema]bool) bool {
+	if schema == nil || seen[schema] {
+		return false
+	}
+	seen[schema] = true
+	if len(schema.AllOf) > 0 {
+		schema = mergeAllOf(schema)
+	}
+	if schema.Format == "binary" {
+		return true
+	}
+	if schemaTypeStr(schema.Type) == "array" || len(schema.Properties) > 0 {
+		return false
+	}
+	for _, ref := range slices.Concat(schema.OneOf, schema.AnyOf) {
+		if ref != nil && schemaIsSingleFile(ref.Value, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 // newFormParameter はフォームスキーマから formParameter を再帰的に構築する。
 func newFormParameter(schema *openapi3.Schema) formParameter {
 	return newFormParameterVisited(schema, newSchemaWalk[*openapi3.Schema]())
@@ -364,10 +391,10 @@ func newFormParameterVisited(
 		items := newFormParameterVisited(schema.Items.Value, visited)
 		maps.Copy(fp.parameters, items.parameters)
 		// 要素が単一のファイルなら、配列はファイルの配列として扱う。schemaIsBinary は要素自身の
-		// format しか見ないので、allOf で包まれた要素はここで併合して見る。公開スキーマ
-		// （buildFormPropertySchemaVisited）と同じく、併合後の format: binary で判定する。
-		// items.isFile は使わない: 要素がファイルの配列（二次元配列）のときも true になるため。
-		if elem := schema.Items.Value; len(elem.AllOf) > 0 && mergeAllOf(elem).Format == "binary" {
+		// format しか見ないので、allOf で包まれた要素や oneOf / anyOf でファイルになる要素は
+		// schemaIsSingleFile で見る。items.isFile は使わない: 要素がファイルの配列（二次元配列）の
+		// ときも true になるため。
+		if schemaIsSingleFile(schema.Items.Value, map[*openapi3.Schema]bool{}) {
 			fp.isFile = true
 		}
 		if items.discriminatorProperty != "" {
