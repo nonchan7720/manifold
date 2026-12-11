@@ -38,6 +38,7 @@ oauth:
 
 - `https` スキームで、ホストが IP リテラルでも `localhost` でもないホスト名、パスが `/` 以外、fragment と userinfo が無い
 - `allowedOrigins` が指定されている場合、その origin に含まれる
+- ホスト名が公開アドレスに解決される。プライベート・ループバック・リンクローカルの IP に解決されるホストは拒否され、`SKIP_SECURE_CLIENT` でも解除できない
 - レスポンスが `200` かつ `Content-Type: application/json` で、`maxDocumentSize` 以下、リダイレクトを追従せずに取得できる
 - ドキュメントの `client_id` が要求された `client_id` と文字列として完全一致する（正規化しない）
 - `redirect_uris` が非空で、各要素が `https` を使うか、`http` の場合はホストが loopback（`localhost` / `127.0.0.1` / `[::1]`。ポートは任意）であること
