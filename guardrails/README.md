@@ -5,7 +5,7 @@
 `manifold-guardrail` is a guardrail adapter that speaks [LiteLLM's Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api). It can sit behind the `guardrail.url` of [Manifold](../README.md) or be used as a LiteLLM guardrail.
 
 > [!WARNING]
-> **Experimental (0.x).** Flags and behavior may change without notice. The Bedrock / Google / Azure integrations follow the official documentation and SDK types and are tested with fake clients, but have not been run against the real services. Verify them in your environment before relying on them.
+> **Experimental.** The version number is 1.x, but this is not a stable release. Flags and behavior may change without notice. The Bedrock / Google / Azure integrations follow the official documentation and SDK types and are tested with fake clients, but have not been run against the real services. Verify them in your environment before relying on them.
 
 It is a Go module, a binary and an image of its own, versioned independently of Manifold, so that the dependencies of the LLM and OCR SDKs (and their bugs and vulnerabilities) stay out of the gateway.
 
