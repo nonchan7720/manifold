@@ -341,3 +341,25 @@ func TestAllOf_InheritedFileArray_IsFile(t *testing.T) {
 	require.True(t, publishedIsFile(buildFormPropertySchema(f)))
 	require.True(t, newFormParameter(f).isFile)
 }
+
+// allOf で包まれたファイルを要素に持つ配列は、実行時もファイルの配列になる（公開スキーマでは要素が
+// ファイル入力になる）。
+func TestNewFormParameter_ArrayOfAllOfWrappedFiles_IsFile(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	items := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: file}}}
+	array := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: items},
+	}
+
+	for name, schema := range map[string]*openapi3.Schema{
+		"direct":    array,
+		"inherited": {AllOf: openapi3.SchemaRefs{{Value: array}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			published := buildFormPropertySchema(schema)["items"].(map[string]any)
+			require.True(t, publishedIsFile(published))
+			require.True(t, newFormParameter(schema).isFile)
+		})
+	}
+}

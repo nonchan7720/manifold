@@ -363,6 +363,11 @@ func newFormParameterVisited(
 	if schema.Items != nil && schema.Items.Value != nil {
 		items := newFormParameterVisited(schema.Items.Value, visited)
 		maps.Copy(fp.parameters, items.parameters)
+		// 要素がファイル入力なら、配列はファイルの配列として扱う（schemaIsBinary は要素自身の
+		// format しか見ないので、allOf で包まれた要素はここで反映する。公開スキーマと同じ判定）。
+		if items.isFile {
+			fp.isFile = true
+		}
 		if items.discriminatorProperty != "" {
 			fp.discriminatorProperty = items.discriminatorProperty
 			fp.discriminatorBranches = items.discriminatorBranches
