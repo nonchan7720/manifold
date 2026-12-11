@@ -590,3 +590,51 @@ func TestMCPServer_RefreshServer_InitialFetchFailed_NoBaseToCheck(t *testing.T) 
 	require.ElementsMatch(t, []string{"ping"}, listToolNames(t, srv))
 	require.Empty(t, counterValues(t, reader, "manifold.openapi.spec_refresh.changes"))
 }
+
+func TestMCPServer_InitialFetchFailed_AdvertisesToolsAndNotifiesListChanged(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	spec := newSpecTestServer(t, specWithOperations("ping"))
+	spec.setStatus(http.StatusInternalServerError)
+	s := newRefreshTestMCPServer(t, spec, nil)
+	t.Cleanup(s.Close)
+
+	srv, err := s.Server("api")
+	require.NoError(t, err)
+	listChanged := make(chan struct{}, 1)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+			select {
+			case listChanged <- struct{}{}:
+			default:
+			}
+		},
+	})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	_, err = srv.Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	session, err := client.Connect(t.Context(), clientTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
+	// ツールが 0 個でも tools capability（listChanged: true）を広告する。
+	caps := session.InitializeResult().Capabilities
+	require.NotNil(t, caps.Tools)
+	require.True(t, caps.Tools.ListChanged)
+	listed, err := session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	require.Empty(t, listed.Tools)
+
+	// spec が取得できるようになると、接続済みのクライアントに list_changed が届く。
+	spec.setStatus(http.StatusOK)
+	changed, err := s.refreshServer(t.Context(), "api")
+	require.NoError(t, err)
+	require.True(t, changed)
+	select {
+	case <-listChanged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notifications/tools/list_changed was not received")
+	}
+	listed, err = session.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"ping"}, toolNames(listed.Tools))
+}

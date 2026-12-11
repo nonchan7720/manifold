@@ -191,13 +191,15 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 				// listChanged は tools と同じく転送しないため広告しない。
 				srvOpts.Capabilities.Prompts = &mcp.PromptCapabilities{}
 			}
-		case server.HasAgents():
-			// エージェントをぶら下げた OpenAPI モードのサーバー。Capabilities を
-			// 指定すると SDK は既定の広告（logging と、ツール登録時の
-			// tools.listChanged）を足さなくなる。spec リフレッシュが
-			// notifications/tools/list_changed を送るため、SDK の既定と同じ
-			// logging と listChanged: true を明示する。これで spec のツールが 0 個でも
-			// エージェントのツールを返せるよう tools capability も保証される。
+		default:
+			// OpenAPI モードのサーバー。Capabilities を省くと SDK はツールが
+			// 登録されているときだけ tools を広告するため、spec の取得に失敗して
+			// ツール 0 個で起動したサーバーは tools を広告しない。その状態で接続した
+			// クライアントからは tools を持たないサーバーに見え、spec リフレッシュで
+			// ツールが現れても再接続するまで使えないことがある。
+			// ツールの有無に関係なく、SDK の既定と同じ logging と
+			// tools.listChanged: true を明示する。エージェントをぶら下げた場合も、
+			// spec のツールが 0 個のままエージェントのツールを返せる。
 			srvOpts.Capabilities = &mcp.ServerCapabilities{
 				//nolint:staticcheck // SDK の既定の広告と揃えるため（logging は非推奨だが有効）
 				Logging: &mcp.LoggingCapabilities{},
@@ -206,16 +208,7 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 		}
 		if server.Prompts != nil {
 			// OpenAPI モードの prompts（mcpServers.<name>.prompts）。取得に
-			// 失敗していても prompts/list を呼べるよう常に広告する。Capabilities を
-			// 指定すると SDK は既定の広告を足さなくなるので、エージェントの場合と
-			// 同じく logging と tools も明示する。
-			if srvOpts.Capabilities == nil {
-				srvOpts.Capabilities = &mcp.ServerCapabilities{
-					//nolint:staticcheck // SDK の既定の広告と揃えるため（logging は非推奨だが有効）
-					Logging: &mcp.LoggingCapabilities{},
-					Tools:   &mcp.ToolCapabilities{ListChanged: true},
-				}
-			}
+			// 失敗していても prompts/list を呼べるよう常に広告する。
 			srvOpts.Capabilities.Prompts = &mcp.PromptCapabilities{}
 		}
 		srv := mcp.NewServer(
