@@ -273,3 +273,71 @@ func TestMergeAllOf_Precedence(t *testing.T) {
 	require.Equal(t, "other", got.Properties["y"].Value.Description,
 		"a branch overrides the schema's own property")
 }
+
+// publishedIsFile は、公開する入力スキーマの項目がファイル入力かを返す。
+func publishedIsFile(schema map[string]any) bool {
+	meta, _ := schema["_meta"].(map[string]any)
+	_, ok := meta["manifold"]
+	return ok
+}
+
+// allOf に同じ定義が何度も現れるとき、実行時のファイル判定は公開する入力スキーマと一致する。
+func TestNewFormParameter_SharedAllOf_MatchesPublishedSchema(t *testing.T) {
+	str := &openapi3.Types{"string"}
+	s := &openapi3.Schema{
+		Properties: openapi3.Schemas{"upload": {Value: &openapi3.Schema{Type: str}}},
+	}
+	o := &openapi3.Schema{
+		Properties: openapi3.Schemas{
+			"upload": {Value: &openapi3.Schema{Type: str, Format: "binary"}},
+		},
+	}
+	f := &openapi3.Schema{
+		Type:  &openapi3.Types{"object"},
+		AllOf: openapi3.SchemaRefs{{Value: s}, {Value: o}, {Value: s}},
+	}
+
+	published := buildFormPropertySchema(f)["properties"].(map[string]any)["upload"].(map[string]any)
+	runtime := newFormParameter(f).parameters["upload"]
+	require.True(t, publishedIsFile(published))
+	require.Equal(t, publishedIsFile(published), runtime.isFile)
+}
+
+// 共有する allOf の展開で実行時の上限を使い切らず、allOf から受け継ぐファイル入力の判定が
+// 公開する入力スキーマと一致する。
+func TestNewFormParameter_SharedAllOfBeforeFile_KeepsFileField(t *testing.T) {
+	d := &openapi3.Schema{}
+	for range 13 {
+		ref := &openapi3.SchemaRef{Value: d}
+		d = &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref, ref}}
+	}
+	w := &openapi3.Schema{
+		AllOf: openapi3.SchemaRefs{
+			{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}},
+		},
+	}
+	root := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"f": {Value: &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: d}, {Value: w}}}},
+		},
+	}
+
+	published := buildFormPropertySchema(root)["properties"].(map[string]any)["f"].(map[string]any)
+	require.True(t, publishedIsFile(published))
+	require.True(t, newFormParameter(root).parameters["f"].isFile)
+}
+
+// allOf から受け継いだファイルの配列は、公開する入力スキーマでも実行時でもファイル入力になる。
+func TestAllOf_InheritedFileArray_IsFile(t *testing.T) {
+	files := &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{
+			Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"},
+		},
+	}
+	f := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: files}}}
+
+	require.True(t, publishedIsFile(buildFormPropertySchema(f)))
+	require.True(t, newFormParameter(f).isFile)
+}

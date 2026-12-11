@@ -323,18 +323,14 @@ func newFormParameterVisited(
 	}
 	defer visited.leave(schema)
 
-	fp.isFile = schemaIsBinary(schema)
-
-	for _, ref := range schema.AllOf {
-		if ref == nil || ref.Value == nil {
-			continue
-		}
-		branch := newFormParameterVisited(ref.Value, visited)
-		maps.Copy(fp.parameters, branch.parameters)
-		if branch.isFile {
-			fp.isFile = true
-		}
+	// allOf は、公開する入力スキーマ（buildFormPropertySchemaVisited）と同じく mergeAllOf で
+	// 併合してから扱う。プロパティの優先順位とファイル入力の判定を公開スキーマとそろえ、同じ定義を
+	// 共有する allOf で展開数の上限を使い切らないようにするため。
+	if len(schema.AllOf) > 0 {
+		schema = mergeAllOf(schema)
 	}
+
+	fp.isFile = schemaIsBinary(schema)
 
 	oneOfFile, oneOfBranches := mergeFormParameterBranches(
 		schema.OneOf,
@@ -426,6 +422,19 @@ func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
 			}
 			if merged.Format == "" {
 				merged.Format = sub.Format
+			}
+			// 配列の要素と、oneOf / anyOf による分岐も、型と同じく最初に見つかったものを受け継ぐ。
+			if merged.Items == nil {
+				merged.Items = sub.Items
+			}
+			if len(merged.OneOf) == 0 {
+				merged.OneOf = sub.OneOf
+			}
+			if len(merged.AnyOf) == 0 {
+				merged.AnyOf = sub.AnyOf
+			}
+			if merged.Discriminator == nil {
+				merged.Discriminator = sub.Discriminator
 			}
 			walk(sub)
 		}
