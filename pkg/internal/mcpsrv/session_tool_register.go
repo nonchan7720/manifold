@@ -2,7 +2,10 @@ package mcpsrv
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,11 +31,16 @@ type SessionResolver func(ctx context.Context) (*mcp.ClientSession, error)
 // it). The remaining tools of the same tab are still registered.
 //
 // 検査と登録は addToolSafely が行う（x-mcp-header 注釈の検査と recover を含む）。
+//
+// callTimeout は 1 回の tools/call のタイムアウト（0 以下なら掛けない）。タブが時間内に
+// 応答しなければ、RPC エラーではなくツールエラーを返す。呼び出し元自身がリクエストを
+// キャンセルした場合は、その結果をそのまま返す。
 func RegisterSessionTools(
 	ctx context.Context,
 	srv *mcp.Server,
 	tools []*mcp.Tool,
 	resolve SessionResolver,
+	callTimeout time.Duration,
 ) {
 	for _, tool := range tools {
 		t := tool
@@ -46,10 +54,25 @@ func RegisterSessionTools(
 					result.SetError(err)
 					return result, nil
 				}
-				return session.CallTool(ctx, &mcp.CallToolParams{
+				callCtx := ctx
+				if callTimeout > 0 {
+					var cancel context.CancelFunc
+					callCtx, cancel = context.WithTimeout(ctx, callTimeout)
+					defer cancel()
+				}
+				res, err := session.CallTool(callCtx, &mcp.CallToolParams{
 					Name:      req.Params.Name,
 					Arguments: req.Params.Arguments,
 				})
+				if err != nil && ctx.Err() == nil &&
+					errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+					result := &mcp.CallToolResult{}
+					result.SetError(fmt.Errorf(
+						"the app tab did not respond within %s (callTimeout)", callTimeout,
+					))
+					return result, nil
+				}
+				return res, err
 			},
 		)
 		if err != nil {
