@@ -39,6 +39,7 @@ flowchart TD
 - **Tool authorization**: Decide which tools each caller may use with an OPA sidecar ([Tool authorization](docs/authorization.md))
 - **Guardrails**: Inspect tool arguments and results with an external guardrail ([Guardrails](docs/guardrails.md))
 - **Audit log**: Write one JSON line per tool call ([Audit log](docs/audit-log.md))
+- **Tool-call metrics to a queue**: Asynchronously ship one event per `tools/call` (status, error message, latency) to Amazon SQS or Redis Streams ([Tool-call metrics](docs/tool-metrics.md))
 - **OpenTelemetry**: Export traces, metrics, and logs over OTLP, or expose Prometheus metrics ([Observability](docs/observability.md))
 
 **Operate**
@@ -140,6 +141,7 @@ The details live under [`docs/`](docs/), one page per topic.
 | [Tool authorization](docs/authorization.md) | Per-caller authorization of tools with an OPA sidecar (`authz`) |
 | [Guardrails](docs/guardrails.md) | Inspecting tool arguments and results (`guardrail`) |
 | [Audit log](docs/audit-log.md) | One JSON line per tool call (`audit`) |
+| [Tool-call metrics](docs/tool-metrics.md) | One event per tool call, shipped to Amazon SQS or Redis Streams (`toolMetrics`) |
 | **Operations** | |
 | [Running on Kubernetes / multiple replicas](docs/kubernetes.md) | Checklist for replicas, probes, graceful shutdown, autoscaling |
 | [Observability](docs/observability.md) | OpenTelemetry traces, metrics, and logs (`telemetry`) |

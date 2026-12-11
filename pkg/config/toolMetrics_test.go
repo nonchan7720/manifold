@@ -64,6 +64,15 @@ func TestToolMetricsConfig_Validate(t *testing.T) {
 				Redis: &ToolMetricsRedis{Client: topLevel}},
 		},
 		{
+			name: "redis client with tls options but tls disabled",
+			cfg: ToolMetricsConfig{Enabled: true, Type: ToolMetricsTypeRedis,
+				Redis: &ToolMetricsRedis{Client: &RedisConfig{
+					URL:       "redis://localhost:6379",
+					TLSCAFile: "/etc/ssl/redis-ca.pem",
+				}}},
+			wantErr: "require tls: true",
+		},
+		{
 			name: "redis without any connection",
 			cfg: ToolMetricsConfig{
 				Enabled: true,

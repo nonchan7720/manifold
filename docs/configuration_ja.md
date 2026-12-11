@@ -26,6 +26,7 @@
 | `authz` | ツール認可（OPA） | [ツール認可](authorization_ja.md) |
 | `guardrail` | ガードレール | [ガードレール](guardrails_ja.md) |
 | `audit` | 監査ログ | [監査ログ](audit-log_ja.md) |
+| `toolMetrics` | ツール呼び出しメトリクスのキュー送信 | [ツール呼び出しメトリクス](tool-metrics_ja.md) |
 | `telemetry` | OpenTelemetry | [オブザーバビリティ](observability_ja.md) |
 
 ## 設定ファイルの分割（`include`）
