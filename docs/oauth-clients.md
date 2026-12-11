@@ -38,7 +38,7 @@ When enabled, `/.well-known/oauth-authorization-server/mcp/{server_name}` advert
 
 - `https` scheme, a host name that is neither an IP literal nor `localhost`, a path other than `/`, and no fragment or userinfo
 - its origin is in `allowedOrigins` (when that list is non-empty)
-- its host resolves to a public address: a host that resolves to a private, loopback or link-local IP is refused, and `SKIP_SECURE_CLIENT` does not lift this
+- its host does not resolve to a refused address: loopback, link-local (which includes the `169.254.169.254` metadata address), unspecified, `0.0.0.0/8`, multicast, broadcast, or a private range (RFC 1918, `100.64.0.0/10`, `fc00::/7`). `SKIP_SECURE_CLIENT` does not lift this. It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15` are not refused
 - the response is `200` with `Content-Type: application/json`, no larger than `maxDocumentSize`, and reached without following a redirect
 - the document's `client_id` equals the requested `client_id` byte for byte (no normalization)
 - `redirect_uris` is non-empty and every entry either uses `https`, or uses `http` with a loopback host (`localhost`, `127.0.0.1` or `[::1]`; any port)

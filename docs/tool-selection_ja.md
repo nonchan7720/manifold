@@ -10,16 +10,18 @@ mcpServers:
     description: Swagger Petstore
     spec: https://petstore3.swagger.io/api/v3/openapi.json
     tools:
-      include: ["get*", "find*", "addpet", "listDocuments"]
+      include: ["get*", "find*", "addpet"]
       exclude: ["*inventory*"]
       overrides:
         getpetbyid:
           name: get_pet
           description: Look up a single pet by its numeric ID.
-        documents:          # tool で元のツール名を明示すれば、キーは任意の名前でよい
-          tool: listDocuments
-          name: list_documents
+        pets_by_status:     # tool で元のツール名を明示すれば、キーは任意の名前でよい
+          tool: findpetsbystatus
+          name: find_pets_by_status
 ```
+
+名前の照合は大文字と小文字を区別します。OpenAPI / Swagger サーバーでは、元のツール名は `operationId` を小文字にして空白を `_` に置き換えたものです（`findPetsByStatus` は `findpetsbystatus`）。そのため `include` と `overrides` は小文字で書きます。それ以外の種類のサーバーでは、バックエンドが返す名前がそのまま元のツール名になります。
 
 フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。公開するツールではなく、ツールが返す結果を絞りたい場合は、[ツールの結果を絞り込む](result-filter_ja.md)を参照してください。
 

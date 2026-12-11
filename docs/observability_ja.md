@@ -27,6 +27,7 @@ telemetry:
 ```
 
 ```sh
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT='https://otlp.example.com/v1/traces'
 export OTEL_EXPORTER_OTLP_HEADERS_JSON='{"Authorization":"Basic xxxxx"}'
 ```
 

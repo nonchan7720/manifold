@@ -6,8 +6,8 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 | 区間 | 既定の動作 | 設定 |
 | ---- | ---------- | ---- |
-| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認します（無ければ `401` を返します）。値は検証しません。`transport: reverse` のサーバーはこの確認を通らず、ペアリングまたは `identity` プロファイルで呼び出し元を識別します。そのため static ペアリングではトークンが要りません（[設計文書](design/webmcp-reverse-gateway_ja.md)参照） | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients_ja.md)参照） |
-| Manifold → バックエンド | OpenAPI / Swagger バックエンドには、呼び出し元のトークンを `Authorization: Bearer` で渡します。MCP の `http` バックエンドに渡すのは、バックエンドが OAuth 2.1 を広告していて Manifold が自動検出した場合だけで、それ以外は `Authorization` ヘッダーを送りません。A2A エージェントと `stdio` バックエンドには渡しません | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
+| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認します（無ければ `401` を返します）。値は検証しません。`transport: reverse` のサーバーはこの確認を通らず、ペアリングまたは `identity` プロファイルで呼び出し元を識別します。static ペアリングではトークンが要りません。`identity` プロファイルを使う場合は、そのプロファイルが読む資格情報（`source: jwt` なら Bearer の JWT）が必要で、無ければ `401` を返します（[設計文書](design/webmcp-reverse-gateway_ja.md)参照） | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients_ja.md)参照） |
+| Manifold → バックエンド | 右の設定がどれも無い場合: OpenAPI / Swagger バックエンドには、呼び出し元のトークンを `Authorization: Bearer` で渡します。MCP の `http` バックエンドに渡すのは、バックエンドが OAuth 2.1 を広告していて Manifold が自動検出した場合だけで、それ以外は `Authorization` ヘッダーを送りません。A2A エージェントと `stdio` バックエンドには渡しません。`oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
 
 認証済みの呼び出し元がどのツールを使えるかを決めるには、[ツール認可](authorization_ja.md)を参照してください。
 
@@ -158,7 +158,7 @@ ADC は設定ロード時ではなく最初のリクエストで遅延して解�
 
 ## クライアントの JWT をゲートウェイで検証する（`auth.jwt`）
 
-既定では、ゲートウェイは `/mcp/<name>` のリクエストに Bearer トークンがあることだけを確認し、検証はしません。判断は、トークンを受け取るバックエンドに任せます（どのバックエンドが受け取るかは、このページ冒頭の表を参照）。`auth.jwt` を設定すると、転送の前にゲートウェイがトークンを検証します。検証は `identities`（`source: jwt`）と同じ実装で、JWKS による署名、`iss`、`aud`、`exp` を確認します（`exp` の無いトークンは拒否）。検証に失敗したトークンには、従来と同じ `WWW-Authenticate: Bearer resource_metadata=...` を付けて `401` を返します。`auth.jwt` の無いサーバーは従来どおり素通しです。JWKS は起動時に取得し（`jwksURL` に到達できないと起動エラー）、以降は検証器がキャッシュ・更新します。`transport: reverse` のサーバーは `identity` で認証するため `auth` は指定できません。
+既定では、ゲートウェイは `/mcp/<name>` のリクエストに Bearer トークンがあることだけを確認し、検証はしません。判断は、トークンを受け取るバックエンドに任せます（どのバックエンドが受け取るかは、このページ冒頭の表を参照）。`auth.jwt` を設定すると、転送の前にゲートウェイがトークンを検証します。検証は `identities`（`source: jwt`）と同じ実装で、JWKS による署名、`iss`、`aud`、`exp` を確認します（`exp` の無いトークンは拒否）。検証に失敗したトークンには、従来と同じ `WWW-Authenticate: Bearer resource_metadata=...` を付けて `401` を返します。`auth.jwt` の無いサーバーは従来どおり素通しです。JWKS は起動時に取得し（`jwksURL` に到達できないと起動エラー）、以降は検証器がキャッシュ・更新します。`transport: reverse` のサーバーは `identity` で認証するため `auth` は指定できません。トップレベルの [`agents`](a2a-agents_ja.md) のエージェントには `auth` フィールドが無く、そこへ送られるトークンをゲートウェイが検証することはありません。エージェントを `mcpServers.<name>.agents` にぶら下げれば、そのサーバーの `auth.jwt` で検証できます。
 
 ```yaml
 mcpServers:

@@ -99,7 +99,7 @@ docker run -p 9999:9999 \
 
 ### 4. Connect a client
 
-Each server is served over Streamable HTTP at `/mcp/{server_name}`. A request to it must carry a Bearer token (WebMCP `transport: reverse` servers are the exception; see [Authentication](docs/authentication.md)). By default Manifold only checks that the token is present and passes it on to an OpenAPI backend like this one. The Petstore API needs no authentication, so any value works. With [Claude Code](https://claude.com/claude-code), for example:
+Each server is served over Streamable HTTP at `/mcp/{server_name}`. A request to it must carry a Bearer token (WebMCP `transport: reverse` servers identify the caller by pairing or an `identity` profile instead, which decides whether a token is needed; see [Authentication](docs/authentication.md)). By default Manifold only checks that the token is present and passes it on to an OpenAPI backend like this one. The Petstore API needs no authentication, so any value works. With [Claude Code](https://claude.com/claude-code), for example:
 
 ```bash
 claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \

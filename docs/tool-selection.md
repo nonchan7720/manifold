@@ -10,16 +10,18 @@ mcpServers:
     description: Swagger Petstore
     spec: https://petstore3.swagger.io/api/v3/openapi.json
     tools:
-      include: ["get*", "find*", "addpet", "listDocuments"]
+      include: ["get*", "find*", "addpet"]
       exclude: ["*inventory*"]
       overrides:
         getpetbyid:
           name: get_pet
           description: Look up a single pet by its numeric ID.
-        documents:          # any key works when `tool` names the original tool explicitly
-          tool: listDocuments
-          name: list_documents
+        pets_by_status:     # any key works when `tool` names the original tool explicitly
+          tool: findpetsbystatus
+          name: find_pets_by_status
 ```
+
+Names are compared case-sensitively. On an OpenAPI / Swagger server the original name is the `operationId` in lower case with spaces replaced by `_` (`findPetsByStatus` becomes `findpetsbystatus`), so write `include` and `overrides` in lower case there. Other kinds of server keep the name exactly as the backend reports it.
 
 The fields are listed under [`mcpServers.<name>`](configuration.md#mcpserversname). To trim what a tool returns rather than which tools exist, see [Filtering tool results](result-filter.md).
 
