@@ -133,7 +133,7 @@ func worstCaseEvent(id string) *toolmetrics.Event {
 	}
 }
 
-// README は SQS キューの MaximumMessageSize に 32KiB 以上を求めている。どの
+// docs/tool-metrics.md は SQS キューの MaximumMessageSize に 32KiB 以上を求めている。どの
 // イベントも 1 件でそれに収まること（各フィールドの切り詰めで保証する）を確かめる。
 func TestSQSPublisher_WorstCaseMessageFits32KiB(t *testing.T) {
 	entry, err := NewSQSPublisher(nil, "q", "group").entry(worstCaseEvent(uuidLike(0)))

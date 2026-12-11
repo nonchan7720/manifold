@@ -139,5 +139,7 @@ func (c *ToolMetricsSQS) ValidateWithContext(ctx context.Context) error {
 func (c *ToolMetricsRedis) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, c,
 		validation.Field(&c.MaxLen, validation.Min(int64(0))),
+		// トップレベルの redis と同じ検証（TLS の詳細設定だけで平文接続しないかなど）をかける。
+		validation.Field(&c.Client),
 	)
 }
