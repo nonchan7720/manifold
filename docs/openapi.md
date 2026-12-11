@@ -162,6 +162,6 @@ roleRef:
 
 ## When the spec cannot be loaded at startup
 
-If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When a refresh interval is set (`specRefreshInterval` / `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. Without an interval nothing is retried: restart the gateway once the spec is available.
+If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When the server's effective refresh interval is greater than `0` (`specRefreshInterval`, falling back to `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. When it is unset or `0`, nothing is retried: restart the gateway once the spec is available.
 
 This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).
