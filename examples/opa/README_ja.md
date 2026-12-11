@@ -2,7 +2,7 @@
 
 # ツール認可の例 — OPA サイドカー
 
-[`openapi-backend`](../openapi-backend/) の Petstore サンプル（OpenAPI モード）と [`mcp-backend`](../mcp-backend/) の `server-everything` リファレンスサーバー（MCP バックエンドモード、stdio トランスポート）の 2 つの例の手前に [OPA](https://www.openpolicyagent.org/) サイドカーを追加し、それぞれの `tools/call` / `tools/list` を呼び出し元のグループ単位で認可する。ポリシーはどちらのモードでも全く同じ — OPA への入力の `server` フィールドは `mcpServers` のキーそのものであり、`tool` はバックエンドが `tools/list` で報告する名前でしかないため、`policy.rego` はサーバーが OpenAPI バックエンドか MCP バックエンドかを意識する必要がない。設定の全リファレンスはルート README の [「Tool authorization (OPA sidecar)」](../../README.md#tool-authorization-opa-sidecar) を参照。
+[`openapi-backend`](../openapi-backend/) の Petstore サンプル（OpenAPI モード）と [`mcp-backend`](../mcp-backend/) の `server-everything` リファレンスサーバー（MCP バックエンドモード、stdio トランスポート）の 2 つの例の手前に [OPA](https://www.openpolicyagent.org/) サイドカーを追加し、それぞれの `tools/call` / `tools/list` を呼び出し元のグループ単位で認可する。ポリシーはどちらのモードでも全く同じ — OPA への入力の `server` フィールドは `mcpServers` のキーそのものであり、`tool` はバックエンドが `tools/list` で報告する名前でしかないため、`policy.rego` はサーバーが OpenAPI バックエンドか MCP バックエンドかを意識する必要がない。設定の全リファレンスは[ツール認可（OPA サイドカー）](../../docs/authorization_ja.md)を参照。
 
 ## 構成
 
@@ -22,7 +22,7 @@
 | `pet-lookup` | 任意サーバーの `getpetbyid`（`*/getpetbyid`）— サーバー横断パターンの例 |
 | `policy-authors` | ツールは一切実行できないが、絞り込みのないツール一覧を読める（`catalog: true`）— ポリシー作成者向けに、実行権限を持たせずにツール一覧だけ見せたい場合の例 |
 
-これらのグループ ID はこの例の可読性のための名前であり、本番ではルート README が推奨する[不変の不透明 ID](../../README_ja.md#ツール認可opa-サイドカー)（ULID など）を使うべきである。表示名は変わりうるためである。
+これらのグループ ID はこの例の可読性のための名前であり、本番ではドキュメントが推奨する[不変の不透明 ID](../../docs/authorization_ja.md)（ULID など）を使うべきである。表示名は変わりうるためである。
 
 ## 実行
 
@@ -38,7 +38,7 @@ manifold gateway
 
 ## 試してみる
 
-`x-user-id` / `x-user-groups` は、前段のプロキシが呼び出し元を認証した後に注入するヘッダーの代わり（ルート README の前提条件を参照 — Manifold はこれをそのまま信頼する）。
+`x-user-id` / `x-user-groups` は、前段のプロキシが呼び出し元を認証した後に注入するヘッダーの代わり（[前提条件](../../docs/authorization_ja.md#前提条件)を参照 — Manifold はこれをそのまま信頼する）。
 
 `/mcp/{name}` は `Authorization: Bearer <token>` ヘッダーも必須。Manifold のパススルー JWT ミドルウェアは値が存在することだけを確認し、検証せずに上流の API へ転送する。Petstore バックエンドは認証不要なので、ここでは任意の値でよい。
 
@@ -144,7 +144,7 @@ curl -s http://localhost:9999/mcp/petstore \
 # {"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"tool not allowed by policy"}}
 ```
 
-`x-authz-bypass: true` を付けるとそのリクエスト 1 件だけ authz を完全に無効化できます（ルート README の [「テナントごとに認可を無効化する」](../../README_ja.md#テナントごとに認可を無効化する) を参照）。読み取り専用グループでも、ポリシーで許可していない `deletepet` を呼び出せるようになります:
+`x-authz-bypass: true` を付けるとそのリクエスト 1 件だけ authz を完全に無効化できます（[「テナントごとに認可を無効化する」](../../docs/authorization_ja.md#テナントごとに認可を無効化する) を参照）。読み取り専用グループでも、ポリシーで許可していない `deletepet` を呼び出せるようになります:
 
 ```bash
 curl -s http://localhost:9999/mcp/petstore \
@@ -161,4 +161,4 @@ curl -s http://localhost:9999/mcp/petstore \
 
 `policy.rego` / `data.json` を自分のものに置き換える。ルール名 `allow` / `allowed_tools` / `allow_catalog` はそのまま使うか、`authz.decisionPath` で別名を指す。本番ではローカルファイルのマウントではなく、`data.json` / `policy.rego` を OPA の [bundle](https://www.openpolicyagent.org/docs/management-bundles) として HTTP で配布し、すべての `allow` / `allowed_tools` / `allow_catalog` 問い合わせを追跡できるよう OPA の [decision log](https://www.openpolicyagent.org/docs/management-decision-logs) を有効にすることを推奨する。
 
-実サーバーから bundle を配信するようにすると、取得に失敗しても強制は止まらない — OPA は最後に activate した bundle で判定を継続する。すべての判定が拒否になるのは、起動後に一度も bundle を activate できていない場合（`data` が空のまま）だけである。これは Health API の `bundles=true` チェックで検知できる（ルート README の「運用上の推奨事項」参照）。
+実サーバーから bundle を配信するようにすると、取得に失敗しても強制は止まらない — OPA は最後に activate した bundle で判定を継続する。すべての判定が拒否になるのは、起動後に一度も bundle を activate できていない場合（`data` が空のまま）だけである。これは Health API の `bundles=true` チェックで検知できる（[運用上の推奨事項](../../docs/authorization_ja.md#運用上の推奨事項)参照）。

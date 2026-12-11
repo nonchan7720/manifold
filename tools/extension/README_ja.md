@@ -5,7 +5,7 @@
 Web ページが登録する [WebMCP](https://webmachinelearning.github.io/webmcp/) ツール
 （`document.modelContext`）を、Manifold の reverse connection gateway を経由してサーバーサイド
 の AI エージェントから呼び出せるようにする Chrome MV3 拡張です。プロトコルの全体設計は
-[docs/design/webmcp-reverse-gateway.ja.md](../../docs/design/webmcp-reverse-gateway.ja.md) を参照
+[docs/design/webmcp-reverse-gateway_ja.md](../../docs/design/webmcp-reverse-gateway_ja.md) を参照
 してください。この拡張はそこで定義された **pairing + `type: static`** の MVP を実装しています。
 
 ## 仕組み
@@ -48,7 +48,7 @@ pnpm dev         # vite の watch ビルド（自動リロードはしないの�
 ## ペアリング手順
 
 1. `gateway.edge` を設定した状態で Manifold を起動します（設定例は
-   [docs/design/webmcp-reverse-gateway.ja.md](../../docs/design/webmcp-reverse-gateway.ja.md#設定)
+   [docs/design/webmcp-reverse-gateway_ja.md](../../docs/design/webmcp-reverse-gateway_ja.md#設定)
    を参照。ローカル・単一ユーザー用途では `gateway.edge.pairing.type: static` を指定します。
    static はローカル専用です — edge エンドポイントを公開ネットワークに晒さないでください）。
 2. reverse サーバーの `create_pairing_code` ツールを呼び出し（Manifold 経由で接続した MCP

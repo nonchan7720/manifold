@@ -16,4 +16,4 @@ PR title must follow Conventional Commits (e.g. `feat: ...`, `fix: ...`) — it 
 - [ ] `make test` passes locally
 - [ ] `make lint` passes locally
 - [ ] Tests added/updated for behavior changes (if applicable)
-- [ ] Documentation updated (README / examples, if applicable)
+- [ ] Documentation updated (README / `docs/` / examples, if applicable)

@@ -40,8 +40,9 @@ const (
 	ClientRegistrationCIMD ClientRegistration = "cimd"
 )
 
-// DefaultCallTimeout is used when Server.CallTimeout is unset (<= 0) for a
-// reverse transport server.
+// DefaultCallTimeout is used when Server.CallTimeout is unset (<= 0). It
+// bounds one request to an MCP backend (http / stdio / reverse) and one
+// message/send to an A2A agent.
 const DefaultCallTimeout = 60 * time.Second
 
 type Servers map[string]*Server
@@ -104,9 +105,12 @@ type Server struct {
 	Env       map[string]string `mapstructure:"env"`
 
 	// reverse トランスポート用（WebMCP reverse connection gateway）
-	Origin      string        `mapstructure:"origin"`      // ブリッジ対象タブの許可 origin
-	Identity    string        `mapstructure:"identity"`    // identities プロファイル名の参照
-	CallTimeout time.Duration `mapstructure:"callTimeout"` // 未設定/0以下は DefaultCallTimeout
+	Origin   string `mapstructure:"origin"`   // ブリッジ対象タブの許可 origin
+	Identity string `mapstructure:"identity"` // identities プロファイル名の参照
+
+	// CallTimeout はバックエンドへの 1 回のリクエストのタイムアウト（http / stdio /
+	// reverse、A2A は message/send）。未設定/0以下は DefaultCallTimeout。
+	CallTimeout time.Duration `mapstructure:"callTimeout"`
 
 	// a2a トランスポート用（agents ディレクティブから Agent.Server で生成される）。
 	// mcpServers 配下では設定できない。

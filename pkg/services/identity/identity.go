@@ -1,7 +1,7 @@
 // Package identity resolves a domainedge.IdentityKey from an AI agent's
 // inbound HTTP request, per the identities profile referenced by a reverse
 // Server (see the "ユーザー識別（identity プロファイル）" section of
-// docs/design/webmcp-reverse-gateway.ja.md, implemented in Phase 2a).
+// docs/design/webmcp-reverse-gateway_ja.md, implemented in Phase 2a).
 package identity
 
 import (

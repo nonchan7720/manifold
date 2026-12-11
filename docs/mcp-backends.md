@@ -1,0 +1,65 @@
+# MCP backends
+
+[← Documentation](../README.md#documentation) · [日本語](mcp-backends_ja.md)
+
+Manifold proxies external MCP servers. It relays a backend's tools and prompts as they are, and puts authentication, tool authorization, guardrails, and the audit log in front of them.
+
+## Connecting to an MCP backend
+
+```yaml
+gateway:
+  port: 9999
+  # openssl rand -base64 32
+  encryptKey: ${ENCRYPT_KEY}
+
+mcpServers:
+  my-mcp-server:
+    description: External MCP server
+    transport: http
+    url: http://localhost:8080/mcp
+
+sqlite:
+  path: ./tmp/manifold.db
+```
+
+The backend's tools (`tools/list` / `tools/call`) and prompts (`prompts/list` / `prompts/get`) are relayed as is. A backend that does not advertise the prompts capability returns an empty `prompts/list`, and `prompts/get` returns an unknown-prompt error. Since a prompt can tell the model how to use tools, `authz` applies to prompts with the same decisions as tools (see [Decision contract](authorization.md#decision-contract)); `tools.include` / `exclude` / `overrides` do not. `notifications/prompts/list_changed` from the backend is not relayed.
+
+## Transports
+
+| `transport` | Backend | How Manifold connects |
+| ----------- | ------- | --------------------- |
+| `http` | The MCP endpoint at `url` | Opens a fresh connection per request and never shares a session across callers |
+| `stdio` | The process started with `command` / `args` / `env` | Connects on the first request, so the gateway does not depend on the backend at startup. All callers share one session |
+| `reverse` | WebMCP tools that live in a browser tab | See the [WebMCP reverse gateway design document](design/webmcp-reverse-gateway.md) and the [browser extension](../tools/extension/README.md) |
+
+One request to a backend (`tools/call`, `tools/list`, and so on) is bounded by `callTimeout` (default `60s`). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
+
+## MCP Apps (`apps`)
+
+An MCP backend (`http` / `stdio`) can serve [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): tools carrying `_meta.ui.resourceUri`, whose `ui://` resource (`text/html;profile=mcp-app`) the host renders. Manifold forwards `resources/list`, `resources/templates/list` and `resources/read` to the backend, and advertises the `resources` capability on these endpoints.
+
+Whether a caller supports MCP Apps decides what it gets:
+
+- **Supporting hosts** get the backend's `tools/list` as is, `_meta.ui` included.
+- **Other hosts** get `tools/list` without `_meta.ui`, and without the tools only the UI calls (`_meta.ui.visibility` without `"model"`).
+
+A host declares support in `capabilities.extensions["io.modelcontextprotocol/ui"]`. Manifold serves MCP over stateless HTTP, so it only sees that declaration when the host sends it with every request (protocol `2026-07-28` and later); what an older host declared in `initialize` is gone by its next request. Set `apps: true` to treat every host on the endpoint as supporting MCP Apps when its request declares nothing:
+
+```yaml
+mcpServers:
+  browser:
+    description: Chrome DevTools with a live view
+    transport: stdio
+    command: browser-mcp
+    apps: true
+```
+
+Toward the backend, an `http` backend is told the caller supports MCP Apps (in its `initialize`) only when Manifold treats the caller as supporting them. A `stdio` backend shares one session between every caller, so it is always told so; Manifold strips the UI for callers that don't support it. Tools with a UI should still return text content, for those callers.
+
+Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
+
+## Related
+
+- [Authentication](authentication.md) — authenticating to the backend. For an `http` backend without `oauth2`, Manifold discovers OAuth 2.1 automatically (see [Downstream client registration](oauth-clients.md#mapping-downstream-clients-to-upstream-clients) and [Upstream CIMD](cimd/upstream-cimd.md))
+- [Choosing which tools to expose](tool-selection.md) and [Filtering tool results](result-filter.md)
+- [Tool authorization](authorization.md), [Guardrails](guardrails.md), [Audit log](audit-log.md)

@@ -5,7 +5,7 @@ description: WebMCP reverse connection gateway（pairing + static/remote モー�
 
 # WebMCP Reverse Gateway E2E 結合確認
 
-設計文書: `docs/design/webmcp-reverse-gateway.ja.md`
+設計文書: `docs/design/webmcp-reverse-gateway_ja.md`
 
 ## 前提
 

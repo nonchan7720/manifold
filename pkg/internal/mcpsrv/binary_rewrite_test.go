@@ -351,3 +351,68 @@ func paths(fields []oastomcptool.BinaryField) [][]string {
 	}
 	return out
 }
+
+// ボディ全体が binary の 2xx 応答と、JSON 内に binary フィールドを持つ 2xx 応答が
+// 同じ operation に混在する spec（#249）。
+const mixedBinaryOAS3Spec = `{
+  "openapi": "3.0.0",
+  "info": {"title": "t", "version": "1"},
+  "paths": {
+    "/negotiate": {"get": {"operationId": "negotiate", "responses": {"200": {"description": "ok",
+      "content": {
+        "application/json": {"schema": {"type": "object", "properties": {
+          "name": {"type": "string"}, "file": {"type": "string", "format": "binary"}}}},
+        "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}}},
+    "/export": {"get": {"operationId": "export", "responses": {
+      "200": {"description": "done",
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+      "202": {"description": "accepted",
+        "content": {"application/json": {"schema": {"type": "object", "properties": {
+          "name": {"type": "string"}, "file": {"type": "string", "format": "binary"}}}}}}}}}
+  }
+}`
+
+const mixedBinarySwaggerSpec = `{
+  "swagger": "2.0",
+  "info": {"title": "t", "version": "1"},
+  "produces": ["application/json", "application/octet-stream"],
+  "paths": {
+    "/export": {"get": {"operationId": "export", "responses": {
+      "200": {"description": "done", "schema": {"type": "file"}},
+      "202": {"description": "accepted", "schema": {"type": "object", "properties": {
+        "name": {"type": "string"}, "file": {"type": "string", "format": "binary"}}}}}}}
+  }
+}`
+
+func TestBinaryFields_MixedWithWholeBodyBinary(t *testing.T) {
+	for _, tc := range []struct{ name, spec, tool string }{
+		{"openapi3/content negotiation", mixedBinaryOAS3Spec, "negotiate"},
+		{"openapi3/async export", mixedBinaryOAS3Spec, "export"},
+		{"swagger2/async export", mixedBinarySwaggerSpec, "export"},
+	} {
+		t.Run(tc.name+"/json response rewrites binary field", func(t *testing.T) {
+			media := newRecordingMedia(true)
+			res := callBinaryTool(t, tc.spec, tc.tool,
+				jsonResponder(`{"name":"n","file":"`+b64("hello-bytes")+`"}`), media)
+			got := structured(t, res)
+			require.Equal(t, "n", got["name"])
+			require.Equal(t, "https://media.example.com/id-1", got["file"])
+			require.Equal(t, [][]byte{[]byte("hello-bytes")}, media.saved)
+			require.Len(t, resourceLinks(res), 1)
+		})
+
+		t.Run(tc.name+"/whole binary body stays a resource link", func(t *testing.T) {
+			// テキストと判定されないよう、実際のバイナリ（PNG）を返す。
+			png := "\x89PNG\r\n\x1a\n0000000000000000"
+			media := newRecordingMedia(true)
+			res := callBinaryTool(t, tc.spec, tc.tool,
+				func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/octet-stream")
+					_, _ = w.Write([]byte(png))
+				}, media)
+			links := resourceLinks(res)
+			require.Len(t, links, 1)
+			require.Equal(t, [][]byte{[]byte(png)}, media.saved)
+		})
+	}
+}
