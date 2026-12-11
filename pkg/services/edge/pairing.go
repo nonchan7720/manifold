@@ -29,7 +29,7 @@ const (
 	edgeTokenKeyPrefix   = "edge:token:"
 
 	// pairIPRateLimitWindow/Max bound /edge/pair calls per source IP (see the
-	// 持ち越し判断事項 #4 in docs/design/webmcp-reverse-gateway-phase2.ja.md).
+	// 持ち越し判断事項 #4 in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 	pairIPRateLimitWindow = time.Minute
 	pairIPRateLimitMax    = 10
 	ipRateLimitKeyPrefix  = "edge:pair_ratelimit:"
@@ -60,7 +60,7 @@ type edgeTokenData struct {
 
 // PairingService issues short-lived pairing codes and exchanges them for
 // long-lived edge tokens (see the "pairing モード" section of
-// docs/design/webmcp-reverse-gateway.ja.md).
+// docs/design/webmcp-reverse-gateway_ja.md).
 type PairingService struct {
 	store store.Client
 
@@ -123,7 +123,7 @@ func (s *PairingService) IssueCode(
 // pairIPRateLimitMax attempts have been seen within the window. This bounds
 // brute-force volume independently of ExchangeCode's per-code failure
 // counter (see 持ち越し判断事項 #4 in
-// docs/design/webmcp-reverse-gateway-phase2.ja.md). An unexpected store
+// docs/design/webmcp-reverse-gateway-phase2_ja.md). An unexpected store
 // failure resolving the current count is propagated rather than silently
 // restarting the counter at 1.
 func (s *PairingService) RateLimitPairAttempt(ctx context.Context, ip string) (rErr error) {

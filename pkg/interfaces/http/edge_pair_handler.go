@@ -33,7 +33,7 @@ type EdgePairHandler struct {
 // edgeCfg.TrustCloudflare — read CF-Connecting-IP. Keeping the headers
 // scoped per group stops a request that only arrives through one trusted
 // proxy from forging the header another group would trust — see
-// docs/design/webmcp-reverse-gateway-phase2.ja.md「Phase 1 からの持ち越し判断事項」.
+// docs/design/webmcp-reverse-gateway-phase2_ja.md「Phase 1 からの持ち越し判断事項」.
 func NewEdgePairHandler(
 	pairing *edgeservices.PairingService,
 	edgeCfg config.EdgeConfig,

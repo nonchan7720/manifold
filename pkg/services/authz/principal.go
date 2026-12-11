@@ -1,6 +1,6 @@
 // Package authz decides whether a Principal may call a given MCP tool,
 // delegating the decision to an OPA sidecar (see
-// docs/design/opa-tool-authorization-plan.ja.md).
+// docs/authorization.md).
 package authz
 
 import (

@@ -177,7 +177,7 @@ func writeIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 // mcpAuthMiddleware protects the /mcp/{server_name} route. For a
 // reverse-transport server it derives identityKey (skipping the pass-through
 // JWT check entirely, which has no backend to forward the Bearer token to —
-// docs/design/webmcp-reverse-gateway.ja.md「拡張と identity の紐づけ」) and
+// docs/design/webmcp-reverse-gateway_ja.md「拡張と identity の紐づけ」) and
 // stores it in the request context (domainedge.WithIdentityKey) for
 // ReverseGateway.ResolveServer to read back. Every other server keeps the
 // middleware.JWT check, which verifies the Bearer token only for servers with
@@ -472,7 +472,7 @@ func runGatewayServer(ctx context.Context) error {
 	edgePairHandler := httphandler.NewEdgePairHandler(pairingService, edgeCfg)
 
 	// identityResolvers backs mcpAuthMiddleware's remote-pairing branch (see
-	// docs/design/webmcp-reverse-gateway.ja.md「ユーザー識別」). A profile
+	// docs/design/webmcp-reverse-gateway_ja.md「ユーザー識別」). A profile
 	// failing to construct here (e.g. an unreachable JWKS URL for source:
 	// jwt) is a startup error, not a per-request one.
 	encryptKey, err := base64.StdEncoding.DecodeString(globalConfig.Gateway.EncryptKey)

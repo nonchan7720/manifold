@@ -9,7 +9,7 @@ import (
 
 // TestCloudflareForwarders_StillTrustedByLibraryDefaults guards against the
 // stale-allowlist risk of pinning our own Cloudflare snapshot (see
-// docs/design/webmcp-reverse-gateway-phase2.ja.md「Cloudflare 信頼レンジ」): if a
+// docs/design/webmcp-reverse-gateway-phase2_ja.md「Cloudflare 信頼レンジ」): if a
 // netinternet/remoteaddr version bump drops or changes one of these CIDRs
 // from its bundled default list, this test fails so the diff gets reviewed
 // instead of Manifold silently trusting a range Cloudflare no longer owns.

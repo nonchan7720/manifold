@@ -22,7 +22,7 @@ const createPairingCodeToolName = "create_pairing_code"
 
 // tabNotConnectedMessage is the tool-error text an agent can pass straight
 // through to the user (see the エラー体系 table in
-// docs/design/webmcp-reverse-gateway.ja.md).
+// docs/design/webmcp-reverse-gateway_ja.md).
 func tabNotConnectedMessage(origin string) string {
 	return fmt.Sprintf(
 		"対象アプリのタブが開かれていません。%s を開いたままにするようユーザーに案内してください",
@@ -150,7 +150,7 @@ func (g *ReverseGateway) IsKnownOrigin(origin string) bool {
 // HandleAppUp connects to a newly-up tab's WebMCP MCP server over a single
 // EdgeTransport built from sender/incoming, then binds that one connection
 // under every identityKey in identityKeys (see the "ペアリングのプロファイル
-// 対応" section of docs/design/webmcp-reverse-gateway-phase2.ja.md: an edge
+// 対応" section of docs/design/webmcp-reverse-gateway-phase2_ja.md: an edge
 // token may carry several profile bindings, all reaching the same tab).
 func (g *ReverseGateway) HandleAppUp(
 	ctx context.Context,

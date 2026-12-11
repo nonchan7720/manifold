@@ -1,4 +1,4 @@
-/** Edge WebSocket protocol frames, per docs/design/webmcp-reverse-gateway.ja.md ("Edge WebSocket プロトコル"). */
+/** Edge WebSocket protocol frames, per docs/design/webmcp-reverse-gateway_ja.md ("Edge WebSocket プロトコル"). */
 
 export interface AuthFrame {
   v: 1;

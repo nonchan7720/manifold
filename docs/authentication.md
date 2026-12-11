@@ -1,0 +1,200 @@
+# Authentication
+
+[← Documentation](../README.md#documentation) · [日本語](authentication_ja.md)
+
+Authentication in Manifold has two sides, and they are configured independently.
+
+| Side | Default | Settings |
+| ---- | ------- | -------- |
+| MCP client → Manifold | Manifold only checks that a request to `/mcp/<name>` carries a Bearer token (a request without one gets `401`); the value is not verified. `transport: reverse` servers skip this check and identify the caller by pairing or by their `identity` profile instead: with static pairing no token is needed, while an `identity` profile requires the credential it reads (a Bearer JWT for `source: jwt`) and answers `401` without it (see the [design document](design/webmcp-reverse-gateway.md)) | [`auth.jwt`](#verifying-client-jwts-at-the-gateway-authjwt) to verify the token at the gateway. The built-in OAuth 2.1 server issues tokens to downstream clients (see [Downstream client registration](oauth-clients.md)) |
+| Manifold → backend | Depends on the kind of backend: see [What the backend receives](#what-the-backend-receives) | One of [`authValue`](#static-header-authvalue), [`oauth2`](#oauth-20-oauth2), [`tokenExchange`](#api-key-token-exchange-tokenexchange), [`googleServiceAccount`](#google-service-account-googleserviceaccount) |
+
+To decide which tools an authenticated caller may use, see [Tool authorization](authorization.md).
+
+## What the backend receives
+
+With none of the [backend authentication](#backend-authentication) settings:
+
+| Backend | `Authorization` header sent to it |
+| ------- | --------------------------------- |
+| OpenAPI / Swagger | The caller's token, as `Authorization: Bearer` |
+| MCP `http` | The caller's token, but only once Manifold has discovered that the backend advertises OAuth 2.1 (see below). Otherwise none |
+| A2A agent | None |
+| MCP `stdio` | None (there is no HTTP request) |
+
+Discovery does not run on `tools/list` or `tools/call`. It runs when a client logs in through the gateway (`/{server_name}/auth/login`), and the gateway process that handled the login keeps the result in memory. Until then, and again after that process restarts, a Bearer token sent to `/mcp/<name>` is not forwarded to the backend.
+
+With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
+
+A header written under `headers` is a configured value, not the caller's token. On an MCP `http` backend and an A2A agent it has the lowest precedence: whenever the forwarding described above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one:
+
+- an MCP `http` backend without OAuth (neither discovered nor configured with `oauth2`)
+- an A2A agent without `oauth2`
+- the Agent Card fetch of any A2A agent, unless `authValue` sets `Authorization`: only `authValue` and `headers` apply to that request, so an agent with `oauth2` receives the `headers` value when its card is fetched and the caller's token on `message/send`
+
+Do not write `Authorization` under `headers` on an OpenAPI / Swagger backend. Unless a backend authentication setting puts its own `Authorization` on the request, the request is built from both the caller's token and the `headers` value, and which of the two the backend receives is not defined: it can differ from one request to the next. To send a fixed credential, use [`authValue`](#static-header-authvalue).
+
+## Backend authentication
+
+`authValue`, `oauth2`, `tokenExchange`, and `googleServiceAccount` are mutually exclusive: set at most one per server.
+
+| Setting | Use it when |
+| ------- | ----------- |
+| `authValue` | Every caller shares one fixed credential, such as an API key |
+| `oauth2` | Each user logs in to the upstream OAuth 2.0 authorization server |
+| `tokenExchange` | The client sends an API key that has to be exchanged for an OAuth token |
+| `googleServiceAccount` | The backend is a Google API called with a service account (or Application Default Credentials) |
+
+### Static header (`authValue`)
+
+Adds a fixed header to every request to the backend.
+
+```yaml
+mcpServers:
+  my-api:
+    description: API authenticated with a static token
+    spec: https://example.com/api/openapi.json
+    authValue:
+      header: Authorization
+      prefix: Bearer
+      value: ${MY_API_TOKEN}
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `header` | string | Name of the header to set |
+| `prefix` | string | Optional. When set, the header value is `<prefix> <value>` |
+| `value` | string | The header value |
+
+### OAuth 2.0 (`oauth2`)
+
+Users log in to the upstream OAuth 2.0 authorization server, and Manifold calls the backend with the token it obtains. Toward the MCP client, Manifold itself acts as an OAuth 2.1 authorization server (see [Downstream client registration](oauth-clients.md)). Configure `redis` or `sqlite` to keep the tokens across restarts.
+
+```yaml
+gateway:
+  port: 9999
+  encryptKey: ${ENCRYPT_KEY}
+
+mcpServers:
+  my-api:
+    description: OAuth-protected API
+    spec: https://example.com/api/openapi.json
+    baseURL: https://example.com
+    oauth2:
+      clientID: YOUR_CLIENT_ID
+      clientSecret: YOUR_CLIENT_SECRET
+      authURL: https://example.com/oauth/authorize
+      tokenURL: https://example.com/oauth/token
+      scopes:
+        - read
+        - write
+
+redis:
+  addrs:
+    - "${REDIS_ADDRS:-localhost:6379}"
+  db: ${REDIS_DB:-0}
+```
+
+| Field           | Type              | Description                                                                                     |
+| --------------- | ----------------- | ----------------------------------------------------------------------------------------------- |
+| `clientID`      | string            | Client ID of the shared upstream client (**required** whenever the effective `unknownClient` is `default`, see below) |
+| `clientSecret`  | string            | Client secret of the shared upstream client (same requirement as `clientID`, except that it may be omitted when `clientID` is a CIMD URL) |
+| `authURL`       | string            | Authorization endpoint (**required**; absolute URL)                                             |
+| `tokenURL`      | string            | Token endpoint (**required**; absolute URL)                                                     |
+| `scopes`        | []string          | Scopes to request                                                                               |
+| `clients`       | []object          | Maps a downstream `client_id` to the upstream client used for it (see [Downstream client registration](oauth-clients.md)) |
+| `unknownClient` | string            | How to treat a downstream client absent from `clients`: `reject` or `default`                   |
+| `authParams`    | map[string]string | Extra query parameters added to the upstream authorization request                              |
+
+Each `clients` entry takes `downstreamClientID`, `clientID` and `clientSecret`. `downstreamClientID` is compared against the downstream `client_id` exactly, with no normalization, and must not be repeated. `authParams` may not set the parameters Manifold builds itself (`client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `code_challenge`, `code_challenge_method`).
+
+When `unknownClient` is omitted it is `reject` if `clients` is non-empty and `default` if `clients` is empty, so a configuration without `clients` keeps behaving as before. The shared `clientID` / `clientSecret` are required exactly when the effective value is `default` — including when you write `unknownClient: default` explicitly while mapping every client in `clients`. A missing shared client in that case fails at startup. The one exception is `clientSecret` when `clientID` is a CIMD client ID: an `https` URL that has a host and a path other than `/`, and no userinfo, fragment, or `.` / `..` path segment (`https://example.com/` does not qualify). Such a client is public, so only `clientID` is required.
+
+| `unknownClient` | `clients` | Shared `clientID` / `clientSecret` |
+| --------------- | --------- | ---------------------------------- |
+| `default` (explicit) | any       | required                      |
+| `reject` (explicit)  | any       | not required                  |
+| omitted         | non-empty | not required (effective `reject`)  |
+| omitted         | empty     | required (effective `default`)     |
+
+`clients` can also be supplied whole as a JSON array through a single environment variable, and `authParams` as a JSON object:
+
+```yaml
+mcpServers:
+  my-api:
+    oauth2:
+      clients: ${UPSTREAM_CLIENTS_JSON}
+```
+
+> **Note**
+> Parameter names in `authParams` written in the configuration file are lower-cased by the config loader, so use lower-case names (which is what OAuth 2.0 and OpenID Connect define). To keep a name's casing exactly, supply the whole map as JSON through an environment variable.
+
+### API key token exchange (`tokenExchange`)
+
+Exchanges the API key received from the client for an OAuth token at the specified token exchange endpoint, and uses it for backend requests. Exchange results are cached, and rate limits (429) are respected.
+
+| Field | Type   | Description                                                |
+| ----- | ------ | ---------------------------------------------------------- |
+| `url` | string | Absolute URL of the token exchange endpoint (**required**) |
+
+### Google service account (`googleServiceAccount`)
+
+Authenticates backend requests with a Google access token: either from a service account key (the gateway signs a JWT with the key and exchanges it at the key's `token_uri`) or, when no key is configured, from Application Default Credentials (ADC). The token is cached until it expires and sent as `Authorization: Bearer <token>`. The caller's own token is not forwarded. Available for OpenAPI mode and the `http` transport (not `stdio`, `reverse` or A2A agents). It is the first of the cloud-provider options; others would be added as sibling keys.
+
+```yaml
+mcpServers:
+  ga4:
+    description: Google Analytics Data API
+    spec: ./specs/analyticsdata-v1beta.openapi.yaml   # an OpenAPI 3 / Swagger 2 document (see below)
+    baseURL: https://analyticsdata.googleapis.com
+    googleServiceAccount:
+      credentialsJSON: ${GA4_SERVICE_ACCOUNT_JSON}   # or credentialsFile: /path/to/key.json
+      scopes:
+        - https://www.googleapis.com/auth/analytics.readonly
+```
+
+`spec` must be an OpenAPI 3 or Swagger 2 document. Google APIs publish [Google API Discovery](https://developers.google.com/discovery) documents (such as `analyticsdata/v1beta/analyticsdata-api.json` or `https://<service>.googleapis.com/$discovery/rest`) instead. Those are a different format, and pointing `spec` at one starts the server with no tools, so convert it to OpenAPI first or write a spec covering the operations you need.
+
+| Field             | Type     | Description                                                                 |
+| ----------------- | -------- | --------------------------------------------------------------------------- |
+| `credentialsJSON` | string   | The service account key (JSON) itself, e.g. from an environment variable. Mutually exclusive with `credentialsFile`; if neither is set, ADC is used |
+| `credentialsFile` | string   | Path to the service account key (JSON file)                                 |
+| `scopes`          | []string | OAuth 2.0 scopes to request (**required**)                                  |
+
+An explicit key is parsed when the configuration is loaded, so a malformed key or an unreadable `credentialsFile` fails startup instead of the first request.
+
+**Application Default Credentials (recommended on GKE / GCE / Cloud Run).** Leave out both `credentialsJSON` and `credentialsFile` and only set `scopes`; the gateway resolves credentials the way Google client libraries do: `GOOGLE_APPLICATION_CREDENTIALS` (a service account key or a workload identity federation config file), gcloud user credentials, then the GCE/GKE metadata server (including GKE Workload Identity). Prefer this over long-lived keys wherever the runtime can provide an identity: there is no key to store or rotate.
+
+```yaml
+mcpServers:
+  ga4:
+    baseURL: https://analyticsdata.googleapis.com
+    spec: ./specs/analyticsdata-v1beta.openapi.yaml
+    googleServiceAccount:
+      scopes:
+        - https://www.googleapis.com/auth/analytics.readonly   # credentials come from ADC / Workload Identity
+```
+
+ADC is resolved lazily on the first request, not at configuration load (no metadata-server or network access at startup), so missing credentials show up as request errors.
+
+The token is only sent to the configured backend host (`baseURL`, or `url` for the `http` transport; `prompts.url` is also allowed) and only over `https` (plain `http` is accepted for loopback addresses only; configuration with a non-loopback `http://` URL is rejected). A request to any other host, such as a redirect target, is forwarded without an `Authorization` header.
+
+## Verifying client JWTs at the gateway (`auth.jwt`)
+
+By default the gateway only checks that `/mcp/<name>` requests carry a Bearer token; it does not verify the token and leaves that to the backend that receives it (see [What the backend receives](#what-the-backend-receives)). With `auth.jwt` the gateway verifies the token before forwarding, with the same verifier as `identities` (`source: jwt`): signature against the JWKS, `iss`, `aud` and `exp` (a token without `exp` is rejected). A token that fails verification gets `401` with the usual `WWW-Authenticate: Bearer resource_metadata=...` challenge. Servers without `auth.jwt` keep the pass-through behavior. The JWKS is fetched at startup (an unreachable `jwksURL` fails startup) and cached and refreshed by the verifier. `transport: reverse` servers authenticate through `identity` instead and reject `auth`. A top-level [`agents`](a2a-agents.md) entry has no `auth` field, so the gateway never verifies the token sent to it; attach the agent under `mcpServers.<name>.agents` to have that server's `auth.jwt` cover it.
+
+```yaml
+mcpServers:
+  ga4:
+    auth:
+      jwt:
+        issuer: https://issuer.example.com
+        jwksURL: https://issuer.example.com/keys
+        audience: manifold
+```
+
+| Field      | Type   | Description                                                                          |
+| ---------- | ------ | ------------------------------------------------------------------------------------ |
+| `issuer`   | string | Expected `iss` (absolute URL, **required**)                                          |
+| `jwksURL`  | string | JWKS URL used to verify the signature (absolute URL, **required**)                   |
+| `audience` | string | Expected `aud` (**required**, so a token minted for another resource is not accepted) |

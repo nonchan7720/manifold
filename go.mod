@@ -1,6 +1,6 @@
 module github.com/nonchan7720/manifold
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/MicahParks/jwkset v0.12.0
@@ -52,7 +52,7 @@ require (
 	go.opentelemetry.io/otel/sdk/log v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	k8s.io/api v0.37.3

@@ -1,6 +1,6 @@
 # WebMCP Reverse Gateway 次フェーズ計画
 
-Phase 1（pairing + static）の設計は [webmcp-reverse-gateway.ja.md](webmcp-reverse-gateway.ja.md) を正本とする。本書はその後続フェーズの実装計画と、Phase 1 で保留した判断事項をまとめる。
+Phase 1（pairing + static）の設計は [webmcp-reverse-gateway_ja.md](webmcp-reverse-gateway_ja.md) を正本とする。本書はその後続フェーズの実装計画と、Phase 1 で保留した判断事項をまとめる。
 
 ## 現在地とロードマップ
 
