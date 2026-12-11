@@ -261,24 +261,27 @@ func schemaIsBinary(schema *openapi3.Schema) bool {
 
 // schemaIsSingleFile は、schema が単一のファイル入力（ファイルの配列ではない）かを、公開する入力
 // スキーマ（buildFormPropertySchemaVisited）と同じ見方で返す。allOf は併合して format: binary を
-// 見る。properties を持たないスキーマでは、oneOf / anyOf のブランチのどれかが単一のファイルなら
-// 単一のファイルとみなす（公開スキーマでは、そのブランチがファイル入力として出る）。seen は
+// 見る。properties を持たないスキーマでは、oneOf（なければ anyOf）のブランチのどれかが単一の
+// ファイルなら単一のファイルとみなす（公開スキーマでは、そのブランチがファイル入力として出る。
+// 公開スキーマは oneOf があれば anyOf を使わないので、ここでも同じ順で選ぶ）。seen は
 // たどったスキーマで、循環参照で無限に再帰せず、共有する定義を 1 度だけ見るために使う。
 func schemaIsSingleFile(schema *openapi3.Schema, seen map[*openapi3.Schema]bool) bool {
 	if schema == nil || seen[schema] {
 		return false
 	}
 	seen[schema] = true
-	if len(schema.AllOf) > 0 {
-		schema = mergeAllOf(schema)
-	}
+	schema, hasProperties := mergeAllOfShape(schema)
 	if schema.Format == "binary" {
 		return true
 	}
-	if schemaTypeStr(schema.Type) == "array" || len(schema.Properties) > 0 {
+	if schemaTypeStr(schema.Type) == "array" || hasProperties {
 		return false
 	}
-	for _, ref := range slices.Concat(schema.OneOf, schema.AnyOf) {
+	branches := schema.OneOf
+	if len(branches) == 0 {
+		branches = schema.AnyOf
+	}
+	for _, ref := range branches {
 		if ref != nil && schemaIsSingleFile(ref.Value, seen) {
 			return true
 		}
@@ -345,6 +348,9 @@ func newFormParameterVisited(
 	if !visited.enter(schema) {
 		// 循環参照か展開数の上限: 子は展開しないが、ファイル入力であることは保つ
 		// （公開する入力スキーマの浅い表現と同じ判定）。
+		if len(schema.AllOf) > 0 {
+			schema, _ = mergeAllOfShape(schema)
+		}
 		fp.isFile = schemaIsBinary(schema)
 		return fp
 	}
@@ -420,12 +426,33 @@ func newFormParameterVisited(
 // 各プロパティを再帰的に処理する際は、階層ごとに mergeAllOf を呼び直す必要がある
 // （buildFormPropertySchema がその例）。
 func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
+	merged, _ := mergeAllOfWith(prop, true)
+	return merged
+}
+
+// mergeAllOfShape は、mergeAllOf と同じ順で型・説明・format・配列の要素・oneOf / anyOf を
+// 受け継いだスキーマと、allOf でたどれるスキーマのどれかが properties を持つかを返す。
+// プロパティと required は併合しない（Properties / Required は prop 自身のまま）。ファイル入力の
+// 判定のようにプロパティの実体が要らないところで、共有する定義のプロパティを毎回コピーしない
+// ために使う。
+func mergeAllOfShape(prop *openapi3.Schema) (*openapi3.Schema, bool) {
+	return mergeAllOfWith(prop, false)
+}
+
+// mergeAllOfWith は mergeAllOf と mergeAllOfShape の実体。withProperties が false なら、
+// プロパティと required を併合しない。
+func mergeAllOfWith(prop *openapi3.Schema, withProperties bool) (*openapi3.Schema, bool) {
 	merged := *prop
 	merged.AllOf = nil
+	hasProperties := len(prop.Properties) > 0
 
-	properties := openapi3.Schemas{}
-	maps.Copy(properties, merged.Properties)
-	required := append([]string{}, merged.Required...)
+	var properties openapi3.Schemas
+	var required []string
+	if withProperties {
+		properties = openapi3.Schemas{}
+		maps.Copy(properties, merged.Properties)
+		required = append([]string{}, merged.Required...)
+	}
 
 	// allOf でたどれるスキーマを、深さ優先の前順に 1 度ずつ取り込む。後から取り込んだ
 	// プロパティが先のものを上書きし、型・説明・format は最初に見つかったものを使う
@@ -446,8 +473,11 @@ func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
 			}
 			sub := ref.Value
 			seen[sub] = true
-			maps.Copy(properties, sub.Properties)
-			required = append(required, sub.Required...)
+			hasProperties = hasProperties || len(sub.Properties) > 0
+			if withProperties {
+				maps.Copy(properties, sub.Properties)
+				required = append(required, sub.Required...)
+			}
 			if merged.Type == nil || len(*merged.Type) == 0 {
 				merged.Type = sub.Type
 			}
@@ -475,6 +505,9 @@ func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
 	}
 	walk(prop)
 
+	if !withProperties {
+		return &merged, hasProperties
+	}
 	merged.Properties = properties
 	// 別々のブランチが同じ名前を required にしていることがあるので、重複を除く。
 	seen2 := make(map[string]bool, len(required))
@@ -486,7 +519,7 @@ func mergeAllOf(prop *openapi3.Schema) *openapi3.Schema {
 		return false
 	})
 
-	return &merged
+	return &merged, hasProperties
 }
 
 // fileInputHint は、ファイル入力フィールドが base64 文字列または URL（署名付き URL 等）の
@@ -670,8 +703,14 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 }
 
 // shallowFormPropertySchema は、子を展開しないときの浅い表現を返す。上限で打ち切った葉が
-// object に化けないよう、自身の型・enum・ファイル入力であることは保つ。
+// object に化けないよう、自身の型・enum・ファイル入力であることは保つ。allOf は、展開するときと
+// 同じく併合してから見る（allOf で包まれた format: binary をファイル入力として保つため）。
+// mergeAllOfShape は自身で循環を止めるので、ここで再帰は起きない。子は展開しないので、プロパティ
+// は併合しない。
 func shallowFormPropertySchema(prop *openapi3.Schema) map[string]any {
+	if len(prop.AllOf) > 0 {
+		prop, _ = mergeAllOfShape(prop)
+	}
 	metadata := map[string]any{}
 	if schemaIsBinary(prop) {
 		metadata["manifold"] = map[string]any{

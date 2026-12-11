@@ -172,6 +172,7 @@ func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) 
 	str := &openapi3.Types{"string"}
 	enumLeaf := &openapi3.Schema{Type: str, Enum: []any{"x", "y"}}
 	fileLeaf := &openapi3.Schema{Type: str, Format: "binary"}
+	wrappedFileLeaf := &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: fileLeaf}}}
 	schema := &openapi3.Schema{
 		Type: &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{
@@ -181,10 +182,11 @@ func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) 
 			}},
 			"b": {Value: enumLeaf},
 			"c": {Value: fileLeaf},
+			"d": {Value: wrappedFileLeaf},
 		},
 	}
 
-	// root, a, a.x で上限に達し、b と c は浅い表現になる。
+	// root, a, a.x で上限に達し、b・c・d は浅い表現になる。
 	walk := newSchemaWalk[*openapi3.Schema]()
 	walk.budget = 3
 	got := buildFormPropertySchemaVisited(schema, walk)
@@ -192,12 +194,15 @@ func TestBuildFormPropertySchema_LeafAtWalkBudget_KeepsLeafSchema(t *testing.T) 
 	props := got["properties"].(map[string]any)
 	require.Equal(t, buildFormPropertySchema(enumLeaf), props["b"])
 	require.Equal(t, buildFormPropertySchema(fileLeaf), props["c"])
+	require.Equal(t, buildFormPropertySchema(wrappedFileLeaf), props["d"],
+		"an allOf-wrapped file leaf stays a file input at the budget")
 
 	formWalk := newSchemaWalk[*openapi3.Schema]()
 	formWalk.budget = 3
 	fp := newFormParameterVisited(schema, formWalk)
 	require.Zero(t, formWalk.budget)
 	require.True(t, fp.parameters["c"].isFile)
+	require.True(t, fp.parameters["d"].isFile)
 }
 
 // 多くのプロパティを持つ同じ定義を、多くのプロパティから参照する spec（1000 × 1000）でも、
@@ -427,6 +432,14 @@ func TestNewFormParameter_ArrayOfOneOfFiles_IsFile(t *testing.T) {
 			keyword: "oneOf",
 			want:    true,
 		},
+		"oneOf before anyOf": {
+			schema: arrayOf(&openapi3.Schema{
+				OneOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}},
+				AnyOf: openapi3.SchemaRefs{{Value: file}},
+			}),
+			keyword: "oneOf",
+			want:    false,
+		},
 		"oneOf file array": {
 			schema:  arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: fileArray}}}),
 			keyword: "oneOf",
@@ -441,4 +454,38 @@ func TestNewFormParameter_ArrayOfOneOfFiles_IsFile(t *testing.T) {
 			require.Equal(t, tc.want, newFormParameter(tc.schema).isFile)
 		})
 	}
+}
+
+// 多くの oneOf のブランチが、多くのプロパティを持つ同じ定義を allOf で参照する要素の配列でも、
+// ファイル入力の判定と上限で打ち切った浅い表現は、共有する定義のプロパティをブランチごとに
+// コピーしない。
+func TestFileDetection_SharedAllOfBranches_DoesNotCopyProperties(t *testing.T) {
+	const n = 1000
+	shared := &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{}}
+	for i := range n {
+		shared.Properties[fmt.Sprintf("p%d", i)] = &openapi3.SchemaRef{
+			Value: &openapi3.Schema{Type: &openapi3.Types{"string"}},
+		}
+	}
+	elem := &openapi3.Schema{}
+	for range n {
+		elem.OneOf = append(elem.OneOf, &openapi3.SchemaRef{
+			Value: &openapi3.Schema{AllOf: openapi3.SchemaRefs{{Value: shared}}},
+		})
+	}
+	array := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: elem},
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fp := newFormParameter(array)
+	published := buildFormPropertySchema(array)
+	runtime.ReadMemStats(&after)
+
+	require.False(t, fp.isFile)
+	require.False(t, publishedIsFile(published))
+	// ブランチごとにプロパティを併合すると 1000 × 1000 件をコピーし、数百 MB を確保する。
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20))
 }
