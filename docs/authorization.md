@@ -1,6 +1,6 @@
 # Tool authorization (OPA sidecar)
 
-[← Documentation](../README.md#documentation) · [日本語](authorization.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](authorization_ja.md)
 
 Manifold can enforce which `server/tool` pairs a caller may use on `tools/call` and `tools/list`, delegating each decision to an external [OPA](https://www.openpolicyagent.org/) sidecar. Disabled by default (`authz.enabled: false`, preserving prior behavior); authentication, group resolution, and policy storage stay out of Manifold's scope — it trusts identity headers injected by an upstream layer and queries OPA for the decision.
 

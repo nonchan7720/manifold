@@ -1,6 +1,6 @@
 # Binding DCR Clients to the MCP Server They Registered With
 
-English | [日本語](dcr-client-server-binding.ja.md)
+English | [日本語](dcr-client-server-binding_ja.md)
 
 ## Overview
 

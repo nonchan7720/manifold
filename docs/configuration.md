@@ -1,6 +1,6 @@
 # Configuration
 
-[← Documentation](../README.md#documentation) · [日本語](configuration.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](configuration_ja.md)
 
 Place a configuration file (`config.yaml`) in the current directory or in a `config/` subdirectory.
 Configuration values support environment variable expansion in the form `${VAR}` or `${VAR:-default}`.

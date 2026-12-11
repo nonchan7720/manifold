@@ -15,18 +15,18 @@
 | ---- | ------------ | -------------- |
 | `include` | 設定ファイルの分割 | [設定ファイルの分割](#設定ファイルの分割include) |
 | `gateway` | ポート、TLS、暗号化キー、シャットダウン、タイムアウト | [`gateway`](#gateway) |
-| `gateway.specRefresh` | OpenAPI の spec の定期的な再取得 | [OpenAPI / Swagger バックエンド](openapi.ja.md#spec-の定期的な再取得gatewayspecrefresh) |
-| `gateway.edge` / `identities` | WebMCP reverse gateway | [設計ドキュメント](design/webmcp-reverse-gateway.ja.md) |
+| `gateway.specRefresh` | OpenAPI の spec の定期的な再取得 | [OpenAPI / Swagger バックエンド](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh) |
+| `gateway.edge` / `identities` | WebMCP reverse gateway | [設計ドキュメント](design/webmcp-reverse-gateway_ja.md) |
 | `mcpServers.<name>` | MCP バックエンド、または OpenAPI / Swagger バックエンド | [`mcpServers.<name>`](#mcpserversname) |
-| `agents.<name>` | A2A エージェント | [A2A エージェント](a2a-agents.ja.md#agentsname) |
-| `oauth.cimd` | CIMD による下流クライアントの受け入れ | [下流クライアントの登録](oauth-clients.ja.md#oauthcimd-のリファレンス) |
+| `agents.<name>` | A2A エージェント | [A2A エージェント](a2a-agents_ja.md#agentsname) |
+| `oauth.cimd` | CIMD による下流クライアントの受け入れ | [下流クライアントの登録](oauth-clients_ja.md#oauthcimd-のリファレンス) |
 | `redis` / `sqlite` / `memory` | セッションとトークンの保存先 | [セッションとトークンのストア](#セッションとトークンのストア) |
-| `storage` | バイナリのレスポンスの保存 | [ファイル入力とバイナリレスポンス](files.ja.md#バイナリの保存とリソースリンクstorage) |
-| `fileFetch` | URL からのファイルの取得 | [ファイル入力とバイナリレスポンス](files.ja.md#url-からのファイルの取得filefetch) |
-| `authz` | ツール認可（OPA） | [ツール認可](authorization.ja.md) |
-| `guardrail` | ガードレール | [ガードレール](guardrails.ja.md) |
-| `audit` | 監査ログ | [監査ログ](audit-log.ja.md) |
-| `telemetry` | OpenTelemetry | [オブザーバビリティ](observability.ja.md) |
+| `storage` | バイナリのレスポンスの保存 | [ファイル入力とバイナリレスポンス](files_ja.md#バイナリの保存とリソースリンクstorage) |
+| `fileFetch` | URL からのファイルの取得 | [ファイル入力とバイナリレスポンス](files_ja.md#url-からのファイルの取得filefetch) |
+| `authz` | ツール認可（OPA） | [ツール認可](authorization_ja.md) |
+| `guardrail` | ガードレール | [ガードレール](guardrails_ja.md) |
+| `audit` | 監査ログ | [監査ログ](audit-log_ja.md) |
+| `telemetry` | OpenTelemetry | [オブザーバビリティ](observability_ja.md) |
 
 ## 設定ファイルの分割（`include`）
 
@@ -70,7 +70,7 @@ mcpServers:
 
 ## サーバーをサービスでまとめる（`service`）
 
-1 つのサービスが MCP サーバー・OpenAPI・A2A エージェントなど複数の API 群を提供することはよくあります。`service` を使うと、それらの `mcpServers` / `agents` のエントリを 1 つのサービスコードでまとめられます。[ツール認可](authorization.ja.md)ではトップキーを列挙する代わりに、サービス単位で許可できます。
+1 つのサービスが MCP サーバー・OpenAPI・A2A エージェントなど複数の API 群を提供することはよくあります。`service` を使うと、それらの `mcpServers` / `agents` のエントリを 1 つのサービスコードでまとめられます。[ツール認可](authorization_ja.md)ではトップキーを列挙する代わりに、サービス単位で許可できます。
 
 ```yaml
 mcpServers:
@@ -119,7 +119,7 @@ allow if {
 | `cert`       | string | TLS 証明書ファイルパス（オプション）                                              |
 | `encryptKey` | string | トークン暗号化キー。base64 エンコードした 32 バイトの AES-256 キー。`openssl rand -base64 32` で生成。**`redis` / `sqlite` を使う場合は必須**。インメモリストアで未設定なら起動時にランダムなキーを生成する |
 | `specRefresh.interval` | duration | OpenAPI モードの spec を再取得する間隔（例: `5m`）。未設定または `0` でリフレッシュ無効 |
-| `specRefresh.rejectOn` | string | 再取得した spec の変更がこのレベル（`ERR`・`WARN`・`INFO`）以上なら採用せず、現在のツールを提供し続ける。未設定・`""`・`NONE` では拒否しない（デフォルト）。[リフレッシュ時の破壊的変更の検出](openapi.ja.md#リフレッシュ時の破壊的変更の検出) 参照 |
+| `specRefresh.rejectOn` | string | 再取得した spec の変更がこのレベル（`ERR`・`WARN`・`INFO`）以上なら採用せず、現在のツールを提供し続ける。未設定・`""`・`NONE` では拒否しない（デフォルト）。[リフレッシュ時の破壊的変更の検出](openapi_ja.md#リフレッシュ時の破壊的変更の検出) 参照 |
 | `shutdown.drainDelay` | duration | SIGTERM 受信後、`/readyz` が `503` を返し始めてから接続の受け付けを止めるまでの待機時間。この間に Kubernetes が Service のエンドポイントから Pod を外せる。`preStop` の sleep で待つ場合は `-1s`（無効）にする（デフォルト: `5s`。負の値で待機なし） |
 | `shutdown.timeout` | duration | グレースフルシャットダウンで処理中のリクエストの完了を待つ上限（デフォルト: `30s`） |
 | `timeouts.readHeader` | duration | リクエストヘッダーの読み取り上限（デフォルト: `10s`。負の値で無制限） |
@@ -146,21 +146,21 @@ allow if {
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須 |
 | `headers`       | map[string]string | API リクエストに追加するヘッダー                           |
-| `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`。[認証](authentication.ja.md#静的ヘッダーauthvalue)参照）                |
-| `oauth2`        | object            | OAuth 2.0 設定（[認証](authentication.ja.md#oauth-20oauth2)参照）                                 |
-| `tokenExchange` | object            | Token Exchange 設定（[認証](authentication.ja.md#api-キーの-token-exchangetokenexchange)参照）                            |
+| `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`。[認証](authentication_ja.md#静的ヘッダーauthvalue)参照）                |
+| `oauth2`        | object            | OAuth 2.0 設定（[認証](authentication_ja.md#oauth-20oauth2)参照）                                 |
+| `tokenExchange` | object            | Token Exchange 設定（[認証](authentication_ja.md#api-キーの-token-exchangetokenexchange)参照）                            |
 | `clientRegistration` | string | OAuth 自動検出時に、この上流 MCP サーバー（`http` トランスポート）へ Manifold が使うクライアント登録方式。`dcr` または `cimd`。未設定: `cimdClientID` があり上流が対応していれば CIMD、使えなければ DCR の順に試します。設定した場合はその方式のみを使いフォールバックしません。`cimd` は `cimdClientID` 必須で、CIMD 対応の認可サーバーが無ければ検出エラー。`dcr` は `cimdClientID` と併用不可で、`registration_endpoint` が必要。`oauth2` とは併用不可 |
-| `cimdClientID`  | string            | この上流 MCP サーバー（`http` トランスポート）に対して Manifold が名乗る OAuth Client ID Metadata Document の URL（`https://`）。上流が CIMD 対応なら DCR の代わりに使います。`oauth2` とは併用不可。[docs/cimd/upstream-cimd.ja.md](cimd/upstream-cimd.ja.md) を参照 |
-| `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（[認証](authentication.ja.md#google-サービスアカウントgoogleserviceaccount)参照） |
-| `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（[認証](authentication.ja.md#クライアントの-jwt-をゲートウェイで検証するauthjwt)参照） |
+| `cimdClientID`  | string            | この上流 MCP サーバー（`http` トランスポート）に対して Manifold が名乗る OAuth Client ID Metadata Document の URL（`https://`）。上流が CIMD 対応なら DCR の代わりに使います。`oauth2` とは併用不可。[docs/cimd/upstream-cimd_ja.md](cimd/upstream-cimd_ja.md) を参照 |
+| `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（[認証](authentication_ja.md#google-サービスアカウントgoogleserviceaccount)参照） |
+| `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（[認証](authentication_ja.md#クライアントの-jwt-をゲートウェイで検証するauthjwt)参照） |
 | `specRefreshInterval` | duration    | `gateway.specRefresh.interval` のサーバー単位の上書き。`0` でこのサーバーのみリフレッシュ無効 |
 | `specRefreshRejectOn` | string      | `gateway.specRefresh.rejectOn` のサーバー単位の上書き（`ERR`・`WARN`・`INFO`）。`NONE`（または `""`）でこのサーバーのみ拒否しない |
-| `tools.file`    | string            | 生成物ファイルのパス（[`mcpServers.<name>.tools`](openapi-cli.ja.md#生成物ファイルtoolsfile) 参照）。設定すると、ゲートウェイは `spec` を取得せずこのファイルから起動する |
-| `tools.include` / `tools.exclude` | []string | 公開するツールを選ぶ glob パターン。OpenAPI / Swagger のサーバーでは `exclude` は `operationId` にも照合され、一致した operation はカタログ自体から外れる（[公開するツールの選択](tool-selection.ja.md) 参照） |
+| `tools.file`    | string            | 生成物ファイルのパス（[`mcpServers.<name>.tools`](openapi-cli_ja.md#生成物ファイルtoolsfile) 参照）。設定すると、ゲートウェイは `spec` を取得せずこのファイルから起動する |
+| `tools.include` / `tools.exclude` | []string | 公開するツールを選ぶ glob パターン。OpenAPI / Swagger のサーバーでは `exclude` は `operationId` にも照合され、一致した operation はカタログ自体から外れる（[公開するツールの選択](tool-selection_ja.md) 参照） |
 | `tools.overrides` | map[string]object | ツールごと（元の名前）の `name`・`description`。`tool` で元のツール名を明示することもできる。キーは設定ファイルに書いた大文字小文字のまま扱うので、`getPetById:` はツール `getPetById` に一致する（大文字小文字だけが異なるキーはエラー） |
-| `agents`        | map[string]object | このサービスにぶら下げる A2A エージェント。スキルが `<agent>__<skill>` としてサービスのツールに加わる。`transport: reverse` では使えない（[`mcpServers.<name>.agents.<agent>`](a2a-agents.ja.md#mcpserversnameagentsagent) 参照） |
-| `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends.ja.md#mcp-appsapps) 参照） |
-| `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi.ja.md#openapi-バックエンドの-promptsprompts) 参照） |
+| `agents`        | map[string]object | このサービスにぶら下げる A2A エージェント。スキルが `<agent>__<skill>` としてサービスのツールに加わる。`transport: reverse` では使えない（[`mcpServers.<name>.agents.<agent>`](a2a-agents_ja.md#mcpserversnameagentsagent) 参照） |
+| `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) 参照） |
+| `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi_ja.md#openapi-バックエンドの-promptsprompts) 参照） |
 
 `authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
 

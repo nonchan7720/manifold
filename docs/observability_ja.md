@@ -87,4 +87,4 @@ spec:
         threshold: "100"
 ```
 
-KEDA は `threshold` を 1 レプリカあたりの目標値として扱うので、必要なレプリカ数は query の値を `threshold` で割った数になります。ラベルセレクタ（`job`）はスクレイプ設定に合わせてください。複数レプリカで動かす際の要件は、[Kubernetes / 複数レプリカでの運用](kubernetes.ja.md)を参照してください。
+KEDA は `threshold` を 1 レプリカあたりの目標値として扱うので、必要なレプリカ数は query の値を `threshold` で割った数になります。ラベルセレクタ（`job`）はスクレイプ設定に合わせてください。複数レプリカで動かす際の要件は、[Kubernetes / 複数レプリカでの運用](kubernetes_ja.md)を参照してください。

@@ -1,6 +1,6 @@
 # A2A agents
 
-[← Documentation](../README.md#documentation) · [日本語](a2a-agents.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](a2a-agents_ja.md)
 
 ## Connecting to an A2A agent
 

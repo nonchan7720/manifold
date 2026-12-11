@@ -1,6 +1,6 @@
 # Downstream client registration
 
-[← Documentation](../README.md#documentation) · [日本語](oauth-clients.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](oauth-clients_ja.md)
 
 Manifold acts as an OAuth 2.1 authorization server for the MCP clients in front of it, and as an OAuth client towards the backend it proxies. A downstream client becomes known to Manifold in one of two ways:
 

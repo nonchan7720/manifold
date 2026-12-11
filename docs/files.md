@@ -1,6 +1,6 @@
 # File inputs and binary responses
 
-[← Documentation](../README.md#documentation) · [日本語](files.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](files_ja.md)
 
 This page covers tools that take or return files. A file argument is passed as base64 content or as a URL that Manifold downloads on the caller's behalf, and a binary response can be stored externally and returned as a download URL (resource link). The same rules apply to OpenAPI / Swagger tools and to the `files` argument of [A2A agents](a2a-agents.md).
 

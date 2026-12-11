@@ -1,6 +1,6 @@
 # Observability (`telemetry`)
 
-[← Documentation](../README.md#documentation) · [日本語](observability.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](observability_ja.md)
 
 Output settings for traces, metrics, and logs via OpenTelemetry.
 

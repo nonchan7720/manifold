@@ -1,6 +1,6 @@
 # Filtering tool results (`tools.resultFilter`)
 
-[← Documentation](../README.md#documentation) · [日本語](result-filter.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](result-filter_ja.md)
 
 A tool result is often far larger than what the agent needs (a list API returning every field, say). With `tools.resultFilter` enabled, the agent passes a [JMESPath](https://jmespath.org/) expression with the call and gets back only the fields it asked for. JMESPath is the language of `--query` in the AWS CLI and the Azure CLI, so agents (LLMs) write it without being taught.
 

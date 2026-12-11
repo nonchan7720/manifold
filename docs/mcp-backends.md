@@ -1,6 +1,6 @@
 # MCP backends
 
-[← Documentation](../README.md#documentation) · [日本語](mcp-backends.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](mcp-backends_ja.md)
 
 Manifold proxies external MCP servers. It relays a backend's tools and prompts as they are, and puts authentication, tool authorization, guardrails, and the audit log in front of them.
 

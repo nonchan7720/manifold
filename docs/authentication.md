@@ -1,6 +1,6 @@
 # Authentication
 
-[← Documentation](../README.md#documentation) · [日本語](authentication.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](authentication_ja.md)
 
 Authentication in Manifold has two sides, and they are configured independently.
 

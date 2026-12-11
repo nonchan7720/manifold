@@ -2,7 +2,7 @@
 
 # ツール認可の例 — OPA サイドカー
 
-[`openapi-backend`](../openapi-backend/) の Petstore サンプル（OpenAPI モード）と [`mcp-backend`](../mcp-backend/) の `server-everything` リファレンスサーバー（MCP バックエンドモード、stdio トランスポート）の 2 つの例の手前に [OPA](https://www.openpolicyagent.org/) サイドカーを追加し、それぞれの `tools/call` / `tools/list` を呼び出し元のグループ単位で認可する。ポリシーはどちらのモードでも全く同じ — OPA への入力の `server` フィールドは `mcpServers` のキーそのものであり、`tool` はバックエンドが `tools/list` で報告する名前でしかないため、`policy.rego` はサーバーが OpenAPI バックエンドか MCP バックエンドかを意識する必要がない。設定の全リファレンスは[ツール認可（OPA サイドカー）](../../docs/authorization.ja.md)を参照。
+[`openapi-backend`](../openapi-backend/) の Petstore サンプル（OpenAPI モード）と [`mcp-backend`](../mcp-backend/) の `server-everything` リファレンスサーバー（MCP バックエンドモード、stdio トランスポート）の 2 つの例の手前に [OPA](https://www.openpolicyagent.org/) サイドカーを追加し、それぞれの `tools/call` / `tools/list` を呼び出し元のグループ単位で認可する。ポリシーはどちらのモードでも全く同じ — OPA への入力の `server` フィールドは `mcpServers` のキーそのものであり、`tool` はバックエンドが `tools/list` で報告する名前でしかないため、`policy.rego` はサーバーが OpenAPI バックエンドか MCP バックエンドかを意識する必要がない。設定の全リファレンスは[ツール認可（OPA サイドカー）](../../docs/authorization_ja.md)を参照。
 
 ## 構成
 
@@ -22,7 +22,7 @@
 | `pet-lookup` | 任意サーバーの `getpetbyid`（`*/getpetbyid`）— サーバー横断パターンの例 |
 | `policy-authors` | ツールは一切実行できないが、絞り込みのないツール一覧を読める（`catalog: true`）— ポリシー作成者向けに、実行権限を持たせずにツール一覧だけ見せたい場合の例 |
 
-これらのグループ ID はこの例の可読性のための名前であり、本番ではドキュメントが推奨する[不変の不透明 ID](../../docs/authorization.ja.md)（ULID など）を使うべきである。表示名は変わりうるためである。
+これらのグループ ID はこの例の可読性のための名前であり、本番ではドキュメントが推奨する[不変の不透明 ID](../../docs/authorization_ja.md)（ULID など）を使うべきである。表示名は変わりうるためである。
 
 ## 実行
 
@@ -144,7 +144,7 @@ curl -s http://localhost:9999/mcp/petstore \
 # {"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"tool not allowed by policy"}}
 ```
 
-`x-authz-bypass: true` を付けるとそのリクエスト 1 件だけ authz を完全に無効化できます（[「テナントごとに認可を無効化する」](../../docs/authorization.ja.md#テナントごとに認可を無効化する) を参照）。読み取り専用グループでも、ポリシーで許可していない `deletepet` を呼び出せるようになります:
+`x-authz-bypass: true` を付けるとそのリクエスト 1 件だけ authz を完全に無効化できます（[「テナントごとに認可を無効化する」](../../docs/authorization_ja.md#テナントごとに認可を無効化する) を参照）。読み取り専用グループでも、ポリシーで許可していない `deletepet` を呼び出せるようになります:
 
 ```bash
 curl -s http://localhost:9999/mcp/petstore \

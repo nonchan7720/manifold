@@ -1,6 +1,6 @@
 # Audit log (`audit`)
 
-[← Documentation](../README.md#documentation) · [日本語](audit-log.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
 
 Every `tools/call` writes one JSON line, separate from the application log.
 

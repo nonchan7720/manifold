@@ -73,10 +73,10 @@ spec: { ... }   # openapi3 ドキュメント（外部 $ref を内部化済み�
 - **`baseURL` は必須、`spec` は任意**: ゲートウェイは `spec` を一切読みません。ただし、`manifold openapi generate`（および `--check`）がファイルを再生成するときに必要なので、これらのコマンドを使うなら設定に残してください。
 - **`manifold openapi tools`**: `tools.file` が設定されていれば、生成物ファイルを読みます。`--from-spec` を付けると代わりにライブの spec を読みますが、`spec` が未設定だとエラーになります。
 - **起動時の検証**: Manifold は、ファイルに埋め込まれた spec からツールカタログを再構築し、ファイルの `tools` セクションと突き合わせます。一致しない場合（ファイルが埋め込まれた spec に対して古い、または手で編集された場合）、起動は失敗します。例: `server "petstore": generated tools are stale: tool "addpet" description differs (run "manifold openapi generate")`
-- **`tools.exclude`**: ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。そのため、変更するとファイルは stale になります。リストを編集したら再生成してください（[公開するツールの選択](tool-selection.ja.md)を参照）。
+- **`tools.exclude`**: ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。そのため、変更するとファイルは stale になります。リストを編集したら再生成してください（[公開するツールの選択](tool-selection_ja.md)を参照）。
 - **spec の再取得とは排他**: `tools.file` と正の値の `specRefreshInterval` は同時に設定できません。`tools.file` を持つサーバーは、取り直す元の spec が無いため、`gateway.specRefresh` の対象からも外れます。
 - **ローカルパスのみ**: `tools.file` に URL は指定できません。
-- **Swagger 2.x**: OpenAPI 3.x と Swagger 2.x のどちらの spec にも対応します。Swagger 2.x の spec は OpenAPI 3.x に変換せず、そのまま埋め込みます（`format: swagger2`）。ゲートウェイは `spec` を読むときと同じ方法でここからツールを作り直すので、`tools.file` を使わない場合と同じツールになります。`spec` を直接読む場合と同様、Swagger 2.x の `$ref` は文書内（`#/definitions/...`、`#/parameters/...`）だけを解決します。`format: swagger2` のファイルを読むには 1.26.0 以降が必要です（[1.25.x 以前からのアップグレード](upgrading.ja.md#125x-以前からのアップグレード)を参照）。
+- **Swagger 2.x**: OpenAPI 3.x と Swagger 2.x のどちらの spec にも対応します。Swagger 2.x の spec は OpenAPI 3.x に変換せず、そのまま埋め込みます（`format: swagger2`）。ゲートウェイは `spec` を読むときと同じ方法でここからツールを作り直すので、`tools.file` を使わない場合と同じツールになります。`spec` を直接読む場合と同様、Swagger 2.x の `$ref` は文書内（`#/definitions/...`、`#/parameters/...`）だけを解決します。`format: swagger2` のファイルを読むには 1.26.0 以降が必要です（[1.25.x 以前からのアップグレード](upgrading_ja.md#125x-以前からのアップグレード)を参照）。
 - **コミット前の確認**: 生成物ファイルには解決済みの spec がそのまま埋め込まれるため、内部ホスト名や spec 中の例示値も含まれます。公開リポジトリへコミットする前に、内容を確認してください。
 
 ## 推奨するワークフロー

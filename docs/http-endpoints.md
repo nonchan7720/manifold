@@ -1,6 +1,6 @@
 # HTTP endpoints
 
-[← Documentation](../README.md#documentation) · [日本語](http-endpoints.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](http-endpoints_ja.md)
 
 The HTTP endpoints exposed by Manifold.
 

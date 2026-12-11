@@ -22,7 +22,7 @@ sqlite:
   path: ./tmp/manifold.db
 ```
 
-バックエンドのツール（`tools/list` / `tools/call`）と prompts（`prompts/list` / `prompts/get`）をそのまま中継します。prompts capability を広告しないバックエンドでは、`prompts/list` は空の一覧を、`prompts/get` は unknown prompt エラーを返します。prompts にはツールの使い方の指示が含まれうるため、`authz` はツールと同じ判定で prompts にも掛かります（[input / data の契約](authorization.ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。また、バックエンドからの `notifications/prompts/list_changed` は中継しません。
+バックエンドのツール（`tools/list` / `tools/call`）と prompts（`prompts/list` / `prompts/get`）をそのまま中継します。prompts capability を広告しないバックエンドでは、`prompts/list` は空の一覧を、`prompts/get` は unknown prompt エラーを返します。prompts にはツールの使い方の指示が含まれうるため、`authz` はツールと同じ判定で prompts にも掛かります（[input / data の契約](authorization_ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。また、バックエンドからの `notifications/prompts/list_changed` は中継しません。
 
 ## トランスポート
 
@@ -30,9 +30,9 @@ sqlite:
 | ----------- | ------ | ------------ |
 | `http` | `url` の MCP エンドポイント | リクエストごとに接続を確立し、呼び出し元をまたいでセッションを共有しません |
 | `stdio` | `command` / `args` / `env` で起動するプロセス | 初回リクエスト時に接続を確立します（ゲートウェイの起動はバックエンドに依存しません）。全呼び出し元で 1 つのセッションを共有します |
-| `reverse` | ブラウザのタブが公開する WebMCP ツール | [WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway.ja.md)と[ブラウザ拡張](../tools/extension/README_ja.md)を参照してください |
+| `reverse` | ブラウザのタブが公開する WebMCP ツール | [WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway_ja.md)と[ブラウザ拡張](../tools/extension/README_ja.md)を参照してください |
 
-バックエンドへの 1 回のリクエスト（`tools/call` や `tools/list` など）には、`callTimeout`（既定 `60s`）の上限が掛かります。フィールドの一覧は [`mcpServers.<name>`](configuration.ja.md#mcpserversname) を参照してください。
+バックエンドへの 1 回のリクエスト（`tools/call` や `tools/list` など）には、`callTimeout`（既定 `60s`）の上限が掛かります。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
 
 ## MCP Apps（`apps`）
 
@@ -60,6 +60,6 @@ mcpServers:
 
 ## 関連ドキュメント
 
-- [認証](authentication.ja.md) — バックエンドへの認証。`oauth2` を書かない `http` バックエンドでは、OAuth 2.1 を自動検出します（[下流クライアントの登録](oauth-clients.ja.md#下流クライアントと上流クライアントのマッピング)と[上流向け CIMD](cimd/upstream-cimd.ja.md) を参照）
-- [公開するツールの選択](tool-selection.ja.md)、[ツールの結果を絞り込む](result-filter.ja.md)
-- [ツール認可](authorization.ja.md)、[ガードレール](guardrails.ja.md)、[監査ログ](audit-log.ja.md)
+- [認証](authentication_ja.md) — バックエンドへの認証。`oauth2` を書かない `http` バックエンドでは、OAuth 2.1 を自動検出します（[下流クライアントの登録](oauth-clients_ja.md#下流クライアントと上流クライアントのマッピング)と[上流向け CIMD](cimd/upstream-cimd_ja.md) を参照）
+- [公開するツールの選択](tool-selection_ja.md)、[ツールの結果を絞り込む](result-filter_ja.md)
+- [ツール認可](authorization_ja.md)、[ガードレール](guardrails_ja.md)、[監査ログ](audit-log_ja.md)

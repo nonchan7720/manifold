@@ -6,10 +6,10 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 | 区間 | 既定の動作 | 設定 |
 | ---- | ---------- | ---- |
-| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認し（無ければ `401` を返します）、そのままバックエンドへ渡します | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients.ja.md)参照） |
+| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認し（無ければ `401` を返します）、そのままバックエンドへ渡します | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients_ja.md)参照） |
 | Manifold → バックエンド | 呼び出し元のトークンをそのまま渡します | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
 
-認証済みの呼び出し元がどのツールを使えるかを決めるには、[ツール認可](authorization.ja.md)を参照してください。
+認証済みの呼び出し元がどのツールを使えるかを決めるには、[ツール認可](authorization_ja.md)を参照してください。
 
 ## バックエンドへの認証
 
@@ -45,7 +45,7 @@ mcpServers:
 
 ### OAuth 2.0（`oauth2`）
 
-ユーザーを上流の OAuth 2.0 認可サーバーでログインさせ、取得したトークンでバックエンドを呼びます。MCP クライアントに対しては、Manifold 自身が OAuth 2.1 認可サーバーとして振る舞います（[下流クライアントの登録](oauth-clients.ja.md)参照）。トークンを再起動後も保持するには、`redis` か `sqlite` を設定してください。
+ユーザーを上流の OAuth 2.0 認可サーバーでログインさせ、取得したトークンでバックエンドを呼びます。MCP クライアントに対しては、Manifold 自身が OAuth 2.1 認可サーバーとして振る舞います（[下流クライアントの登録](oauth-clients_ja.md)参照）。トークンを再起動後も保持するには、`redis` か `sqlite` を設定してください。
 
 ```yaml
 gateway:
@@ -79,7 +79,7 @@ redis:
 | `authURL`       | string            | Authorization Endpoint（**必須**。絶対 URL）                                            |
 | `tokenURL`      | string            | Token Endpoint（**必須**。絶対 URL）                                                    |
 | `scopes`        | []string          | リクエストするスコープ                                                                  |
-| `clients`       | []object          | 下流 `client_id` と、それに使う上流クライアントの対応（[下流クライアントの登録](oauth-clients.ja.md)を参照） |
+| `clients`       | []object          | 下流 `client_id` と、それに使う上流クライアントの対応（[下流クライアントの登録](oauth-clients_ja.md)を参照） |
 | `unknownClient` | string            | `clients` に無い下流クライアントの扱い。`reject` または `default`                        |
 | `authParams`    | map[string]string | 上流の認可リクエストに追加するクエリパラメータ                                          |
 

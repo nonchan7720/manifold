@@ -1,6 +1,6 @@
 # Running on Kubernetes / multiple replicas
 
-[← Documentation](../README.md#documentation) · [日本語](kubernetes.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](kubernetes_ja.md)
 
 Checklist for running more than one replica (or rolling updates without dropped requests):
 

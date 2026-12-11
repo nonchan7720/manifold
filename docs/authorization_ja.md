@@ -71,7 +71,7 @@ Manifold は `headers.userID` の値を不透明な文字列として扱いま�
 
 ## 前提条件
 
-Manifold は `headers.userID` / `headers.userGroups`（設定していれば `headers.bypass` および `input.fromHeaders` に列挙した全ヘッダーも含む）を検証せずそのまま信頼します — WebMCP reverse gateway の `forwardAuth` モードと同じ注意点です（[設計ドキュメントの「信頼境界」](design/webmcp-reverse-gateway.ja.md#信頼境界)を参照）。`authz.enabled` を有効にする前に以下を満たしてください。
+Manifold は `headers.userID` / `headers.userGroups`（設定していれば `headers.bypass` および `input.fromHeaders` に列挙した全ヘッダーも含む）を検証せずそのまま信頼します — WebMCP reverse gateway の `forwardAuth` モードと同じ注意点です（[設計ドキュメントの「信頼境界」](design/webmcp-reverse-gateway_ja.md#信頼境界)を参照）。`authz.enabled` を有効にする前に以下を満たしてください。
 
 - 前段のプロキシが、クライアント由来の同名ヘッダーを必ず strip または上書きし、呼び出し元が自分のアイデンティティを偽装できないようにする
 - そのプロキシを経由しない Manifold への直接アクセスを、ネットワーク層（Kubernetes の `NetworkPolicy` 等）で遮断する
@@ -110,7 +110,7 @@ prompts にはツールの使い方の指示が含まれうるため、ツール
 // → {"result": true}
 ```
 
-`service` はサーバーの `service.code` です（未設定ならサーバー名なので、`service` を書かない設定では `server` と同じ値になります）。`server` の代わりに `service` で照合するポリシーは、サービスに属するサーバーとエージェントをまとめて許可できます（[サーバーをサービスでまとめる](configuration.ja.md#サーバーをサービスでまとめるservice) 参照）。`tools/list` の結果は `server` と `name` だけでリクエストと照合するため、ポリシーは input の要素をそのまま返しても、`{server, name}` だけを返しても構いません。
+`service` はサーバーの `service.code` です（未設定ならサーバー名なので、`service` を書かない設定では `server` と同じ値になります）。`server` の代わりに `service` で照合するポリシーは、サービスに属するサーバーとエージェントをまとめて許可できます（[サーバーをサービスでまとめる](configuration_ja.md#サーバーをサービスでまとめるservice) 参照）。`tools/list` の結果は `server` と `name` だけでリクエストと照合するため、ポリシーは input の要素をそのまま返しても、`{server, name}` だけを返しても構いません。
 
 > **注意: 既存のポリシーと prompts**
 > ツールの判定は変わりませんが、prompts も同じ2つの判定に掛かるため、既存のポリシーが prompts も判定します。
@@ -281,7 +281,7 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
 - `input.fromHeaders` の値が、設定した `type` として解釈できない場合（`type: number` に数値でないヘッダーが来た場合など）も、`required` の真偽にかかわらず、OPA に問い合わせずに拒否します。
 - OPA からの非 200 応答、期待する `result` フィールドが無い応答、タイムアウト、接続失敗は、すべて拒否します。
 - `tools/list` での絞り込みは補助的なものです。呼び出し元が使えないツールをクライアントのツール一覧から隠すためのもので、強制の本体ではありません。強制は `tools/call` で行うため、（古い一覧などから）ツール名を知っているクライアントでも、そこで拒否されます。
-- reverse（WebMCP）の `mcpServers` エントリは、常に `create_pairing_code` というツールを登録します（[WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway.ja.md)を参照）。`authz.enabled` は他のツールと同様にこれも対象にするため、そのサーバーとペアリングできるべきグループには、`<server>/create_pairing_code` をポリシーに含める必要があります。含めなければ、ペアリング自体が拒否されます。
+- reverse（WebMCP）の `mcpServers` エントリは、常に `create_pairing_code` というツールを登録します（[WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway_ja.md)を参照）。`authz.enabled` は他のツールと同様にこれも対象にするため、そのサーバーとペアリングできるべきグループには、`<server>/create_pairing_code` をポリシーに含める必要があります。含めなければ、ペアリング自体が拒否されます。
 - OPA 自身の内部でも、同じ考え方が一段成り立ちます。bundle の取得に失敗しても、OPA は最後に activate 済みの bundle で判定を続けます。bundle サーバーの障害が止めるのはポリシーの更新であって、判定そのものではありません。ただし、起動後に一度も bundle を activate できていない場合（起動時に bundle サーバーへ到達できなかった場合など）は、`data` が空のままなので、すべての判定が `false` / `[]` になり、同じく fail-closed になります。それでも、bundle の取得失敗は監視・アラートの対象にする価値があります（[運用上の推奨事項](#運用上の推奨事項)を参照）。
 
 ## 運用上の推奨事項

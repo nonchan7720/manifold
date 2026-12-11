@@ -21,7 +21,7 @@ mcpServers:
           name: list_documents
 ```
 
-フィールドの一覧は [`mcpServers.<name>`](configuration.ja.md#mcpserversname) を参照してください。公開するツールではなく、ツールが返す結果を絞りたい場合は、[ツールの結果を絞り込む](result-filter.ja.md)を参照してください。
+フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。公開するツールではなく、ツールが返す結果を絞りたい場合は、[ツールの結果を絞り込む](result-filter_ja.md)を参照してください。
 
 ## 絞り込みの動作
 

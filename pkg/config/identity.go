@@ -26,7 +26,7 @@ const DefaultIntrospectionCacheTTL = 5 * time.Minute
 
 // IdentityProfile is a named "how to derive an identityKey from an agent
 // request" rule, referenced by reverse Server.Identity (see the "ユーザー識別
-// （identity プロファイル）" section of docs/design/webmcp-reverse-gateway.ja.md).
+// （identity プロファイル）" section of docs/design/webmcp-reverse-gateway_ja.md).
 // Only the fields for the selected Source are set; ValidateWithContext
 // rejects fields belonging to another source as a config mistake.
 type IdentityProfile struct {

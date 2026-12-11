@@ -22,29 +22,29 @@ flowchart TD
 
 **バックエンドをつなぐ**
 
-- **OpenAPI / Swagger → MCP**: OpenAPI 3.x / Swagger 2.x の spec から MCP ツールを自動生成します（[OpenAPI / Swagger バックエンド](docs/openapi.ja.md)）
-- **静的ツールカタログ**: 生成されるツールを起動前に確認でき、コミットして diff できるファイルから起動できます。上流 spec の破壊的変更は [oasdiff](https://github.com/oasdiff/oasdiff) で検出します（[静的ツールカタログ](docs/openapi-cli.ja.md)）
-- **MCP バックエンド**: 外部 MCP サーバーのツールと prompts を中継します。[MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) の UI にも対応します（[MCP バックエンド](docs/mcp-backends.ja.md)）
-- **A2A エージェント**: [A2A（Agent2Agent）](https://a2a-protocol.org/)エージェントのスキルを MCP ツールとして公開します（[A2A エージェント](docs/a2a-agents.ja.md)）
+- **OpenAPI / Swagger → MCP**: OpenAPI 3.x / Swagger 2.x の spec から MCP ツールを自動生成します（[OpenAPI / Swagger バックエンド](docs/openapi_ja.md)）
+- **静的ツールカタログ**: 生成されるツールを起動前に確認でき、コミットして diff できるファイルから起動できます。上流 spec の破壊的変更は [oasdiff](https://github.com/oasdiff/oasdiff) で検出します（[静的ツールカタログ](docs/openapi-cli_ja.md)）
+- **MCP バックエンド**: 外部 MCP サーバーのツールと prompts を中継します。[MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) の UI にも対応します（[MCP バックエンド](docs/mcp-backends_ja.md)）
+- **A2A エージェント**: [A2A（Agent2Agent）](https://a2a-protocol.org/)エージェントのスキルを MCP ツールとして公開します（[A2A エージェント](docs/a2a-agents_ja.md)）
 
 **ツールを整える**
 
-- **ツールの選択と名前変更**: 必要なツールだけを、好きな名前と説明で公開します（[公開するツールの選択](docs/tool-selection.ja.md)）
-- **結果の絞り込み**: エージェントが [JMESPath](https://jmespath.org/) の式を添えて、結果のうち必要なフィールドだけを受け取ります（[ツールの結果を絞り込む](docs/result-filter.ja.md)）
-- **ファイルの受け渡し**: ファイルの引数を base64 または URL で受け取り、バイナリのレスポンスを S3 に保存してダウンロード URL（リソースリンク）で返します（[ファイル入力とバイナリレスポンス](docs/files.ja.md)）
+- **ツールの選択と名前変更**: 必要なツールだけを、好きな名前と説明で公開します（[公開するツールの選択](docs/tool-selection_ja.md)）
+- **結果の絞り込み**: エージェントが [JMESPath](https://jmespath.org/) の式を添えて、結果のうち必要なフィールドだけを受け取ります（[ツールの結果を絞り込む](docs/result-filter_ja.md)）
+- **ファイルの受け渡し**: ファイルの引数を base64 または URL で受け取り、バイナリのレスポンスを S3 に保存してダウンロード URL（リソースリンク）で返します（[ファイル入力とバイナリレスポンス](docs/files_ja.md)）
 
 **守る・観測する**
 
-- **認証**: PKCE 対応の OAuth 2.1 サーバーを内蔵しています。下流クライアントは DCR または CIMD で登録します。バックエンドへの認証は、静的ヘッダー・OAuth 2.0・Token Exchange・Google サービスアカウントから選べます（[認証](docs/authentication.ja.md)、[下流クライアントの登録](docs/oauth-clients.ja.md)）
-- **ツール認可**: 呼び出し元ごとに使えるツールを OPA サイドカーで判定します（[ツール認可](docs/authorization.ja.md)）
-- **ガードレール**: ツールの引数と結果を外部のガードレールで検査します（[ガードレール](docs/guardrails.ja.md)）
-- **監査ログ**: ツール呼び出しごとに JSON を 1 行記録します（[監査ログ](docs/audit-log.ja.md)）
-- **OpenTelemetry**: トレース・メトリクス・ログを OTLP でエクスポートします。メトリクスは Prometheus 形式でも公開できます（[オブザーバビリティ](docs/observability.ja.md)）
+- **認証**: PKCE 対応の OAuth 2.1 サーバーを内蔵しています。下流クライアントは DCR または CIMD で登録します。バックエンドへの認証は、静的ヘッダー・OAuth 2.0・Token Exchange・Google サービスアカウントから選べます（[認証](docs/authentication_ja.md)、[下流クライアントの登録](docs/oauth-clients_ja.md)）
+- **ツール認可**: 呼び出し元ごとに使えるツールを OPA サイドカーで判定します（[ツール認可](docs/authorization_ja.md)）
+- **ガードレール**: ツールの引数と結果を外部のガードレールで検査します（[ガードレール](docs/guardrails_ja.md)）
+- **監査ログ**: ツール呼び出しごとに JSON を 1 行記録します（[監査ログ](docs/audit-log_ja.md)）
+- **OpenTelemetry**: トレース・メトリクス・ログを OTLP でエクスポートします。メトリクスは Prometheus 形式でも公開できます（[オブザーバビリティ](docs/observability_ja.md)）
 
 **運用する**
 
-- **ストアの選択**: セッションとトークンを、メモリ（デフォルト）・Redis・SQLite のいずれかに保持します（[設定](docs/configuration.ja.md)）
-- **複数レプリカ**: Kubernetes でのローリングアップデートとオートスケールに対応します（[Kubernetes / 複数レプリカでの運用](docs/kubernetes.ja.md)）
+- **ストアの選択**: セッションとトークンを、メモリ（デフォルト）・Redis・SQLite のいずれかに保持します（[設定](docs/configuration_ja.md)）
+- **複数レプリカ**: Kubernetes でのローリングアップデートとオートスケールに対応します（[Kubernetes / 複数レプリカでの運用](docs/kubernetes_ja.md)）
 
 ## クイックスタート
 
@@ -77,7 +77,7 @@ mcpServers:
     baseURL: https://petstore3.swagger.io/api/v3
 ```
 
-ストアを設定しない場合、セッションと OAuth トークンはメモリ上に保持され、再起動で失われます。保持するには `sqlite` か `redis` と `gateway.encryptKey` を設定してください（[設定](docs/configuration.ja.md) 参照）。
+ストアを設定しない場合、セッションと OAuth トークンはメモリ上に保持され、再起動で失われます。保持するには `sqlite` か `redis` と `gateway.encryptKey` を設定してください（[設定](docs/configuration_ja.md) 参照）。
 
 ### 3. 起動する
 
@@ -106,7 +106,7 @@ claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
   --header "Authorization: Bearer dummy"
 ```
 
-実際のバックエンドに対する認証の設定は、[認証](docs/authentication.ja.md)を参照してください。登録済みサーバーの一覧は次で確認できます。
+実際のバックエンドに対する認証の設定は、[認証](docs/authentication_ja.md)を参照してください。登録済みサーバーの一覧は次で確認できます。
 
 ```bash
 curl http://localhost:9999/mcp/list
@@ -121,34 +121,34 @@ curl http://localhost:9999/mcp/list
 | トピック | 内容 |
 | -------- | ---- |
 | **はじめに** | |
-| [設定](docs/configuration.ja.md) | 設定ファイルの置き場所、環境変数の展開、`include` による分割、`service` によるグループ化、`gateway`・`mcpServers.<name>`・ストアのリファレンス |
-| [HTTP エンドポイント](docs/http-endpoints.ja.md) | ゲートウェイが公開するエンドポイントの一覧 |
+| [設定](docs/configuration_ja.md) | 設定ファイルの置き場所、環境変数の展開、`include` による分割、`service` によるグループ化、`gateway`・`mcpServers.<name>`・ストアのリファレンス |
+| [HTTP エンドポイント](docs/http-endpoints_ja.md) | ゲートウェイが公開するエンドポイントの一覧 |
 | [サンプル集](examples/README_ja.md) | すぐに動かせる設定例 |
 | **バックエンド** | |
-| [OpenAPI / Swagger バックエンド](docs/openapi.ja.md) | REST API への接続、operation からツールへの変換規則、prompts、spec の定期的な再取得 |
-| [静的ツールカタログ](docs/openapi-cli.ja.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`、コミットしたファイルからの起動（`tools.file`）、CI でのチェック |
-| [MCP バックエンド](docs/mcp-backends.ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps |
-| [A2A エージェント](docs/a2a-agents.ja.md) | Agent Card のスキルをツールとして公開する、サービスにエージェントをぶら下げる |
-| [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway.ja.md) | ブラウザのタブが公開する WebMCP ツールを呼び出す（設計ドキュメント。[ブラウザ拡張](tools/extension/README_ja.md)も参照） |
+| [OpenAPI / Swagger バックエンド](docs/openapi_ja.md) | REST API への接続、operation からツールへの変換規則、prompts、spec の定期的な再取得 |
+| [静的ツールカタログ](docs/openapi-cli_ja.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`、コミットしたファイルからの起動（`tools.file`）、CI でのチェック |
+| [MCP バックエンド](docs/mcp-backends_ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps |
+| [A2A エージェント](docs/a2a-agents_ja.md) | Agent Card のスキルをツールとして公開する、サービスにエージェントをぶら下げる |
+| [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway_ja.md) | ブラウザのタブが公開する WebMCP ツールを呼び出す（設計ドキュメント。[ブラウザ拡張](tools/extension/README_ja.md)も参照） |
 | **ツール** | |
-| [公開するツールの選択](docs/tool-selection.ja.md) | `tools.include` / `exclude` / `overrides` |
-| [ツールの結果を絞り込む](docs/result-filter.ja.md) | エージェントが JMESPath で結果のフィールドを選ぶ（`tools.resultFilter`） |
-| [ファイル入力とバイナリレスポンス](docs/files.ja.md) | ファイルの引数、URL からの取得（`fileFetch`）、リソースリンク（`storage`） |
+| [公開するツールの選択](docs/tool-selection_ja.md) | `tools.include` / `exclude` / `overrides` |
+| [ツールの結果を絞り込む](docs/result-filter_ja.md) | エージェントが JMESPath で結果のフィールドを選ぶ（`tools.resultFilter`） |
+| [ファイル入力とバイナリレスポンス](docs/files_ja.md) | ファイルの引数、URL からの取得（`fileFetch`）、リソースリンク（`storage`） |
 | **セキュリティ** | |
-| [認証](docs/authentication.ja.md) | バックエンドへの認証（`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`）と、ゲートウェイでの JWT 検証（`auth.jwt`） |
-| [下流クライアントの登録](docs/oauth-clients.ja.md) | DCR、Client ID Metadata Document（CIMD）、下流クライアントと上流クライアントのマッピング |
-| [ツール認可](docs/authorization.ja.md) | OPA サイドカーによる呼び出し元ごとのツール認可（`authz`） |
-| [ガードレール](docs/guardrails.ja.md) | ツールの引数と結果の検査（`guardrail`） |
-| [監査ログ](docs/audit-log.ja.md) | ツール呼び出しごとの JSON 1 行の記録（`audit`） |
+| [認証](docs/authentication_ja.md) | バックエンドへの認証（`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`）と、ゲートウェイでの JWT 検証（`auth.jwt`） |
+| [下流クライアントの登録](docs/oauth-clients_ja.md) | DCR、Client ID Metadata Document（CIMD）、下流クライアントと上流クライアントのマッピング |
+| [ツール認可](docs/authorization_ja.md) | OPA サイドカーによる呼び出し元ごとのツール認可（`authz`） |
+| [ガードレール](docs/guardrails_ja.md) | ツールの引数と結果の検査（`guardrail`） |
+| [監査ログ](docs/audit-log_ja.md) | ツール呼び出しごとの JSON 1 行の記録（`audit`） |
 | **運用** | |
-| [Kubernetes / 複数レプリカでの運用](docs/kubernetes.ja.md) | レプリカ、プローブ、グレースフルシャットダウン、オートスケールのチェックリスト |
-| [オブザーバビリティ](docs/observability.ja.md) | OpenTelemetry のトレース・メトリクス・ログ（`telemetry`） |
-| [アップグレードノート](docs/upgrading.ja.md) | アップグレード前、ローリングアップデート中、ロールバック前に確認すること |
+| [Kubernetes / 複数レプリカでの運用](docs/kubernetes_ja.md) | レプリカ、プローブ、グレースフルシャットダウン、オートスケールのチェックリスト |
+| [オブザーバビリティ](docs/observability_ja.md) | OpenTelemetry のトレース・メトリクス・ログ（`telemetry`） |
+| [アップグレードノート](docs/upgrading_ja.md) | アップグレード前、ローリングアップデート中、ロールバック前に確認すること |
 | **設計ドキュメント** | |
-| [上流向け CIMD](docs/cimd/upstream-cimd.ja.md) | 上流 MCP サーバーに対して Client ID Metadata Document で Manifold を名乗る |
+| [上流向け CIMD](docs/cimd/upstream-cimd_ja.md) | 上流 MCP サーバーに対して Client ID Metadata Document で Manifold を名乗る |
 | [`docs/design/`](docs/design/) | 個別機能の背景と設計判断 |
 
-以前のバージョンからアップグレードする場合は、先に[アップグレードノート](docs/upgrading.ja.md)を確認してください。
+以前のバージョンからアップグレードする場合は、先に[アップグレードノート](docs/upgrading_ja.md)を確認してください。
 
 ## 開発
 

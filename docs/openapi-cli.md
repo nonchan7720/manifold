@@ -1,6 +1,6 @@
 # Static tool catalog (`manifold openapi`)
 
-[← Documentation](../README.md#documentation) · [日本語](openapi-cli.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](openapi-cli_ja.md)
 
 For OpenAPI-mode servers (`spec` and/or `tools.file` configured), `manifold openapi` shows what the gateway would register, and can write it to a file the gateway starts from — without ever fetching the spec at boot.
 

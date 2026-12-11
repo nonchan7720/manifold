@@ -52,7 +52,7 @@ export interface EdgeConnection {
  * Owns the single WebSocket connection to a reverse gateway edge endpoint:
  * first-message auth, heartbeat, reconnect with backoff, and dispatch of
  * incoming mcp frames to the tab that owns their appSession. See
- * docs/design/webmcp-reverse-gateway.ja.md ("Edge WebSocket プロトコル").
+ * docs/design/webmcp-reverse-gateway_ja.md ("Edge WebSocket プロトコル").
  */
 export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
   let socket: WebSocketLike | undefined;

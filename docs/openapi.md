@@ -1,6 +1,6 @@
 # OpenAPI / Swagger backends
 
-[← Documentation](../README.md#documentation) · [日本語](openapi.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](openapi_ja.md)
 
 Manifold generates MCP tools from an OpenAPI 3.x / Swagger 2.x spec and turns each tool call into a request to the REST API.
 

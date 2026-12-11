@@ -1,6 +1,6 @@
 # Choosing which tools to expose (`tools.include` / `exclude` / `overrides`)
 
-[← Documentation](../README.md#documentation) · [日本語](tool-selection.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](tool-selection_ja.md)
 
 APIs generated from OpenAPI often have far more tools than an agent needs. `tools.include` / `tools.exclude` take [`path.Match`](https://pkg.go.dev/path#Match) glob patterns matched against the tool's original name; a tool is exposed when it matches an `include` pattern (or `include` is empty) and no `exclude` pattern. `tools.overrides`, keyed by the original name, renames a tool and/or replaces its description. This works for every kind of server (OpenAPI, MCP backends, A2A agents served on their own via `agents`, WebMCP).
 

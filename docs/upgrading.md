@@ -1,6 +1,6 @@
 # Upgrade notes
 
-[← Documentation](../README.md#documentation) · [日本語](upgrading.ja.md)
+[← Documentation](../README.md#documentation) · [日本語](upgrading_ja.md)
 
 What to check when upgrading across versions, newest first. Every section between your current version and the target applies: when upgrading from 1.24.x to the latest release, read all of them. Each section also says what to watch for during a rolling update (while old and new Pods run side by side) and before rolling back.
 

@@ -30,7 +30,7 @@ Manifold は `{"texts": [...], "input_type": "request" | "response", ...}` を P
 - **`BLOCKED`** は `blocked by guardrail: <blocked_reason>` で呼び出しを拒否します。`pre_call` ではバックエンドを呼びません。
 - **fail closed**: ガードレールの呼び出しの失敗・200 以外・不正な応答は、`guardrail check failed` で呼び出しを拒否します。理由は呼び出し元に返さず、ログに出します。
 
-ガードレールは同期的に呼ぶため、その応答時間がそのまま `tools/call`（と `resources/read`）の遅延に加わります。必要な側だけに `mode` で絞ってください。ガードレールは authz の内側で動き（拒否された呼び出しは送りません）、reverse（WebMCP）を含む全サーバーに掛かります。監査ログには、呼び出し元が送ったままの引数が（[`audit.redact`](audit-log.ja.md#秘密情報を伏せるauditredact) で伏せた上で）記録されます。
+ガードレールは同期的に呼ぶため、その応答時間がそのまま `tools/call`（と `resources/read`）の遅延に加わります。必要な側だけに `mode` で絞ってください。ガードレールは authz の内側で動き（拒否された呼び出しは送りません）、reverse（WebMCP）を含む全サーバーに掛かります。監査ログには、呼び出し元が送ったままの引数が（[`audit.redact`](audit-log_ja.md#秘密情報を伏せるauditredact) で伏せた上で）記録されます。
 
 ## AWS Bedrock Guardrails のサイドカー（`manifold guardrail bedrock`）
 

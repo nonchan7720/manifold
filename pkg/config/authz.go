@@ -61,7 +61,7 @@ func (f AuthzInputHeaderField) IsRequired() bool {
 }
 
 // AuthzDecisionPath is the OPA data path queried for each decision kind (see
-// docs/design/opa-tool-authorization-plan.ja.md「動作」).
+// docs/design/opa-tool-authorization-plan_ja.md「動作」).
 type AuthzDecisionPath struct {
 	List    string `mapstructure:"list"`
 	Call    string `mapstructure:"call"`

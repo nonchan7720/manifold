@@ -18,15 +18,15 @@ mcpServers:
     baseURL: https://example.com
 ```
 
-`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。フィールドの一覧は [`mcpServers.<name>`](configuration.ja.md#mcpserversname) を参照してください。
+`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
 
-生成されるツールを起動前に確認したい場合や、spec を取得せずにコミット済みのファイルから起動したい場合は、[静的ツールカタログ](openapi-cli.ja.md)を参照してください。API への認証は[認証](authentication.ja.md)を参照してください。
+生成されるツールを起動前に確認したい場合や、spec を取得せずにコミット済みのファイルから起動したい場合は、[静的ツールカタログ](openapi-cli_ja.md)を参照してください。API への認証は[認証](authentication_ja.md)を参照してください。
 
 ## operation からツールへの変換
 
 operation 1 つが MCP ツール 1 つになります。ツール名は `operationId` を小文字にしたものです（`getPetById` → `getpetbyid`）。`operationId` が無い operation は、`<method>_<path>` 形式の名前（例: `get__pets_{id}`）になります。
 
-ファイルの引数とバイナリのレスポンスの扱いは、[ファイル入力とバイナリレスポンス](files.ja.md)を参照してください。
+ファイルの引数とバイナリのレスポンスの扱いは、[ファイル入力とバイナリレスポンス](files_ja.md)を参照してください。
 
 ### パラメータ名とリクエストボディ
 
@@ -99,7 +99,7 @@ prompts:
         content: "Summarize the pet {{.petId}}.{{if .tone}} Tone: {{.tone}}.{{end}}"
 ```
 
-`content` は Go の [`text/template`](https://pkg.go.dev/text/template) で、引数を名前で参照します（`-` を含む名前は `{{index . "pet-id"}}`）。必須引数が無い場合は invalid params エラーになり、省略された任意引数は空文字列に展開されます。`authz` はツールと同じ判定でこれらの prompts にも掛かります（[input / data の契約](authorization.ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。
+`content` は Go の [`text/template`](https://pkg.go.dev/text/template) で、引数を名前で参照します（`-` を含む名前は `{{index . "pet-id"}}`）。必須引数が無い場合は invalid params エラーになり、省略された任意引数は空文字列に展開されます。`authz` はツールと同じ判定でこれらの prompts にも掛かります（[input / data の契約](authorization_ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。
 
 ## spec の定期的な再取得（`gateway.specRefresh`）
 
@@ -115,7 +115,7 @@ gateway:
 
 ### リフレッシュ時の破壊的変更の検出
 
-再取得した spec が現在提供中のものと異なる場合、ツールを入れ替える前に [`openapi diff`](openapi-cli.ja.md#破壊的変更の検出openapi-diff) と同じ [oasdiff](https://github.com/oasdiff/oasdiff) のチェックで両者を比較します。
+再取得した spec が現在提供中のものと異なる場合、ツールを入れ替える前に [`openapi diff`](openapi-cli_ja.md#破壊的変更の検出openapi-diff) と同じ [oasdiff](https://github.com/oasdiff/oasdiff) のチェックで両者を比較します。
 
 - **ログ**: サーバー名と `error` / `warning` / `info` ごとの件数を含むサマリーを 1 行出力します。破壊的変更（`error` または `warning`）があれば `WARN`、なければ `INFO` レベルです。あわせて破壊的変更ごとに `level`・`id`・`operation`・影響を受ける `tool`・`message` を含む `WARN` ログを 1 行ずつ出力します。
 - **メトリクス**: OpenTelemetry のカウンター `manifold.openapi.spec_refresh.changes`（属性 `server`、`level` = `error` / `warning` / `info`）を検出した変更 1 件ごとに加算します。
@@ -164,4 +164,4 @@ roleRef:
 
 起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。以後は通常どおり `specRefreshInterval` / `gateway.specRefresh.interval` の間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。
 
-`tools.file` には、この挙動は適用されません。生成物ファイルが古い・読めない場合は、起動が失敗します（[生成物ファイル](openapi-cli.ja.md#生成物ファイルtoolsfile)を参照）。
+`tools.file` には、この挙動は適用されません。生成物ファイルが古い・読めない場合は、起動が失敗します（[生成物ファイル](openapi-cli_ja.md#生成物ファイルtoolsfile)を参照）。
