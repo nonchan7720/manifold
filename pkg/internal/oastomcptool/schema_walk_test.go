@@ -363,3 +363,28 @@ func TestNewFormParameter_ArrayOfAllOfWrappedFiles_IsFile(t *testing.T) {
 		})
 	}
 }
+
+// ファイルの配列の配列（二次元配列）は、外側の配列をファイルの配列にしない（公開スキーマでも外側は
+// ファイル入力ではない）。
+func TestNewFormParameter_ArrayOfFileArrays_OuterIsNotFile(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	for name, elem := range map[string]*openapi3.Schema{
+		"direct":  file,
+		"wrapped": {AllOf: openapi3.SchemaRefs{{Value: file}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := &openapi3.Schema{
+				Type:  &openapi3.Types{"array"},
+				Items: &openapi3.SchemaRef{Value: elem},
+			}
+			grid := &openapi3.Schema{
+				Type:  &openapi3.Types{"array"},
+				Items: &openapi3.SchemaRef{Value: inner},
+			}
+
+			require.False(t, publishedIsFile(buildFormPropertySchema(grid)))
+			require.False(t, newFormParameter(grid).isFile)
+			require.True(t, newFormParameter(inner).isFile)
+		})
+	}
+}

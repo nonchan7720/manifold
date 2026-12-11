@@ -363,9 +363,11 @@ func newFormParameterVisited(
 	if schema.Items != nil && schema.Items.Value != nil {
 		items := newFormParameterVisited(schema.Items.Value, visited)
 		maps.Copy(fp.parameters, items.parameters)
-		// 要素がファイル入力なら、配列はファイルの配列として扱う（schemaIsBinary は要素自身の
-		// format しか見ないので、allOf で包まれた要素はここで反映する。公開スキーマと同じ判定）。
-		if items.isFile {
+		// 要素が単一のファイルなら、配列はファイルの配列として扱う。schemaIsBinary は要素自身の
+		// format しか見ないので、allOf で包まれた要素はここで併合して見る。公開スキーマ
+		// （buildFormPropertySchemaVisited）と同じく、併合後の format: binary で判定する。
+		// items.isFile は使わない: 要素がファイルの配列（二次元配列）のときも true になるため。
+		if elem := schema.Items.Value; len(elem.AllOf) > 0 && mergeAllOf(elem).Format == "binary" {
 			fp.isFile = true
 		}
 		if items.discriminatorProperty != "" {
