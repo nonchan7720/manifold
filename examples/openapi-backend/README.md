@@ -36,7 +36,7 @@ claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
   --header "Authorization: Bearer dummy"
 ```
 
-Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified and is passed on to the backend, so any value works here.
+Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified. This example sets no `authValue`, so the token is passed on to the Petstore API as it is, and any value works here.
 
 Then ask something like *"Find available pets in the petstore"*.
 

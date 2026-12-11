@@ -29,6 +29,7 @@ oauth:
     enabled: true
     allowedOrigins:
       - https://client-a.example.com
+      - https://client-b.example.com
     cacheTTL: 1h
     maxDocumentSize: 65536
 ```
@@ -37,6 +38,7 @@ When enabled, `/.well-known/oauth-authorization-server/mcp/{server_name}` advert
 
 - `https` scheme, a host name that is neither an IP literal nor `localhost`, a path other than `/`, and no fragment or userinfo
 - its origin is in `allowedOrigins` (when that list is non-empty)
+- its host resolves to a public address: a host that resolves to a private, loopback or link-local IP is refused, and `SKIP_SECURE_CLIENT` does not lift this
 - the response is `200` with `Content-Type: application/json`, no larger than `maxDocumentSize`, and reached without following a redirect
 - the document's `client_id` equals the requested `client_id` byte for byte (no normalization)
 - `redirect_uris` is non-empty and every entry either uses `https`, or uses `http` with a loopback host (`localhost`, `127.0.0.1` or `[::1]`; any port)
@@ -85,7 +87,7 @@ mcpServers:
 
 `clients` is a list rather than a map keyed by the downstream `client_id`, because the configuration loader lower-cases map keys and splits them on `.` — neither of which a CIMD URL or a DCR-issued `client_id` survives. Keeping the value in `downstreamClientID` preserves it byte for byte.
 
-The mapping doubles as a whitelist: with `unknownClient: reject` (the default once `clients` is set), a downstream client without a mapping is refused with `invalid_client`, and the rejected `client_id`, client name, and server name are logged for auditing. Manifold never skips the upstream redirect, so consent is always decided upstream.
+The mapping doubles as a whitelist: with `unknownClient: reject` (the default once `clients` has at least one entry; with an empty `clients` the default is `default`, so set `unknownClient: reject` explicitly to refuse every client), a downstream client without a mapping is refused with `invalid_client`, and the rejected `client_id`, client name, and server name are logged for auditing. Manifold never skips the upstream redirect, so consent is always decided upstream.
 
 Independently of `clients` and `unknownClient`, a client registered through DCR may only use the MCP server it registered with, while a CIMD client stays usable across servers (see the [design document](design/dcr-client-server-binding.md)).
 

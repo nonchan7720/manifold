@@ -28,7 +28,7 @@ The HTTP endpoints exposed by Manifold.
 
 | Method | Path                   | Description                                                           |
 | ------ | ---------------------- | --------------------------------------------------------------------- |
-| `GET`  | `/media/download/{id}` | Download stored content (only when `storage.hostURL` is set)          |
+| `GET`  | `/media/download/{id}` | Download stored content (only when `storage.type: s3`) |
 | `GET`  | `/healthz`             | Liveness probe. Always `200` |
 | `GET`  | `/readyz`              | Readiness probe. `200`, or `503` once graceful shutdown has started |
 | `GET`  | `/metrics`             | Prometheus metrics (only when `telemetry.metrics.exporterType: pull`) |

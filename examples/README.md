@@ -52,7 +52,7 @@ claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
   --header "Authorization: Bearer dummy"
 ```
 
-Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified and is passed on to the backend, so any value works here.
+Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified, so any value works here. The Petstore example (an OpenAPI backend) passes it on to the API; which other backends receive it is covered in [Authentication](../docs/authentication.md).
 
 Or list the registered servers:
 

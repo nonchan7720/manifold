@@ -29,6 +29,7 @@ oauth:
     enabled: true
     allowedOrigins:
       - https://client-a.example.com
+      - https://client-b.example.com
     cacheTTL: 1h
     maxDocumentSize: 65536
 ```
@@ -85,7 +86,7 @@ mcpServers:
 
 `clients` を下流 `client_id` をキーにした map ではなくリストにしているのは、設定ローダーが map のキーを小文字化し、さらに `.` で分割してしまうためです。CIMD の URL も DCR が発行する `client_id` もそのままでは残らないので、値の位置（`downstreamClientID`）に置いて 1 バイトも変えずに保持しています。
 
-このマッピングは whitelist も兼ねます。`unknownClient: reject`（`clients` を指定した時点での既定値）では、マッピングの無い下流クライアントは `invalid_client` で拒否され、拒否した `client_id` ・クライアント名・サーバー名が監査用にログへ出力されます。Manifold が上流へのリダイレクトを省略する経路は無く、同意の判断は常に上流で行われます。
+このマッピングは whitelist も兼ねます。`unknownClient: reject`（`clients` に 1 件以上あるときの既定値。`clients` が空のときの既定値は `default` なので、すべてのクライアントを拒否するには `unknownClient: reject` を明示します）では、マッピングの無い下流クライアントは `invalid_client` で拒否され、拒否した `client_id` ・クライアント名・サーバー名が監査用にログへ出力されます。Manifold が上流へのリダイレクトを省略する経路は無く、同意の判断は常に上流で行われます。
 
 `clients` / `unknownClient` とは独立に、DCR で登録したクライアントは登録元の MCP サーバーでしか使えません（CIMD クライアントは横断して使えます）。詳細は[設計ドキュメント](design/dcr-client-server-binding_ja.md)を参照してください。
 

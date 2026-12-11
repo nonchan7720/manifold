@@ -38,7 +38,7 @@ manifold gateway
 
 ## Try it
 
-`x-user-id` / `x-user-groups` stand in for the headers a fronting proxy would inject after authenticating the caller (see the root README's prerequisites — Manifold trusts them as-is).
+`x-user-id` / `x-user-groups` stand in for the headers a fronting proxy would inject after authenticating the caller (see [Prerequisites](../../docs/authorization.md#prerequisites) — Manifold trusts them as-is).
 
 `/mcp/{name}` also requires an `Authorization: Bearer <token>` header; Manifold's pass-through JWT middleware only checks that it is present and forwards it to the upstream API without verifying it. The Petstore backend doesn't require authentication, so any value works here.
 
@@ -161,4 +161,4 @@ curl -s http://localhost:9999/mcp/petstore \
 
 Replace `policy.rego` / `data.json` with your own, keeping the `allow`, `allowed_tools`, and `allow_catalog` rule names (or point `authz.decisionPath` at different ones). For production, prefer distributing `data.json` and `policy.rego` as an OPA [bundle](https://www.openpolicyagent.org/docs/management-bundles) served over HTTP rather than mounting local files, and enable OPA's [decision log](https://www.openpolicyagent.org/docs/management-decision-logs) for an audit trail of every `allow` / `allowed_tools` / `allow_catalog` query.
 
-Once bundles come from a real server, a fetch failure doesn't stop enforcement — OPA keeps deciding with the last bundle it activated. Only the case where OPA has never activated a bundle since startup denies everything (`data` stays empty). Watch for that with the Health API's `bundles=true` check (see the root README's "Operating recommendations").
+Once bundles come from a real server, a fetch failure doesn't stop enforcement — OPA keeps deciding with the last bundle it activated. Only the case where OPA has never activated a bundle since startup denies everything (`data` stays empty). Watch for that with the Health API's `bundles=true` check (see [Operating recommendations](../../docs/authorization.md#operating-recommendations)).

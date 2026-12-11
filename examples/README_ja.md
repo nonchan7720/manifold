@@ -52,7 +52,7 @@ claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
   --header "Authorization: Bearer dummy"
 ```
 
-`/mcp/{server_name}` へのリクエストには Bearer トークンが必要です。`auth.jwt` を設定していなければ値は検証されず、そのままバックエンドへ渡されるので、ここでは任意の値で構いません。
+`/mcp/{server_name}` へのリクエストには Bearer トークンが必要です。`auth.jwt` を設定していなければ値は検証されないので、ここでは任意の値で構いません。Petstore の例（OpenAPI バックエンド）ではそのまま API へ渡されます。ほかの種類のバックエンドに渡るかどうかは[認証](../docs/authentication_ja.md)を参照してください。
 
 登録済みサーバーの一覧は次で確認できます:
 

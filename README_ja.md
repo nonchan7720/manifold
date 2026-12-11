@@ -99,7 +99,7 @@ docker run -p 9999:9999 \
 
 ### 4. クライアントを接続する
 
-各サーバーは `/mcp/{server_name}` で Streamable HTTP として提供されます。ここへのリクエストには Bearer トークンが必要です。既定では、Manifold はトークンがあることだけを確認し、そのままバックエンドへ渡します。Petstore API は認証が不要なので、任意の値で構いません。たとえば [Claude Code](https://claude.com/claude-code) の場合は次のとおりです。
+各サーバーは `/mcp/{server_name}` で Streamable HTTP として提供されます。ここへのリクエストには Bearer トークンが必要です（WebMCP の `transport: reverse` サーバーは例外です。[認証](docs/authentication_ja.md)を参照）。既定では、Manifold はトークンがあることだけを確認し、この例のような OpenAPI バックエンドにはそのまま渡します。Petstore API は認証が不要なので、任意の値で構いません。たとえば [Claude Code](https://claude.com/claude-code) の場合は次のとおりです。
 
 ```bash
 claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \

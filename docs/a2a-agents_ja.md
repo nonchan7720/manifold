@@ -95,7 +95,7 @@ A2A エージェント（[A2A エージェントへの接続](#a2a-エージェ�
 
 | フィールド      | 型                | 説明                                                       |
 | --------------- | ----------------- | ---------------------------------------------------------- |
-| `description`   | string            | 呼び出し元エージェントへの指示文（**必須**）。各スキルのツール description の先頭に付き、`/mcp/list` でも返される |
+| `description`   | string            | 呼び出し元エージェントへの指示文（**必須**）。`tools/list` で各スキルのツール description の先頭に付く。`/mcp/list` では返されない（そこに載るのはサービスで、説明はサービス自身の `description`） |
 | `url`           | string            | Agent Card を取得するベース URL（**必須**）。メッセージは Card に書かれたエンドポイントへ送られる |
 | `agentCardPath` | string            | `url` からの Agent Card のパス（既定 `/.well-known/agent-card.json`） |
 | `headers`       | map[string]string | Agent Card 取得とメッセージ送信に追加するヘッダー          |

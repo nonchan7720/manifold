@@ -10,7 +10,7 @@ mcpServers:
     description: Swagger Petstore
     spec: https://petstore3.swagger.io/api/v3/openapi.json
     tools:
-      include: ["get*", "find*", "addpet"]
+      include: ["get*", "find*", "addpet", "listDocuments"]
       exclude: ["*inventory*"]
       overrides:
         getpetbyid:

@@ -128,7 +128,7 @@ Stores content included in OpenAPI/Swagger tool responses (images, binaries, etc
 | Field          | Type   | Description                                                                                |
 | -------------- | ------ | ------------------------------------------------------------------------------------------ |
 | `type`         | string | Storage type. Currently only `s3` is supported                                             |
-| `hostURL`      | string | Host for download URLs (when set, content is served via Manifold's `/media/download/{id}`) |
+| `hostURL`      | string | Host for download URLs. When set, resource links point at Manifold's `/media/download/{id}` on this host; when unset, they are pre-signed S3 URLs |
 | `s3.bucket`    | string | S3 bucket name (required when `type: s3`)                                                  |
 | `s3.keyPrefix` | string | S3 object key prefix (required when `type: s3`)                                            |
 

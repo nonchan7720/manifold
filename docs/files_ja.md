@@ -128,7 +128,7 @@ OpenAPI/Swagger ツールのレスポンスに含まれるコンテンツ（画�
 | フィールド     | 型     | 説明                                                                         |
 | -------------- | ------ | ---------------------------------------------------------------------------- |
 | `type`         | string | ストレージ種別。現在は `s3` のみ対応                                          |
-| `hostURL`      | string | ダウンロード URL のホスト（設定時は Manifold の `/media/download/{id}` で配信） |
+| `hostURL`      | string | ダウンロード URL のホスト。設定すると、リソースリンクはこのホストの Manifold の `/media/download/{id}` を指す。未設定のときは S3 の署名付き URL になる |
 | `s3.bucket`    | string | S3 バケット名（`type: s3` の場合必須）                                        |
 | `s3.keyPrefix` | string | S3 オブジェクトキーのプレフィックス（`type: s3` の場合必須）                  |
 

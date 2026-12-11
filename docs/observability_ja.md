@@ -20,6 +20,7 @@ OpenTelemetry によるトレース・メトリクス・ログの出力設定で
 ```yaml
 telemetry:
   trace:
+    enabled: true
     http:
       url: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT}
       headers: ${OTEL_EXPORTER_OTLP_HEADERS_JSON}

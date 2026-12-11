@@ -20,6 +20,7 @@ For the `http` / `grpc` exporters, specify `addr` (host:port) or `url`, plus an 
 ```yaml
 telemetry:
   trace:
+    enabled: true
     http:
       url: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT}
       headers: ${OTEL_EXPORTER_OTLP_HEADERS_JSON}

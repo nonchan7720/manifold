@@ -30,7 +30,7 @@ File arguments and binary responses are covered in [File inputs and binary respo
 
 ### Parameter names and request bodies
 
-- **Names containing `[` or `]`**: MCP input schema property names cannot contain `[` or `]` (a name that does not match `^[a-zA-Z0-9_.-]{1,64}$` can make a client reject the whole tool list), so parameter names and request body property names are exposed with `[` replaced by `_` and `]` removed (`ids[]` → `ids_`, `filter[status]` → `filter_status`). The original name is restored when the request is sent upstream. This applies to both OpenAPI 3.x and Swagger 2.x: path / query / form parameters and JSON body properties, including nested objects.
+- **Names containing `[` or `]`**: MCP input schema property names cannot contain `[` or `]` (a name that does not match `^[a-zA-Z0-9_.-]{1,64}$` can make a client reject the whole tool list), so parameter names and request body property names are exposed with `[` replaced by `_` and `]` removed (`ids[]` → `ids_`, `filter[status]` → `filter_status`). The original name is restored when the request is sent upstream. If two names of one operation convert to the same name (`filter[status]` next to `filter_status`), they collapse into a single property and only one of the original names is sent upstream. This applies to both OpenAPI 3.x and Swagger 2.x: path / query / form parameters and JSON body properties, including nested objects.
 - **Request bodies on GET / DELETE**: when the spec defines a request body (`requestBody` in OpenAPI 3.x, `in: body` / `in: formData` in Swagger 2.x), it appears in the input schema regardless of the method and is sent when the caller passes a value. On GET / DELETE, no body and no `Content-Type` are sent when no value is passed.
 - **Swagger 2.x `in: formData` arrays** are sent according to `collectionFormat`: the default `csv` joins values as `a,b`, `ssv` with a space, `tsv` with a tab, `pipes` with `|`, and `multi` repeats the field once per element.
 
@@ -162,6 +162,6 @@ roleRef:
 
 ## When the spec cannot be loaded at startup
 
-If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. `specRefreshInterval` / `gateway.specRefresh.interval` keeps retrying on the usual schedule, and the tools appear once the spec becomes fetchable.
+If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When a refresh interval is set (`specRefreshInterval` / `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. Without an interval nothing is retried: restart the gateway once the spec is available.
 
 This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).

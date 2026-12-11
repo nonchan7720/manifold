@@ -95,7 +95,7 @@ A2A agents attached to a service (see [Attaching agents to a service](#attaching
 
 | Field           | Type              | Description                                                          |
 | --------------- | ----------------- | -------------------------------------------------------------------- |
-| `description`   | string            | Instruction for the calling agent (**required**). Prepended to every skill's tool description and returned by `/mcp/list` |
+| `description`   | string            | Instruction for the calling agent (**required**). Prepended to every skill's tool description in `tools/list`. `/mcp/list` does not return it: the entry there is the service, with the service's own `description` |
 | `url`           | string            | Base URL the Agent Card is resolved from (**required**). Messages go to the endpoint declared in the card |
 | `agentCardPath` | string            | Agent Card path relative to `url` (default `/.well-known/agent-card.json`) |
 | `headers`       | map[string]string | Extra headers added to Agent Card and message requests               |

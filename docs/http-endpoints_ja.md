@@ -28,7 +28,7 @@ Manifold が公開する HTTP エンドポイントの一覧です。
 
 | メソッド | パス                   | 説明                                                          |
 | -------- | ---------------------- | ------------------------------------------------------------- |
-| `GET`    | `/media/download/{id}` | ストレージ保存コンテンツのダウンロード（`storage.hostURL` 設定時のみ） |
+| `GET`    | `/media/download/{id}` | ストレージ保存コンテンツのダウンロード（`storage.type: s3` のときのみ） |
 | `GET`    | `/healthz`             | Liveness プローブ。常に `200` |
 | `GET`    | `/readyz`              | Readiness プローブ。`200`、グレースフルシャットダウン開始後は `503` |
 | `GET`    | `/metrics`             | Prometheus メトリクス（`telemetry.metrics.exporterType: pull` 時のみ） |
