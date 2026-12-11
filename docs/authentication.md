@@ -6,7 +6,7 @@ Authentication in Manifold has two sides, and they are configured independently.
 
 | Side | Default | Settings |
 | ---- | ------- | -------- |
-| MCP client → Manifold | Manifold only checks that a request to `/mcp/<name>` carries a Bearer token, and passes it on to the backend | [`auth.jwt`](#verifying-client-jwts-at-the-gateway-authjwt) to verify the token at the gateway. The built-in OAuth 2.1 server issues tokens to downstream clients (see [Downstream client registration](oauth-clients.md)) |
+| MCP client → Manifold | Manifold only checks that a request to `/mcp/<name>` carries a Bearer token (a request without one gets `401`), and passes it on to the backend | [`auth.jwt`](#verifying-client-jwts-at-the-gateway-authjwt) to verify the token at the gateway. The built-in OAuth 2.1 server issues tokens to downstream clients (see [Downstream client registration](oauth-clients.md)) |
 | Manifold → backend | The caller's token is passed through | One of [`authValue`](#static-header-authvalue), [`oauth2`](#oauth-20-oauth2), [`tokenExchange`](#api-key-token-exchange-tokenexchange), [`googleServiceAccount`](#google-service-account-googleserviceaccount) |
 
 To decide which tools an authenticated caller may use, see [Tool authorization](authorization.md).

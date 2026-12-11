@@ -99,13 +99,14 @@ docker run -p 9999:9999 \
 
 ### 4. Connect a client
 
-Each server is served over Streamable HTTP at `/mcp/{server_name}`. With [Claude Code](https://claude.com/claude-code), for example:
+Each server is served over Streamable HTTP at `/mcp/{server_name}`. Every request to it must carry a Bearer token. By default Manifold only checks that the token is present and passes it on to the backend, so for the Petstore API, which needs no authentication, any value works. With [Claude Code](https://claude.com/claude-code), for example:
 
 ```bash
-claude mcp add --transport http petstore http://localhost:9999/mcp/petstore
+claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
+  --header "Authorization: Bearer dummy"
 ```
 
-List the registered servers with:
+To authenticate against a real backend, see [Authentication](docs/authentication.md). List the registered servers with:
 
 ```bash
 curl http://localhost:9999/mcp/list

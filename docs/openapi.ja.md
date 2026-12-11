@@ -6,8 +6,6 @@ OpenAPI 3.x / Swagger 2.x の spec から MCP ツールを自動生成し、ツ�
 
 ## OpenAPI / Swagger バックエンドへの接続
 
-OpenAPI 仕様から MCP ツールを自動生成します。
-
 ```yaml
 gateway:
   port: 9999
@@ -134,7 +132,7 @@ gateway:
 
 ## ConfigMap から `spec` を読む
 
-`spec: configmap://<namespace>/<name>/<key>` は、Kubernetes の ConfigMap の `data[<key>]` から spec を取得します（in-cluster の Kubernetes API を `client-go` で呼び出す。別途 kubeconfig の設定は不要）。ゲートウェイの ServiceAccount には、その ConfigMap への `get` 権限（RBAC）が必要です。
+`spec: configmap://<namespace>/<name>/<key>` は、Kubernetes の ConfigMap の `data[<key>]` から spec を取得します（in-cluster の Kubernetes API を `client-go` で呼び出します。別途 kubeconfig の設定は不要です）。ゲートウェイの ServiceAccount には、その ConfigMap への `get` 権限（RBAC）が必要です。
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -162,4 +160,8 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ```
 
-起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーはゲートウェイ全体を起動失敗させることなく、ツール 0 件・サーバー名とエラーを含む警告ログで起動します。以後は通常どおり `specRefreshInterval` / `gateway.specRefresh.interval` の間隔で再取得を試み、spec が取得できるようになった時点でツールが反映されます。`tools.file` にはこの挙動は適用されません。生成物ファイルが古い・読めない場合は従来どおり起動が失敗します（後述）。
+## 起動時に spec を読み込めなかった場合
+
+起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。以後は通常どおり `specRefreshInterval` / `gateway.specRefresh.interval` の間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。
+
+`tools.file` には、この挙動は適用されません。生成物ファイルが古い・読めない場合は、起動が失敗します（[生成物ファイル](openapi-cli.ja.md#生成物ファイルtoolsfile)を参照）。

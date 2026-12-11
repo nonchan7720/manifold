@@ -2,7 +2,9 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](guardrails.md)
 
-ガードレールは、authz と同じくゲートウェイを通る `tools/call` を検査します。引数はバックエンドへ送る前（`pre_call`）、結果のテキストは呼び出し元へ返す前（`post_call`）に検査します。`mode` に `resource_read` を指定すると、`resources/read` の結果も検査します。ガードレールの API には標準化された仕様が無いため、Manifold は [LiteLLM の Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api) の形で呼び出します。LiteLLM 向けに作られたガードレールのサービスはそのまま使え、AWS Bedrock Guardrails は同梱のサイドカー（後述）を挟んで使います。
+ガードレールは、authz と同じくゲートウェイを通る `tools/call` を検査します。引数はバックエンドへ送る前（`pre_call`）、結果のテキストは呼び出し元へ返す前（`post_call`）に検査します。`mode` に `resource_read` を指定すると、`resources/read` の結果も検査します。ガードレールの API には標準化された仕様が無いため、Manifold は [LiteLLM の Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api) の形で呼び出します。LiteLLM 向けに作られたガードレールのサービスはそのまま使え、AWS Bedrock Guardrails は、[同梱のサイドカー](#aws-bedrock-guardrails-のサイドカーmanifold-guardrail-bedrock)を挟んで使います。
+
+## 設定
 
 ```yaml
 guardrail:
@@ -16,6 +18,8 @@ guardrail:
     enabled: true             # デフォルト false（ファイルは検査せずに通す）
     maxBytes: 8388608         # 1回の呼び出しで送るファイルの合計の上限（デフォルト 8MiB）
 ```
+
+## 検査の流れ
 
 Manifold は `{"texts": [...], "input_type": "request" | "response", ...}` を POST し、`additional_provider_specific_params` に `server`・`service`・`method`（`tools/call` または `resources/read`）と、`tools/call` では `tool`、`resources/read` では `uri` を渡します。
 

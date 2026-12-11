@@ -87,4 +87,4 @@ spec:
         threshold: "100"
 ```
 
-KEDA treats `threshold` as a per-replica target, so the desired replica count is the query value divided by it. Adjust the label selector (`job`) to your scrape config, and see "Running on Kubernetes / multiple replicas" below for what multiple replicas require.
+KEDA treats `threshold` as a per-replica target, so the desired replica count is the query value divided by it. Adjust the label selector (`job`) to your scrape config, and see [Running on Kubernetes / multiple replicas](kubernetes.md) for what multiple replicas require.

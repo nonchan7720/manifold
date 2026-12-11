@@ -30,8 +30,11 @@ curl http://localhost:9999/mcp/list?tools=true
 Connect from Claude Code and call a skill:
 
 ```bash
-claude mcp add --transport http translator http://localhost:9999/mcp/translator
+claude mcp add --transport http translator http://localhost:9999/mcp/translator \
+  --header "Authorization: Bearer dummy"
 ```
+
+Requests to `/mcp/{server_name}` must carry a Bearer token. Without `auth.jwt` the value is not verified and is passed on to the backend, so any value works here.
 
 A call looks like this (tool name = skill id):
 

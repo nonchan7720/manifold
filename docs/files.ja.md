@@ -6,7 +6,37 @@
 
 ## バイナリのフィールドとレスポンス
 
-`multipart/form-data`・`application/x-www-form-urlencoded`・`application/json` のリクエストボディ内で `format: binary` のプロパティ（Swagger 2 では `type: file` の form パラメータと、`in: body` スキーマ内の `format: binary` のフィールド。ネストした object・配列・`$ref`・`allOf` を含む）は、単なる文字列としては公開されない。文字列（base64 の内容、またはファイルを取得する URL）か、入力元を明示するオブジェクト（`url` / `base64` / `text` / `content` のいずれか 1 つと、任意の `filename` / `contentType`）を受け付ける `oneOf` になり、クライアントがファイル入力と判別できるよう `_meta.manifold.file: true` が付く。成功レスポンスがバイナリ（`image/png` や `application/octet-stream` など）の operation は `binaryResponse: true` になり、実行時のレスポンスはバイナリとして扱われ、`storage` を設定していれば resource link として返される（[`storage`](#バイナリの保存とリソースリンクstorage) 参照）。バイナリとして扱うのは、成功（2xx）かつ実際の `Content-Type` がテキスト系でないレスポンスだけで、`binaryResponse: true` のツールでもエラーレスポンス・3xx・テキスト/JSON/XML/YAML（`+json` / `+xml` を含む）のボディはそのまま返す。アップロード 1 つとダウンロード 1 つを持つ spec から生成した例:
+### ファイルの入力
+
+リクエストボディの中の `format: binary` のプロパティは、単なる文字列ではなく、ファイル入力として公開します。
+
+- **対象**: `multipart/form-data`・`application/x-www-form-urlencoded`・`application/json` のリクエストボディの中の、`format: binary` のプロパティです。Swagger 2 では、`type: file` の form パラメータと、`in: body` スキーマの中の `format: binary` のフィールドが対象です。ネストした object・配列・`$ref`・`allOf` の中も対象になります。
+- **受け付ける値**: プロパティは、次のどちらかを受け付ける `oneOf` になります。
+  - 文字列: base64 の内容、またはファイルを取得する URL
+  - 入力元を明示するオブジェクト: `url` / `base64` / `text` / `content` のいずれか 1 つと、任意の `filename` / `contentType`
+- **目印**: クライアントがファイル入力と判別できるよう、`_meta.manifold.file: true` が付きます。
+- **JSON のリクエストボディ**: バイナリのフィールドの値を同じ方法（base64・URL・明示オブジェクト）で解決し、base64 にして上流 API へ送ります。
+
+URL として指定できる範囲は、[`fileFetch`](#url-からのファイルの取得filefetch) で制御します。
+
+### バイナリのレスポンス
+
+成功レスポンスがバイナリ（`image/png` や `application/octet-stream` など）の operation は、`binaryResponse: true` になります。実行時のレスポンスはバイナリとして扱い、[`storage`](#バイナリの保存とリソースリンクstorage) を設定していれば、リソースリンクとして返します。
+
+バイナリとして扱うのは、成功（2xx）で、かつ実際の `Content-Type` がテキスト系でないレスポンスだけです。`binaryResponse: true` のツールでも、エラーレスポンス・3xx・テキスト / JSON / XML / YAML（`+json` / `+xml` を含む）のボディは、そのまま返します。
+
+### JSON レスポンスの中のバイナリのフィールド
+
+2xx の JSON レスポンスの中の `format: binary` のフィールドは、[`storage`](#バイナリの保存とリソースリンクstorage) を設定していればアップロードします。JSON の中の base64 の値をダウンロード URL に置き換え、アップロードしたフィールドごとにリソースリンクを結果に追加します。
+
+- Swagger 2 では、`format: binary` または `type: file` のフィールドが対象です。
+- ネストした object・配列の中も対象です。
+- OpenAPI 3.1 の `contentMediaType` があれば、それを Content-Type に使います。
+- `storage` が未設定の場合や、値が `null`・base64 としてデコードできない場合は、JSON をそのまま返します。
+
+### 生成されるツールの例
+
+アップロード 1 つとダウンロード 1 つを持つ spec から生成した例です。
 
 ```yaml
 tools:
@@ -55,18 +85,16 @@ tools:
       type: object
 ```
 
-JSON のリクエストボディでも、バイナリのフィールドの値は同じ方法（base64・URL・明示オブジェクト）で解決し、base64 にして上流 API へ送る。逆に、2xx の JSON レスポンス内の `format: binary` のフィールド（Swagger 2 では `format: binary` または `type: file`。ネストした object・配列も対象で、OpenAPI 3.1 の `contentMediaType` があればそれを Content-Type に使う）は、[`storage`](#バイナリの保存とリソースリンクstorage) を設定していればアップロードされ、JSON 内の base64 の値がダウンロード URL に置き換わり、アップロードしたフィールドごとに resource link が結果に追加される。`storage` 未設定時や、値が `null`・base64 としてデコードできない場合は JSON をそのまま返す。
-
 ## URL からのファイルの取得（`fileFetch`）
 
 OpenAPI/Swagger ツールのファイル入力フィールド（または A2A の `files[]`）に URL が渡された場合、Manifold が呼び出し元に代わってその URL からファイルをダウンロードします。SSRF 対策として、ダウンロードは 3 つの層で検査されます。
 
-- **スキーム**: `allowLocal` を設定しない限り `https://` のみ。
-- **接続先 IP**（接続ごとに DNS 解決後のアドレスで検査するため、内部アドレスに解決されるホスト名も対象）:
-  - ループバック、リンクローカル（`169.254.169.254` などクラウドのメタデータエンドポイントを含む）、未指定アドレス、`0.0.0.0/8`、マルチキャスト、ブロードキャストは**常に**拒否。
-  - プライベートレンジ（RFC 1918、`100.64.0.0/10`、`fc00::/7`）は既定で拒否。ただし環境変数 `SKIP_SECURE_CLIENT=true` が設定されていれば許可。Kubernetes 内では署名付き URL がクラスタ内サービス（ClusterIP）を指すのが普通で、レンジを列挙するのは現実的でないため、公式 Docker イメージはこれを設定しています。
-  - `deniedCIDRs` は `SKIP_SECURE_CLIENT` に関係なく常に拒否。
-- **ホスト**: `allowedHosts`（許可リスト）と `deniedHosts`（拒否リスト）。リクエスト前とリダイレクトの各ホップで検査。
+- **スキーム**: `allowLocal` を設定しない限り、`https://` だけを許可します。
+- **接続先 IP**: 接続ごとに、DNS 解決後のアドレスで検査します。そのため、内部アドレスに解決されるホスト名も対象になります。
+  - ループバック、リンクローカル（`169.254.169.254` などクラウドのメタデータエンドポイントを含む）、未指定アドレス、`0.0.0.0/8`、マルチキャスト、ブロードキャストは、**常に**拒否します。
+  - プライベートレンジ（RFC 1918、`100.64.0.0/10`、`fc00::/7`）は、既定で拒否します。ただし、環境変数 `SKIP_SECURE_CLIENT=true` が設定されていれば許可します。Kubernetes 内では、署名付き URL がクラスタ内サービス（ClusterIP）を指すのが普通で、レンジを列挙するのは現実的でないため、公式 Docker イメージはこれを設定しています。
+  - `deniedCIDRs` は、`SKIP_SECURE_CLIENT` に関係なく常に拒否します。
+- **ホスト**: `allowedHosts`（許可リスト）と `deniedHosts`（拒否リスト）で検査します。検査は、リクエストの前と、リダイレクトの各ホップで行います。
 
 `SKIP_SECURE_CLIENT` は、運用者が設定した上流 URL（OAuth の token/discovery エンドポイント）に対しては IP 検査をすべて外します。CIMD の `client_id` URL には影響せず、こちらはプライベートレンジの遮断を常に維持します。
 

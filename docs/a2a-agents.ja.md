@@ -22,11 +22,19 @@ agents:
       tokenURL: https://auth.example.com/token
 ```
 
-- `skills` は、Agent Card のスキルのうちツールにするものを絞ります。列挙したスキル ID だけを列挙した順に公開し、Card にない ID は警告ログを出して読み飛ばします（起動には影響しません）。`skills` を省略すると Card の全スキルを公開します。公開していないスキルは呼び出せません。`tools/call` は、Card にないスキルと同じ `unknown skill` エラーを返します。
+### Agent Card とスキル
+
 - Manifold は `url`（と `agentCardPath`。既定 `/.well-known/agent-card.json`）から **Agent Card**（v0.3・v1.0 の両形式）を取得し、メッセージは Card に書かれたエンドポイントへ送ります。`url` 自体をメッセージの送信先には使いません。Card は起動時に取得を試み（失敗しても警告ログのみ）、必要なら最初のリクエストで取り直し、以降はプロセスが終了するまでキャッシュします。
 - 公開対象の **スキル**（`skills` を設定しない限り Card の全スキル）が 1 つずつ MCP ツールになり、ツール名はスキル ID です。ツールの description は `description`（呼び出し元エージェントへの指示文）の後に、Card のスキル名・説明・タグ・例が続きます。`/mcp/list?tools=true` はスキルの一覧を返します。
+- `skills` は、Agent Card のスキルのうちツールにするものを絞ります。列挙したスキル ID だけを列挙した順に公開し、Card にない ID は警告ログを出して読み飛ばします（起動には影響しません）。`skills` を省略すると Card の全スキルを公開します。公開していないスキルは呼び出せません。`tools/call` は、Card にないスキルと同じ `unknown skill` エラーを返します。
+
+### スキルの呼び出し
+
 - `tools/call` の引数: `sessionId`（**必須**。呼び出し元エージェントのセッション ID で、A2A の `contextId` として転送）、`taskId`（任意。`input-required` の続きなどタスクを継続するとき）、および `message`（テキスト）・`data`（JSON オブジェクト。data パートとして送信）・`files`（各要素は OpenAPI のファイル入力と同じ書き方 — base64 文字列 / URL、または `{url|base64|text, filename, contentType}`。[バイナリのフィールドとレスポンス](files.ja.md#バイナリのフィールドとレスポンス) 参照）のうち 1 つ以上。message のテキストはそのまま送られ、選ばれたスキル ID はメッセージの `metadata.skillId` に入れます（A2A にはリクエスト単位でスキルを指定するフィールドがないため）。
 - 結果: text・data パートはテキスト content になり（data パートは `structuredContent` にも入ります。常に JSON オブジェクトで、オブジェクト 1 つならそのまま、配列または複数なら `{"items": [...]}`、スカラー 1 つならテキストのみ）、ファイル URL はリソースリンク、ファイルのバイト列は OpenAPI のバイナリレスポンスと同じ扱い（[`storage`](files.ja.md#バイナリの保存とリソースリンクstorage) 設定時はアップロードしてリソースリンク、未設定ならインライン）になります。`_meta.a2a` には `protocolVersion`・`contextId`・`taskId`・`state`（`completed`、`input-required` など）・`messageId`・`artifacts` の一覧が入ります。タスクが `failed` / `rejected` のときは `isError` の結果になります。
+
+### 認証・認可と制限
+
 - 認証（`authValue` / `oauth2` / `tokenExchange`）、`headers`、[ツール認可](authorization.ja.md)は `mcpServers` と同様に動作します。ポリシーへの入力は `server=<name>`、`service=<service.code、既定は name>`、`tool=<スキル ID>` です。
 - ストリーミング（`message/stream`）、タスクのポーリング、push 通知は使いません。すべての呼び出しはブロッキングの `message/send` です。
 
@@ -55,7 +63,7 @@ mcpServers:
 - 並び順は、サービス自身のツールが先、続いてエージェントが名前順、各エージェントのスキルは Card の順（`skills` を設定した場合はその順）です。`/mcp/list?tools=true` も同じ一覧を返します。ぶら下げたエージェントの `<agent>__` で始まらない名前の `tools/call` は、これまでどおりサービスへ渡ります。
 - 名前の衝突: ぶら下げたエージェントのツール名がサービス自身のツールと同じ場合（例: サービスに `translator__translate` というツールがあり、エージェント `translator` に `translate` スキルがある）、サービスのツールが優先されます。一覧には 1 つだけ載り、`tools/call` はサービスへ届き、エージェントの衝突したスキルは警告ログを出して一覧から外れます。解消するにはエージェントの名前を変えてください。
 - Agent Card を取得できないエージェントは、エラーログを出して `tools/list`（と `/mcp/list?tools=true`）から除外されます。サービス自身のツールと他のエージェントのツールは返り、Card は次のリクエストで取り直します。
-- これらのエージェントでは `oauth2` は使えません。OAuth のフローはサーバー単位で、RoundTripper が転送するのは呼び出し元のサーバー単位の上流トークンなので、エージェント個別の `oauth2` クライアント設定は黙って無視されてしまうためです。`authValue`・`tokenExchange`・`headers` を使うか、トップレベルの `agents` に書いてください。理由の詳細は `docs/design/service-agents.ja.md` を参照してください。
+- これらのエージェントでは `oauth2` は使えません。OAuth のフローはサーバー単位で、RoundTripper が転送するのは呼び出し元のサーバー単位の上流トークンなので、エージェント個別の `oauth2` クライアント設定は黙って無視されてしまうためです。`authValue`・`tokenExchange`・`headers` を使うか、トップレベルの `agents` に書いてください。理由の詳細は[設計ドキュメント](design/service-agents.ja.md)を参照してください。
 - `transport: reverse` では使えません（reverse のサーバーはユーザーごとに reverse ゲートウェイが解決します）。
 - [ツール認可](authorization.ja.md)には、サーバー名・そのサービスコード・組み立てたツール名（`server=<サーバー>`、`service=<サーバーの service.code>`、`tool=<agent>__<skill>`）が渡ります。そのため同じポリシーがサービス自身のツールとエージェントのスキルの両方に適用され、`tools/list` もそれに従って絞り込まれます。
 

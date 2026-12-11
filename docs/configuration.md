@@ -146,13 +146,13 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `spec`          | string            | Path, URL, or `configmap://<namespace>/<name>/<key>` reference to an OpenAPI/Swagger specification. Required for OpenAPI mode unless `tools.file` is set — the gateway never reads it then, but `manifold openapi generate`, `--check`, and `openapi tools --from-spec` need it |
 | `baseURL`       | string            | API base URL for OpenAPI mode. With `spec`, defaults to the spec's first `servers` entry (a relative one is resolved against the spec URL); config validation (and gateway startup) fails when that yields no absolute http(s) URL, so set `baseURL` explicitly when a local spec file has no `servers` or only relative ones such as `/api/v1` (behavior change in 1.19). Required with `tools.file` alone |
 | `headers`       | map[string]string | Extra headers added to API requests                                  |
-| `authValue`     | object            | Static authentication settings (`header`, `prefix`, `value`)         |
-| `oauth2`        | object            | OAuth 2.0 settings (see below)                                       |
-| `tokenExchange` | object            | Token Exchange settings (see below)                                  |
+| `authValue`     | object            | Static authentication settings (`header`, `prefix`, `value`; see [Authentication](authentication.md#static-header-authvalue))         |
+| `oauth2`        | object            | OAuth 2.0 settings (see [Authentication](authentication.md#oauth-20-oauth2))                                       |
+| `tokenExchange` | object            | Token Exchange settings (see [Authentication](authentication.md#api-key-token-exchange-tokenexchange))                                  |
 | `clientRegistration` | string | How Manifold registers with this upstream MCP server during OAuth auto-discovery (`http` transport): `dcr` or `cimd`. Unset: try CIMD first (when `cimdClientID` is set and the upstream supports it), otherwise DCR. When set, only that method is used with no fallback: `cimd` requires `cimdClientID` and fails discovery if no authorization server supports CIMD; `dcr` cannot be combined with `cimdClientID` and needs a `registration_endpoint`. Cannot be combined with `oauth2` |
 | `cimdClientID`  | string            | OAuth Client ID Metadata Document URL (`https://`) that Manifold presents to this upstream MCP server (`http` transport). Used instead of DCR when the upstream supports CIMD; cannot be combined with `oauth2`. See [docs/cimd/upstream-cimd.md](cimd/upstream-cimd.md) |
-| `googleServiceAccount` | object     | Google service account settings, OpenAPI mode and `http` transport only (see below) |
-| `auth.jwt`      | object            | Verify the client's Bearer JWT at the gateway (see below)            |
+| `googleServiceAccount` | object     | Google service account settings, OpenAPI mode and `http` transport only (see [Authentication](authentication.md#google-service-account-googleserviceaccount)) |
+| `auth.jwt`      | object            | Verify the client's Bearer JWT at the gateway (see [Authentication](authentication.md#verifying-client-jwts-at-the-gateway-authjwt))            |
 | `specRefreshInterval` | duration    | Per-server override of `gateway.specRefresh.interval`. `0` disables refreshing for this server |
 | `specRefreshRejectOn` | string      | Per-server override of `gateway.specRefresh.rejectOn` (`ERR`, `WARN`, `INFO`). `NONE` (or `""`) never rejects for this server |
 | `tools.file`    | string            | Path to a generated tools file (see [`mcpServers.<name>.tools`](openapi-cli.md#the-generated-file-toolsfile)). When set, the gateway starts from this file instead of fetching `spec` |

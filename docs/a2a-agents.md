@@ -22,11 +22,19 @@ agents:
       tokenURL: https://auth.example.com/token
 ```
 
-- `skills` limits which Agent Card skills become tools. Only the listed skill IDs are exposed, in the listed order; an ID that the card does not have is skipped with a warning log (startup is not affected). When `skills` is unset, every skill in the card is exposed. A skill that is not exposed cannot be called either: `tools/call` returns the same `unknown skill` error as for a skill the card does not have.
+### Agent Card and skills
+
 - Manifold resolves the **Agent Card** (v0.3 and v1.0 formats) from `url` (plus `agentCardPath`, default `/.well-known/agent-card.json`) and sends messages to the endpoint the card declares — `url` is never used as the message endpoint. The card is fetched at startup (a failure only logs a warning) and again on the first request if needed, then cached for the lifetime of the process.
 - Every exposed **skill** (all skills in the card unless `skills` is set) becomes one MCP tool named after the skill id. The tool description is `description` (the operator's instruction to the calling agent) followed by the skill's name, description, tags and examples from the card. `/mcp/list?tools=true` lists the skills.
+- `skills` limits which Agent Card skills become tools. Only the listed skill IDs are exposed, in the listed order; an ID that the card does not have is skipped with a warning log (startup is not affected). When `skills` is unset, every skill in the card is exposed. A skill that is not exposed cannot be called either: `tools/call` returns the same `unknown skill` error as for a skill the card does not have.
+
+### Calling a skill
+
 - `tools/call` arguments: `sessionId` (**required** — the calling agent's session id, forwarded as the A2A `contextId`), `taskId` (optional; continue a task, e.g. after `input-required`), and at least one of `message` (text), `data` (JSON object, sent as a data part) or `files` (each written like an OpenAPI file input — a base64 string / URL, or `{url|base64|text, filename, contentType}` — see [Binary fields and responses](files.md#binary-fields-and-responses)). The message text is sent as-is; the chosen skill id is passed in the message `metadata.skillId` since A2A has no per-request skill selector.
 - Results: text and data parts become text content (data parts are also returned as `structuredContent`, which is always a JSON object: a single object part as is, an array or several parts as `{"items": [...]}`, a lone scalar only as text), file URLs become resource links, and file bytes are handled like OpenAPI binary responses (uploaded to [`storage`](files.md#storing-binary-responses-storage) and returned as a resource link when configured, inline otherwise). `_meta.a2a` carries `protocolVersion`, `contextId`, `taskId`, `state` (e.g. `completed`, `input-required`), `messageId` and the `artifacts` list. A task in `failed` / `rejected` state is an `isError` result.
+
+### Authentication, authorization and limits
+
 - Authentication (`authValue` / `oauth2` / `tokenExchange`), `headers` and [tool authorization](authorization.md) work as for `mcpServers`; the policy input is `server=<name>`, `service=<service.code, default name>`, `tool=<skill id>`.
 - Streaming (`message/stream`), task polling and push notifications are not used; every call is a blocking `message/send`.
 
@@ -55,7 +63,7 @@ mcpServers:
 - Order: the service's own tools first, then the agents in name order, each agent's skills in card order (or in `skills` order when it is set). `/mcp/list?tools=true` returns the same list. A `tools/call` whose name does not start with an attached agent's `<agent>__` goes to the service as before.
 - Name collisions: if an attached agent's tool name equals one of the service's own tools (e.g. the service has a tool `translator__translate` and the agent `translator` has a skill `translate`), the service's tool wins. It is listed once, `tools/call` reaches the service, and the agent's colliding skill is dropped from the list with a warning log. Rename the agent to resolve it.
 - An agent whose Agent Card cannot be fetched is skipped from `tools/list` (and `/mcp/list?tools=true`) with an error log; the service's own tools and the other agents are still returned, and the card is fetched again on the next request.
-- `oauth2` is not available for these agents. The OAuth flow belongs to the server: the caller's per-server upstream token is what the round tripper forwards, so an agent's own `oauth2` client settings would be silently ignored. Use `authValue`, `tokenExchange` or `headers`, or configure the agent under the top-level `agents` directive. See `docs/design/service-agents.md` for the rationale.
+- `oauth2` is not available for these agents. The OAuth flow belongs to the server: the caller's per-server upstream token is what the round tripper forwards, so an agent's own `oauth2` client settings would be silently ignored. Use `authValue`, `tokenExchange` or `headers`, or configure the agent under the top-level `agents` directive. See the [design document](design/service-agents.md) for the rationale.
 - Not available on `transport: reverse` (those servers are resolved per user by the reverse gateway).
 - [Tool authorization](authorization.md) sees the server's name, its service code and the composed tool name: `server=<server>`, `service=<the server's service.code>`, `tool=<agent>__<skill>`. The same policy therefore governs the service's own tools and its agents' skills, and `tools/list` is filtered accordingly.
 

@@ -2,7 +2,9 @@
 
 [← Documentation](../README.md#documentation) · [日本語](guardrails.ja.md)
 
-A guardrail checks every `tools/call` on its way through the gateway, the way authz does: the arguments before they reach the backend (`pre_call`) and the text of the result before it reaches the caller (`post_call`). With `resource_read` in `mode`, it checks the results of `resources/read` as well. There is no standardized guardrail API, so Manifold speaks [LiteLLM's Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api): any guardrail service built for LiteLLM works as is, and AWS Bedrock Guardrails is used through the bundled sidecar (below).
+A guardrail checks every `tools/call` on its way through the gateway, the way authz does: the arguments before they reach the backend (`pre_call`) and the text of the result before it reaches the caller (`post_call`). With `resource_read` in `mode`, it checks the results of `resources/read` as well. There is no standardized guardrail API, so Manifold speaks [LiteLLM's Generic Guardrail API](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api): any guardrail service built for LiteLLM works as is, and AWS Bedrock Guardrails is used through the [bundled sidecar](#aws-bedrock-guardrails-sidecar-manifold-guardrail-bedrock).
+
+## Configuration
 
 ```yaml
 guardrail:
@@ -16,6 +18,8 @@ guardrail:
     enabled: true             # default false (files pass through unchecked)
     maxBytes: 8388608         # cap on the total size of the files of one call (default 8MiB)
 ```
+
+## How calls are checked
 
 Manifold POSTs `{"texts": [...], "input_type": "request" | "response", ...}` with `additional_provider_specific_params` carrying `server`, `service`, `method` (`tools/call` or `resources/read`) and, for `tools/call`, `tool` or, for `resources/read`, `uri`:
 

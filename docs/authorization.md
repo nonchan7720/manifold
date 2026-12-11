@@ -4,6 +4,8 @@
 
 Manifold can enforce which `server/tool` pairs a caller may use on `tools/call` and `tools/list`, delegating each decision to an external [OPA](https://www.openpolicyagent.org/) sidecar. Disabled by default (`authz.enabled: false`, preserving prior behavior); authentication, group resolution, and policy storage stay out of Manifold's scope — it trusts identity headers injected by an upstream layer and queries OPA for the decision.
 
+## Configuration
+
 ```yaml
 authz:
   enabled: true
@@ -37,10 +39,10 @@ authz:
 | `timeout` | duration | `3s` | Per-decision HTTP timeout |
 | `decisionPath.list` | string | `/v1/data/mcp/authz/allowed_tools` | OPA data path queried once per `tools/list` |
 | `decisionPath.call` | string | `/v1/data/mcp/authz/allow` | OPA data path queried once per `tools/call` |
-| `decisionPath.catalog` | string | `/v1/data/mcp/authz/allow_catalog` | OPA data path queried once per `GET /mcp/list?tools=true` (see "Tool catalog for policy authoring" below) |
+| `decisionPath.catalog` | string | `/v1/data/mcp/authz/allow_catalog` | OPA data path queried once per `GET /mcp/list?tools=true` (see [Tool catalog for policy authoring](#tool-catalog-for-policy-authoring)) |
 | `headers.userID` | string | `x-user-id` | Inbound header carrying the caller's user ID |
 | `headers.userGroups` | string | `x-user-groups` | Inbound header carrying the caller's groups, comma-separated |
-| `headers.bypass` | string | `x-authz-bypass` | Inbound header that, set to the exact string `true`, disables authz enforcement for that one request (see "Disabling authorization per tenant" below) |
+| `headers.bypass` | string | `x-authz-bypass` | Inbound header that, set to the exact string `true`, disables authz enforcement for that one request (see [Disabling authorization per tenant](#disabling-authorization-per-tenant)) |
 | `input.user` | string | `user` | JSON key for the caller's user ID in every decision input |
 | `input.groups` | string | `groups` | JSON key for the caller's groups in every decision input |
 | `input.server` | string | `server` | JSON key for the server name in the `tools/call` input and in each `tools/list` array element |
@@ -48,18 +50,28 @@ authz:
 | `input.tool` | string | `tool` | JSON key for the tool name in the `tools/call` input |
 | `input.tools` | string | `tools` | JSON key for the tool array in the `tools/list` input |
 | `input.toolName` | string | `name` | JSON key for the tool name in each `tools/list` array element |
-| `input.fromHeaders` | map[string]object | `{}` | Maps a decision-input field name to the inbound HTTP header it is read from. Empty by default, adding nothing. See "Multi-tenant policy data" below |
+| `input.fromHeaders` | map[string]object | `{}` | Maps a decision-input field name to the inbound HTTP header it is read from. Empty by default, adding nothing. See [Multi-tenant policy data](#multi-tenant-policy-data) |
 | `input.fromHeaders.<field>.header` | string | — | Inbound header carrying the field's value. Required, and must be a valid HTTP header field name |
 | `input.fromHeaders.<field>.required` | bool | `true` | When `true` (the default, including when the key is omitted), a missing or empty header denies the request. When `false`, the field is left out of the decision input instead |
 | `input.fromHeaders.<field>.type` | string | `string` | How the raw header value becomes a JSON value: `string`, `list`, or `number`. Empty means `string`; anything else is rejected at startup |
 
-Manifold treats the `headers.userID` value as an opaque string: it doesn't interpret it, just passes it through as-is to the key `authz.input.user` names in the decision input (default `user`). In a multi-tenant deployment, use a format that includes the tenant (e.g. `{tenant}:{user}`) so policies can tell tenants apart — or use `input.fromHeaders` instead (see "Multi-tenant policy data" below), in which case `headers.userID` doesn't need to carry the tenant. `headers.userGroups` values should likewise be immutable opaque IDs (e.g. [ULIDs](https://github.com/ulid/spec)) rather than display names, since display names can change.
+Manifold treats the `headers.userID` value as an opaque string: it doesn't interpret it, just passes it through as-is to the key `authz.input.user` names in the decision input (default `user`). In a multi-tenant deployment, use a format that includes the tenant (e.g. `{tenant}:{user}`) so policies can tell tenants apart — or use `input.fromHeaders` instead (see [Multi-tenant policy data](#multi-tenant-policy-data)), in which case `headers.userID` doesn't need to carry the tenant. `headers.userGroups` values should likewise be immutable opaque IDs (e.g. [ULIDs](https://github.com/ulid/spec)) rather than display names, since display names can change.
 
-`input` lets a policy author match an existing decision-input contract instead of renaming their policy to Manifold's defaults. Keys that appear together in the same input object must be pairwise distinct: `user` / `groups` / `server` / `service` / `tool` (the `tools/call` input), `user` / `groups` / `tools` (the `tools/list` input), and `server` / `service` / `toolName` (each `tools/list` array element) — startup validation rejects a collision within any of those groups. Every key must also be non-empty. `input.fromHeaders` field names must likewise be non-empty and must not collide with any of the (possibly renamed) top-level keys above — `user` / `groups` / `server` / `service` / `tool` / `tools`. The comparison is case-sensitive, since OPA input keys are: with the defaults in place, a field named `User` is accepted because `input.user` is a different key. `toolName` is not reserved: it only names a key inside the `tools` array elements, never a top-level one. The same header may be assigned to more than one field.
+`input` lets a policy author match an existing decision-input contract instead of renaming their policy to Manifold's defaults. The key names are subject to the following rules, and startup validation rejects a config that breaks them.
+
+- Keys that appear together in the same input object must be pairwise distinct. There are three such groups:
+  - `user` / `groups` / `server` / `service` / `tool` (the `tools/call` input)
+  - `user` / `groups` / `tools` (the `tools/list` input)
+  - `server` / `service` / `toolName` (each `tools/list` array element)
+- Every key must be non-empty.
+- `input.fromHeaders` field names must likewise be non-empty and must not collide with any of the (possibly renamed) top-level keys above — `user` / `groups` / `server` / `service` / `tool` / `tools`.
+- The comparison is case-sensitive, since OPA input keys are: with the defaults in place, a field named `User` is accepted because `input.user` is a different key.
+- `toolName` is not reserved: it only names a key inside the `tools` array elements, never a top-level one.
+- The same header may be assigned to more than one field.
 
 ## Prerequisites
 
-Manifold trusts `headers.userID` / `headers.userGroups` — and, if configured, `headers.bypass` and every header named in `input.fromHeaders` — on every request without verifying them itself, the same caveat as the WebMCP reverse gateway's `forwardAuth` mode (see its Trust boundary section in `docs/design/webmcp-reverse-gateway.md`). Before enabling `authz.enabled`:
+Manifold trusts `headers.userID` / `headers.userGroups` — and, if configured, `headers.bypass` and every header named in `input.fromHeaders` — on every request without verifying them itself, the same caveat as the WebMCP reverse gateway's `forwardAuth` mode (see the [Trust boundary section of its design document](design/webmcp-reverse-gateway.md#trust-boundary)). Before enabling `authz.enabled`:
 
 - The fronting proxy must strip or overwrite any client-supplied headers of the same names, so a caller cannot forge its own identity
 - Direct access to Manifold bypassing that proxy must be blocked at the network layer (e.g. a Kubernetes `NetworkPolicy`)
@@ -67,7 +79,22 @@ Manifold trusts `headers.userID` / `headers.userGroups` — and, if configured, 
 
 ## Decision contract
 
-Manifold POSTs `{"input": ...}` to `opaURL + decisionPath.call` for every `tools/call`, to `opaURL + decisionPath.list` once per `tools/list` (batched across every tool, not queried per tool), and to `opaURL + decisionPath.catalog` for every `GET /mcp/list?tools=true`. Prompts go through the same two tool decisions with the same input, because a prompt can carry instructions on how to use tools: `prompts/get` queries `decisionPath.call` with the prompt name as `tool`, and `prompts/list` queries `decisionPath.list` with each prompt as an element of `tools`. The prompt name is passed with a `prompt:` prefix (the prompt `summarize_pet` is decided as `prompt:summarize_pet`) so a policy can tell a prompt from a tool of the same name; `:` is outside the characters MCP recommends for tool names. Grant prompts with `<server>/prompt:<name>` rules, e.g. `petstore/prompt:*` for every prompt of `petstore`. The examples below use the default `authz.input` key names; every key is renameable (see the `input` table above):
+Manifold POSTs `{"input": ...}` to OPA on each of the following requests.
+
+| Request | Queried path | How often |
+| ------- | ------------ | --------- |
+| `tools/call` | `opaURL + decisionPath.call` | Every call |
+| `tools/list` | `opaURL + decisionPath.list` | Once per list (batched across every tool, not queried per tool) |
+| `GET /mcp/list?tools=true` | `opaURL + decisionPath.catalog` | Every request |
+
+Prompts go through the same two tool decisions with the same input, because a prompt can carry instructions on how to use tools.
+
+- `prompts/get` queries `decisionPath.call` with the prompt name as `tool`.
+- `prompts/list` queries `decisionPath.list` with each prompt as an element of `tools`.
+- The prompt name is passed with a `prompt:` prefix (the prompt `summarize_pet` is decided as `prompt:summarize_pet`) so a policy can tell a prompt from a tool of the same name. `:` is outside the characters MCP recommends for tool names.
+- Grant prompts with `<server>/prompt:<name>` rules, e.g. `petstore/prompt:*` for every prompt of `petstore`.
+
+The examples below use the default `authz.input` key names; every key is renameable (see the table under [Configuration](#configuration)):
 
 ```jsonc
 // tools/call
@@ -154,7 +181,7 @@ This replaces the `{tenant}:{user}` convention described above for `headers.user
 
 ### Distributing per-tenant data
 
-Manifold only knows `opaURL` and `decisionPath.*`; how policy and `data` reach the sidecar is OPA's concern (see "Operating recommendations" below for serving them as a bundle over HTTP). Once `data` is keyed by tenant, you can choose how finely to split it:
+Manifold only knows `opaURL` and `decisionPath.*`; how policy and `data` reach the sidecar is OPA's concern (see [Operating recommendations](#operating-recommendations) for serving them as a bundle over HTTP). Once `data` is keyed by tenant, you can choose how finely to split it:
 
 ```mermaid
 flowchart LR
@@ -207,7 +234,10 @@ The alternative is to not share the sidecar at all: run one Manifold + OPA pair 
 
 ## Tool catalog for policy authoring
 
-Writing a policy requires knowing every `<server>/<tool>` pair that exists, but `tools/list` only ever shows what the caller is already allowed to see. `GET /mcp/list?tools=true` returns the unfiltered catalog instead: when `authz.enabled` is `false` it's open to anyone, and when `true` it queries `decisionPath.catalog` the same way `tools/call` queries `decisionPath.call` — identified by `headers.userID` / `headers.userGroups`, and denying (`403 {"error": "forbidden"}`) on a missing identity, a policy deny, or a Decider error, without ever falling back to a static allowlist.
+Writing a policy requires knowing every `<server>/<tool>` pair that exists, but `tools/list` only ever shows what the caller is already allowed to see. `GET /mcp/list?tools=true` returns the unfiltered catalog instead.
+
+- When `authz.enabled` is `false`, it's open to anyone.
+- When `true`, it queries `decisionPath.catalog` the same way `tools/call` queries `decisionPath.call`. The caller is identified by `headers.userID` / `headers.userGroups`. A missing identity, a policy deny, or a Decider error all answer `403 {"error": "forbidden"}`, without ever falling back to a static allowlist.
 
 ```jsonc
 {
@@ -252,12 +282,12 @@ Every ambiguous or failing case denies the request rather than allowing it:
 - An `input.fromHeaders` value that doesn't parse as its configured `type` (e.g. `type: number` on a non-numeric header) denies without querying OPA, regardless of `required`
 - A non-200 response, a response missing the expected `result` field, a timeout, or a connection failure to OPA all deny
 - `tools/list` filtering is a convenience — it hides tools the caller cannot use so they don't clutter a client's tool picker — but it is not the enforcement point. Enforcement happens on `tools/call`; a client that already knows a tool's name (e.g. from a stale list) is still denied there
-- A reverse (WebMCP) `mcpServers` entry always registers a `create_pairing_code` tool (see `docs/design/webmcp-reverse-gateway.md`), and `authz.enabled` covers it like any other tool. A group that should be able to pair with such a server needs `<server>/create_pairing_code` in its policy, or pairing itself is denied
-- This also holds one level down, inside OPA itself: if a bundle fetch fails, OPA keeps enforcing with the last bundle it activated — a bundle server outage stops policy updates, not decisions. But if OPA has never activated a bundle since startup (the bundle server was unreachable at boot, for example), `data` stays empty and every decision comes back `false` / `[]`, which fail-closes the same way. Bundle fetch failures are still worth alerting on — see "Operating recommendations" below
+- A reverse (WebMCP) `mcpServers` entry always registers a `create_pairing_code` tool (see the [WebMCP reverse gateway design document](design/webmcp-reverse-gateway.md)), and `authz.enabled` covers it like any other tool. A group that should be able to pair with such a server needs `<server>/create_pairing_code` in its policy, or pairing itself is denied
+- This also holds one level down, inside OPA itself: if a bundle fetch fails, OPA keeps enforcing with the last bundle it activated — a bundle server outage stops policy updates, not decisions. But if OPA has never activated a bundle since startup (the bundle server was unreachable at boot, for example), `data` stays empty and every decision comes back `false` / `[]`, which fail-closes the same way. Bundle fetch failures are still worth alerting on — see [Operating recommendations](#operating-recommendations)
 
 ## Operating recommendations
 
-- Enable OPA's [decision log](https://www.openpolicyagent.org/docs/management-decision-logs) for an audit trail of every `allow` / `allowed_tools` / `allow_catalog` query. Each event should carry the decision, the same fields Manifold sent in that decision's input, and the revision of the policy data that produced it — without a data revision there's no way to tell which policy version a given decision was made under. The input fields differ per decision kind (see "Decision contract" above); the names below are the `authz.input` defaults, each of which is renameable:
+- Enable OPA's [decision log](https://www.openpolicyagent.org/docs/management-decision-logs) for an audit trail of every `allow` / `allowed_tools` / `allow_catalog` query. Each event should carry the decision, the same fields Manifold sent in that decision's input, and the revision of the policy data that produced it — without a data revision there's no way to tell which policy version a given decision was made under. The input fields differ per decision kind (see [Decision contract](#decision-contract)); the names below are the `authz.input` defaults, each of which is renameable:
 
   | Decision | Query | Input fields |
   | -------- | ----- | ------------- |
@@ -268,6 +298,6 @@ Every ambiguous or failing case denies the request rather than allowing it:
   Every `input.fromHeaders` field that resolved is present in all three, at the top level. A field with `required: false` is absent from the input on requests whose header was missing or empty, so a decision log missing it is expected rather than a dropped field.
 
 - Distribute policy and data as an OPA [bundle](https://www.openpolicyagent.org/docs/management-bundles) served over HTTP rather than mounting local files, so policy updates don't require restarting the sidecar. Bundle mode also stamps every decision log event with `bundles.<name>.revision`, which is where that revision comes from
-- Monitor OPA's bundle fetch status (see "Fail-closed behavior" above for what a failure does to enforcement): OPA's Health API (`GET /health?bundles=true`) reports unhealthy until every configured bundle has been activated at least once, so it doubles as a readiness probe. The status API and decision log also surface fetch failures
+- Monitor OPA's bundle fetch status (see [Fail-closed behavior](#fail-closed-behavior) for what a failure does to enforcement): OPA's Health API (`GET /health?bundles=true`) reports unhealthy until every configured bundle has been activated at least once, so it doubles as a readiness probe. The status API and decision log also surface fetch failures
 
 See [`examples/opa/`](../examples/opa/) for a runnable OPA sidecar with sample policy and data.

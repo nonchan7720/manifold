@@ -9,7 +9,7 @@ The HTTP endpoints exposed by Manifold.
 | Method | Path                 | Description                                      |
 | ------ | -------------------- | ------------------------------------------------ |
 | `POST` | `/mcp/{server_name}` | MCP requests (Streamable HTTP). `{server_name}` is an `mcpServers` or `agents` entry |
-| `GET`  | `/mcp/list`          | List registered servers (names, descriptions and services). Add `?tools=true` for the tool catalog (see "Tool catalog for policy authoring" above) |
+| `GET`  | `/mcp/list`          | List registered servers (names, descriptions and services). Add `?tools=true` for the tool catalog (see [Tool catalog for policy authoring](authorization.md#tool-catalog-for-policy-authoring)) |
 
 ## OAuth 2.1
 

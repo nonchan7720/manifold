@@ -48,8 +48,11 @@ docker run -p 9999:9999 \
 Manifold は `/mcp/{server_name}` で Streamable HTTP を話します。例えば [Claude Code](https://claude.com/claude-code) の場合:
 
 ```bash
-claude mcp add --transport http petstore http://localhost:9999/mcp/petstore
+claude mcp add --transport http petstore http://localhost:9999/mcp/petstore \
+  --header "Authorization: Bearer dummy"
 ```
+
+`/mcp/{server_name}` へのリクエストには Bearer トークンが必要です。`auth.jwt` を設定していなければ値は検証されず、そのままバックエンドへ渡されるので、ここでは任意の値で構いません。
 
 登録済みサーバーの一覧は次で確認できます:
 

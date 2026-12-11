@@ -6,8 +6,6 @@ Manifold proxies external MCP servers. It relays a backend's tools and prompts a
 
 ## Connecting to an MCP backend
 
-Expose an external MCP server through Manifold.
-
 ```yaml
 gateway:
   port: 9999

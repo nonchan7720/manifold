@@ -2,6 +2,8 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](audit-log.md)
 
+`tools/call` ごとに、アプリケーションログとは別に JSON を 1 行書きます。
+
 ```yaml
 audit:
   enabled: true
@@ -9,14 +11,14 @@ audit:
   includeArguments: false                 # 引数には個人情報や秘密情報が含まれうる
 ```
 
-`tools/call` ごとに、アプリケーションログとは別に JSON を 1 行書きます。
+記録は次のような形です。
 
 ```json
 {"time":"2026-10-03T05:00:00Z","level":"INFO","msg":"audit","event":"tool_call","server":"petstore","service":"petstore","tool":"get_pet","outcome":"success","duration_ms":42,"user":"alice","groups":"dev","token":"9f86d081884c"}
 ```
 
-- `outcome` は `success`・`tool_error`（ツールがエラーの結果を返した）・`denied`（authz が拒否した）・`error`（存在しないツール、バックエンドの障害など）のいずれか。後ろの 2 つでは `error` にメッセージが入ります。
-- `user` / `groups` は `authz.headers.userID` / `userGroups` のヘッダーがあればその値です（authz が無効でも記録する）。`token` は呼び出し元の bearer トークンの SHA-256 の先頭 12 桁（16 進）で、トークン自体を残さずに呼び出しを突き合わせられます。
+- `outcome` は `success`・`tool_error`（ツールがエラーの結果を返した）・`denied`（authz が拒否した）・`error`（存在しないツール、バックエンドの障害など）のいずれかです。後ろの 2 つでは `error` にメッセージが入ります。
+- `user` / `groups` は `authz.headers.userID` / `userGroups` のヘッダーがあればその値です（authz が無効でも記録します）。`token` は呼び出し元の bearer トークンの SHA-256 の先頭 12 桁（16 進）で、トークン自体を残さずに呼び出しを突き合わせられます。
 - `identity` は reverse（WebMCP）サーバーが呼び出しの振り分けに使った identityKey です（static ペアリングなら `static`、remote ペアリングなら解決したユーザー）。これらのエンドポイントは JWT を検証しないため `user` / `groups` / `token` は空になり、呼び出し元を示すのはこの項目だけです。
 
 ## 秘密情報を伏せる（`audit.redact`）

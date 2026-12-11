@@ -2,6 +2,8 @@
 
 [← Documentation](../README.md#documentation) · [日本語](audit-log.ja.md)
 
+Every `tools/call` writes one JSON line, separate from the application log.
+
 ```yaml
 audit:
   enabled: true
@@ -9,7 +11,7 @@ audit:
   includeArguments: false                 # arguments may contain personal or secret data
 ```
 
-Every `tools/call` writes one JSON line, separate from the application log:
+A record looks like this:
 
 ```json
 {"time":"2026-10-03T05:00:00Z","level":"INFO","msg":"audit","event":"tool_call","server":"petstore","service":"petstore","tool":"get_pet","outcome":"success","duration_ms":42,"user":"alice","groups":"dev","token":"9f86d081884c"}

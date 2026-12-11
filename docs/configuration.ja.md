@@ -146,13 +146,13 @@ allow if {
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須 |
 | `headers`       | map[string]string | API リクエストに追加するヘッダー                           |
-| `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`）                |
-| `oauth2`        | object            | OAuth 2.0 設定（下記参照）                                 |
-| `tokenExchange` | object            | Token Exchange 設定（下記参照）                            |
+| `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`。[認証](authentication.ja.md#静的ヘッダーauthvalue)参照）                |
+| `oauth2`        | object            | OAuth 2.0 設定（[認証](authentication.ja.md#oauth-20oauth2)参照）                                 |
+| `tokenExchange` | object            | Token Exchange 設定（[認証](authentication.ja.md#api-キーの-token-exchangetokenexchange)参照）                            |
 | `clientRegistration` | string | OAuth 自動検出時に、この上流 MCP サーバー（`http` トランスポート）へ Manifold が使うクライアント登録方式。`dcr` または `cimd`。未設定: `cimdClientID` があり上流が対応していれば CIMD、使えなければ DCR の順に試します。設定した場合はその方式のみを使いフォールバックしません。`cimd` は `cimdClientID` 必須で、CIMD 対応の認可サーバーが無ければ検出エラー。`dcr` は `cimdClientID` と併用不可で、`registration_endpoint` が必要。`oauth2` とは併用不可 |
 | `cimdClientID`  | string            | この上流 MCP サーバー（`http` トランスポート）に対して Manifold が名乗る OAuth Client ID Metadata Document の URL（`https://`）。上流が CIMD 対応なら DCR の代わりに使います。`oauth2` とは併用不可。[docs/cimd/upstream-cimd.ja.md](cimd/upstream-cimd.ja.md) を参照 |
-| `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（下記参照） |
-| `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（下記参照） |
+| `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（[認証](authentication.ja.md#google-サービスアカウントgoogleserviceaccount)参照） |
+| `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（[認証](authentication.ja.md#クライアントの-jwt-をゲートウェイで検証するauthjwt)参照） |
 | `specRefreshInterval` | duration    | `gateway.specRefresh.interval` のサーバー単位の上書き。`0` でこのサーバーのみリフレッシュ無効 |
 | `specRefreshRejectOn` | string      | `gateway.specRefresh.rejectOn` のサーバー単位の上書き（`ERR`・`WARN`・`INFO`）。`NONE`（または `""`）でこのサーバーのみ拒否しない |
 | `tools.file`    | string            | 生成物ファイルのパス（[`mcpServers.<name>.tools`](openapi-cli.ja.md#生成物ファイルtoolsfile) 参照）。設定すると、ゲートウェイは `spec` を取得せずこのファイルから起動する |

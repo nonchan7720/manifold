@@ -32,3 +32,5 @@ spec:
         limits:
           memory: 1Gi
 ```
+
+Before a rolling update or a rollback, check the [upgrade notes](upgrading.md): each section says what to watch for while old and new Pods run side by side.

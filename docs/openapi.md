@@ -6,8 +6,6 @@ Manifold generates MCP tools from an OpenAPI 3.x / Swagger 2.x spec and turns ea
 
 ## Connecting to an OpenAPI / Swagger backend
 
-Automatically generate MCP tools from an OpenAPI specification.
-
 ```yaml
 gateway:
   port: 9999
@@ -162,4 +160,8 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ```
 
-If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. `specRefreshInterval` / `gateway.specRefresh.interval` keeps retrying on the usual schedule, and the tools appear once the spec becomes fetchable. This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see below).
+## When the spec cannot be loaded at startup
+
+If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. `specRefreshInterval` / `gateway.specRefresh.interval` keeps retrying on the usual schedule, and the tools appear once the spec becomes fetchable.
+
+This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).

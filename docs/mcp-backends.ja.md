@@ -6,8 +6,6 @@
 
 ## MCP バックエンドへの接続
 
-外部 MCP サーバーを Manifold 経由で公開します。
-
 ```yaml
 gateway:
   port: 9999

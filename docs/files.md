@@ -6,7 +6,37 @@ This page covers tools that take or return files. A file argument is passed as b
 
 ## Binary fields and responses
 
-A `format: binary` property in a `multipart/form-data`, `application/x-www-form-urlencoded` or `application/json` request body (for Swagger 2, `type: file` form parameters and `format: binary` fields inside an `in: body` schema, including nested objects, arrays, `$ref` and `allOf`) is not exposed as a plain string. It becomes a `oneOf` that accepts either a string (base64 content or a URL to fetch the file from) or an object naming the source explicitly (`url` / `base64` / `text` / `content`, plus optional `filename` and `contentType`), and carries `_meta.manifold.file: true` so clients can recognize it as a file input. An operation whose success response is binary (e.g. `image/png`, `application/octet-stream`) is marked `binaryResponse: true`; at runtime such responses are handled as binary content and, when `storage` is configured, returned as resource links (see [`storage`](#storing-binary-responses-storage)). Only a successful (2xx) response whose actual `Content-Type` is not textual is treated as binary: error responses, 3xx responses and text/JSON/XML/YAML bodies (including `+json` / `+xml` types) are returned as-is even for a `binaryResponse: true` tool. From a spec with one upload and one download operation:
+### File inputs
+
+A `format: binary` property in a request body is not exposed as a plain string, but as a file input.
+
+- **Which fields**: `format: binary` properties in a `multipart/form-data`, `application/x-www-form-urlencoded` or `application/json` request body. For Swagger 2, `type: file` form parameters and `format: binary` fields inside an `in: body` schema. Nested objects, arrays, `$ref` and `allOf` are included.
+- **Accepted values**: the property becomes a `oneOf` that accepts either of the following.
+  - A string: base64 content, or a URL to fetch the file from
+  - An object naming the source explicitly: one of `url` / `base64` / `text` / `content`, plus optional `filename` and `contentType`
+- **Marker**: it carries `_meta.manifold.file: true` so clients can recognize it as a file input.
+- **JSON request bodies**: a binary field's value is resolved the same way (base64, URL or explicit object) and sent to the upstream API as base64.
+
+What a URL may point at is controlled by [`fileFetch`](#downloading-files-from-urls-filefetch).
+
+### Binary responses
+
+An operation whose success response is binary (e.g. `image/png`, `application/octet-stream`) is marked `binaryResponse: true`. At runtime such responses are handled as binary content and, when [`storage`](#storing-binary-responses-storage) is configured, returned as resource links.
+
+Only a successful (2xx) response whose actual `Content-Type` is not textual is treated as binary. Error responses, 3xx responses and text/JSON/XML/YAML bodies (including `+json` / `+xml` types) are returned as-is even for a `binaryResponse: true` tool.
+
+### Binary fields inside a JSON response
+
+A `format: binary` field inside a 2xx JSON response is uploaded to [`storage`](#storing-binary-responses-storage) when it is configured: the base64 value in the JSON is replaced with its download URL, and a resource link is added to the result for each uploaded field.
+
+- For Swagger 2, `format: binary` or `type: file` fields.
+- Nested objects and arrays are included.
+- An OpenAPI 3.1 `contentMediaType` is used as the content type.
+- Without `storage`, or for `null` / non-base64 values, the JSON is returned unchanged.
+
+### Example of generated tools
+
+From a spec with one upload and one download operation:
 
 ```yaml
 tools:
@@ -54,8 +84,6 @@ tools:
         - fileId
       type: object
 ```
-
-In a JSON request body, a binary field's value is resolved the same way (base64, URL or explicit object) and sent to the upstream API as base64. Conversely, a `format: binary` field inside a 2xx JSON response (Swagger 2: `format: binary` or `type: file`; nested objects and arrays included, OpenAPI 3.1 `contentMediaType` used as the content type) is uploaded to [`storage`](#storing-binary-responses-storage) when it is configured: the base64 value in the JSON is replaced with its download URL, and a resource link is added to the result for each uploaded field. Without `storage`, or for `null` / non-base64 values, the JSON is returned unchanged.
 
 ## Downloading files from URLs (`fileFetch`)
 

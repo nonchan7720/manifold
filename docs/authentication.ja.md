@@ -6,7 +6,7 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 | 区間 | 既定の動作 | 設定 |
 | ---- | ---------- | ---- |
-| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認し、そのままバックエンドへ渡します | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients.ja.md)参照） |
+| MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認し（無ければ `401` を返します）、そのままバックエンドへ渡します | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients.ja.md)参照） |
 | Manifold → バックエンド | 呼び出し元のトークンをそのまま渡します | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
 
 認証済みの呼び出し元がどのツールを使えるかを決めるには、[ツール認可](authorization.ja.md)を参照してください。
