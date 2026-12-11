@@ -8,7 +8,7 @@ Thank you for your interest in contributing to Manifold! Contributions of all ki
 
 ### Prerequisites
 
-- Go 1.26+ (see [`.go-version`](.go-version))
+- Go 1.27.5+ (see the `go` directive in [`go.mod`](go.mod))
 - Docker / Docker Compose (for Redis and integration tests)
 - [golangci-lint](https://golangci-lint.run/) (for linting)
 - [setup-envtest](https://book.kubebuilder.io/reference/envtest.html) (for the Kubernetes integration tests)

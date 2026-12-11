@@ -44,4 +44,4 @@ The default of `unknownClient` is unchanged: `reject` when `clients` is non-empt
 
 ## Related
 
-- [Downstream client registration](../../README.md#downstream-client-registration) — DCR, CIMD, and the mapping from downstream to upstream clients
+- [Downstream client registration](../oauth-clients.md) — DCR, CIMD, and the mapping from downstream to upstream clients

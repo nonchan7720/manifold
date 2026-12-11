@@ -1,0 +1,90 @@
+# Observability (`telemetry`)
+
+[← Documentation](../README.md#documentation) · [日本語](observability.ja.md)
+
+Output settings for traces, metrics, and logs via OpenTelemetry.
+
+| Field             | Type   | Description                                                                   |
+| ----------------- | ------ | ----------------------------------------------------------------------------- |
+| `serviceName`     | string | Service name                                                                  |
+| `environment`     | string | Environment name (`deployment.environment` attribute)                         |
+| `gzipCompression` | bool   | Gzip compression for OTLP export                                              |
+| `trace`           | object | Trace settings (`enabled`, `http`, `grpc`)                                    |
+| `metrics`         | object | Metrics settings (`enabled`, `exporterType`: `push` / `pull`, `http`, `grpc`) |
+| `logs`            | object | Log settings (`enabled`, `http`, `grpc`)                                      |
+
+For the `http` / `grpc` exporters, specify `addr` (host:port) or `url`, plus an optional `headers` map of extra request headers (e.g. for a SaaS OTLP endpoint that requires an `Authorization` header). `grpc` also accepts `insecure`. With `metrics.exporterType: pull`, Prometheus-format metrics are exposed at the `/metrics` endpoint instead of OTLP push.
+
+`headers` can also be supplied as a single environment variable holding a JSON object, instead of a nested YAML map — useful when the value (e.g. a bearer token) is injected at deploy time rather than checked into `config.yaml`:
+
+```yaml
+telemetry:
+  trace:
+    http:
+      url: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT}
+      headers: ${OTEL_EXPORTER_OTLP_HEADERS_JSON}
+```
+
+```sh
+export OTEL_EXPORTER_OTLP_HEADERS_JSON='{"Authorization":"Basic xxxxx"}'
+```
+
+```yaml
+telemetry:
+  serviceName: manifold
+  trace:
+    enabled: true
+    grpc:
+      addr: localhost:4317
+      insecure: true
+  metrics:
+    enabled: true
+    exporterType: push
+    grpc:
+      addr: localhost:4317
+      insecure: true
+  logs:
+    enabled: true
+    grpc:
+      addr: localhost:4317
+      insecure: true
+```
+
+## Metrics for autoscaling
+
+On top of the Go runtime metrics and the `otelhttp` request metrics (`http_server_request_duration_seconds_*`), the gateway emits (names as seen on the Prometheus `/metrics` endpoint; OTLP uses the dotted names):
+
+| Metric | Type | Description |
+| ------ | ---- | ----------- |
+| `http_server_active_requests` | UpDownCounter | In-flight HTTP requests (`http.server.active_requests`). Long-lived SSE / WebSocket connections are counted while open; `/healthz`, `/readyz` and `/metrics` are not |
+| `manifold_tool_calls_total` | counter | `tools/call` requests, labelled `server`, `tool`, `status` (`ok` / `error`) |
+| `manifold_tool_call_duration_seconds` | histogram | `tools/call` duration, same labels |
+
+The gateway is I/O-bound: most of its time is spent waiting on backends, so CPU and memory stay low while concurrency climbs, and CPU/memory-based HPA scaling lags behind real load. Scale on request rate or in-flight requests instead. For example, with [KEDA](https://keda.sh) and its Prometheus trigger:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: manifold
+spec:
+  scaleTargetRef:
+    name: manifold
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        # average in-flight requests per pod
+        query: sum(http_server_active_requests{job="manifold"})
+        threshold: "50"
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        # request rate across all pods
+        query: sum(rate(http_server_request_duration_seconds_count{job="manifold"}[2m]))
+        threshold: "100"
+```
+
+KEDA treats `threshold` as a per-replica target, so the desired replica count is the query value divided by it. Adjust the label selector (`job`) to your scrape config, and see "Running on Kubernetes / multiple replicas" below for what multiple replicas require.
