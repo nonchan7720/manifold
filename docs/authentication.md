@@ -7,9 +7,24 @@ Authentication in Manifold has two sides, and they are configured independently.
 | Side | Default | Settings |
 | ---- | ------- | -------- |
 | MCP client → Manifold | Manifold only checks that a request to `/mcp/<name>` carries a Bearer token (a request without one gets `401`); the value is not verified. `transport: reverse` servers skip this check and identify the caller by pairing or by their `identity` profile instead: with static pairing no token is needed, while an `identity` profile requires the credential it reads (a Bearer JWT for `source: jwt`) and answers `401` without it (see the [design document](design/webmcp-reverse-gateway.md)) | [`auth.jwt`](#verifying-client-jwts-at-the-gateway-authjwt) to verify the token at the gateway. The built-in OAuth 2.1 server issues tokens to downstream clients (see [Downstream client registration](oauth-clients.md)) |
-| Manifold → backend | With none of the settings on the right: an OpenAPI / Swagger backend receives the caller's token as `Authorization: Bearer`. An MCP `http` backend receives it only when it advertises OAuth 2.1, which Manifold discovers automatically; otherwise no `Authorization` header is sent. A2A agents and `stdio` backends do not receive it. With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card) | One of [`authValue`](#static-header-authvalue), [`oauth2`](#oauth-20-oauth2), [`tokenExchange`](#api-key-token-exchange-tokenexchange), [`googleServiceAccount`](#google-service-account-googleserviceaccount) |
+| Manifold → backend | Depends on the kind of backend: see [What the backend receives](#what-the-backend-receives) | One of [`authValue`](#static-header-authvalue), [`oauth2`](#oauth-20-oauth2), [`tokenExchange`](#api-key-token-exchange-tokenexchange), [`googleServiceAccount`](#google-service-account-googleserviceaccount) |
 
 To decide which tools an authenticated caller may use, see [Tool authorization](authorization.md).
+
+## What the backend receives
+
+With none of the [backend authentication](#backend-authentication) settings:
+
+| Backend | `Authorization` header sent to it |
+| ------- | --------------------------------- |
+| OpenAPI / Swagger | The caller's token, as `Authorization: Bearer` |
+| MCP `http` | The caller's token, but only when the backend advertises OAuth 2.1, which Manifold discovers automatically. Otherwise none |
+| A2A agent | None |
+| MCP `stdio` | None (there is no HTTP request) |
+
+With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
+
+A header written under `headers` is a configured value, not the caller's token. An MCP `http` backend or an A2A agent receives an `Authorization` header written there as is. On an OpenAPI / Swagger backend the caller's token replaces it.
 
 ## Backend authentication
 
@@ -75,7 +90,7 @@ redis:
 | Field           | Type              | Description                                                                                     |
 | --------------- | ----------------- | ----------------------------------------------------------------------------------------------- |
 | `clientID`      | string            | Client ID of the shared upstream client (**required** whenever the effective `unknownClient` is `default`, see below) |
-| `clientSecret`  | string            | Client secret of the shared upstream client (same requirement as `clientID`)                    |
+| `clientSecret`  | string            | Client secret of the shared upstream client (same requirement as `clientID`, except that it may be omitted when `clientID` is a CIMD URL) |
 | `authURL`       | string            | Authorization endpoint (**required**; absolute URL)                                             |
 | `tokenURL`      | string            | Token endpoint (**required**; absolute URL)                                                     |
 | `scopes`        | []string          | Scopes to request                                                                               |
@@ -85,7 +100,7 @@ redis:
 
 Each `clients` entry takes `downstreamClientID`, `clientID` and `clientSecret`. `downstreamClientID` is compared against the downstream `client_id` exactly, with no normalization, and must not be repeated. `authParams` may not set the parameters Manifold builds itself (`client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `code_challenge`, `code_challenge_method`).
 
-When `unknownClient` is omitted it is `reject` if `clients` is non-empty and `default` if `clients` is empty, so a configuration without `clients` keeps behaving as before. The shared `clientID` / `clientSecret` are required exactly when the effective value is `default` — including when you write `unknownClient: default` explicitly while mapping every client in `clients`. A missing shared client in that case fails at startup.
+When `unknownClient` is omitted it is `reject` if `clients` is non-empty and `default` if `clients` is empty, so a configuration without `clients` keeps behaving as before. The shared `clientID` / `clientSecret` are required exactly when the effective value is `default` — including when you write `unknownClient: default` explicitly while mapping every client in `clients`. A missing shared client in that case fails at startup. The one exception is `clientSecret` when `clientID` is a CIMD client ID (an `https` URL with a path): such a client is public, so only `clientID` is required.
 
 | `unknownClient` | `clients` | Shared `clientID` / `clientSecret` |
 | --------------- | --------- | ---------------------------------- |
@@ -158,7 +173,7 @@ The token is only sent to the configured backend host (`baseURL`, or `url` for t
 
 ## Verifying client JWTs at the gateway (`auth.jwt`)
 
-By default the gateway only checks that `/mcp/<name>` requests carry a Bearer token; it does not verify the token and leaves that to the backend that receives it (see the table at the top of this page). With `auth.jwt` the gateway verifies the token before forwarding, with the same verifier as `identities` (`source: jwt`): signature against the JWKS, `iss`, `aud` and `exp` (a token without `exp` is rejected). A token that fails verification gets `401` with the usual `WWW-Authenticate: Bearer resource_metadata=...` challenge. Servers without `auth.jwt` keep the pass-through behavior. The JWKS is fetched at startup (an unreachable `jwksURL` fails startup) and cached and refreshed by the verifier. `transport: reverse` servers authenticate through `identity` instead and reject `auth`. A top-level [`agents`](a2a-agents.md) entry has no `auth` field, so the gateway never verifies the token sent to it; attach the agent under `mcpServers.<name>.agents` to have that server's `auth.jwt` cover it.
+By default the gateway only checks that `/mcp/<name>` requests carry a Bearer token; it does not verify the token and leaves that to the backend that receives it (see [What the backend receives](#what-the-backend-receives)). With `auth.jwt` the gateway verifies the token before forwarding, with the same verifier as `identities` (`source: jwt`): signature against the JWKS, `iss`, `aud` and `exp` (a token without `exp` is rejected). A token that fails verification gets `401` with the usual `WWW-Authenticate: Bearer resource_metadata=...` challenge. Servers without `auth.jwt` keep the pass-through behavior. The JWKS is fetched at startup (an unreachable `jwksURL` fails startup) and cached and refreshed by the verifier. `transport: reverse` servers authenticate through `identity` instead and reject `auth`. A top-level [`agents`](a2a-agents.md) entry has no `auth` field, so the gateway never verifies the token sent to it; attach the agent under `mcpServers.<name>.agents` to have that server's `auth.jwt` cover it.
 
 ```yaml
 mcpServers:

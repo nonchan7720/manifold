@@ -38,12 +38,18 @@ When enabled, `/.well-known/oauth-authorization-server/mcp/{server_name}` advert
 
 - `https` scheme, a host name that is neither an IP literal nor `localhost`, a path other than `/`, and no fragment or userinfo
 - its origin is in `allowedOrigins` (when that list is non-empty)
-- its host does not resolve to a refused address: loopback, link-local (which includes the `169.254.169.254` metadata address), unspecified, `0.0.0.0/8`, multicast, broadcast, or a private range (RFC 1918, `100.64.0.0/10`, `fc00::/7`). `SKIP_SECURE_CLIENT` does not lift this. It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15` are not refused
+- the connection made to fetch it is not refused by the address filter (see below)
 - the response is `200` with `Content-Type: application/json`, no larger than `maxDocumentSize`, and reached without following a redirect
 - the document's `client_id` equals the requested `client_id` byte for byte (no normalization)
 - `redirect_uris` is non-empty and every entry either uses `https`, or uses `http` with a loopback host (`localhost`, `127.0.0.1` or `[::1]`; any port)
 - `token_endpoint_auth_method` is absent or `none` (CIMD clients are public clients)
 - `grant_types`, when present, includes `authorization_code`
+
+The address filter refuses to connect to loopback, link-local (which includes the `169.254.169.254` metadata address), unspecified, `0.0.0.0/8`, multicast and limited-broadcast (`255.255.255.255`) addresses, and to private ranges (RFC 1918, `100.64.0.0/10`, `fc00::/7`). `SKIP_SECURE_CLIENT` does not lift it. Its limits:
+
+- It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15`, and directed broadcast addresses, are not refused.
+- It checks the address the gateway connects to, when the document is fetched. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since.
+- When `HTTPS_PROXY` applies to the host, the gateway connects to the proxy: only the proxy's address is checked, and the proxy decides whether the host is reachable.
 
 A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
 

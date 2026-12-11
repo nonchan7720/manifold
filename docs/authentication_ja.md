@@ -7,9 +7,24 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 | 区間 | 既定の動作 | 設定 |
 | ---- | ---------- | ---- |
 | MCP クライアント → Manifold | `/mcp/<name>` へのリクエストに Bearer トークンがあることだけを確認します（無ければ `401` を返します）。値は検証しません。`transport: reverse` のサーバーはこの確認を通らず、ペアリングまたは `identity` プロファイルで呼び出し元を識別します。static ペアリングではトークンが要りません。`identity` プロファイルを使う場合は、そのプロファイルが読む資格情報（`source: jwt` なら Bearer の JWT）が必要で、無ければ `401` を返します（[設計文書](design/webmcp-reverse-gateway_ja.md)参照） | [`auth.jwt`](#クライアントの-jwt-をゲートウェイで検証するauthjwt) でトークンをゲートウェイで検証できます。内蔵の OAuth 2.1 サーバーは下流クライアントにトークンを発行します（[下流クライアントの登録](oauth-clients_ja.md)参照） |
-| Manifold → バックエンド | 右の設定がどれも無い場合: OpenAPI / Swagger バックエンドには、呼び出し元のトークンを `Authorization: Bearer` で渡します。MCP の `http` バックエンドに渡すのは、バックエンドが OAuth 2.1 を広告していて Manifold が自動検出した場合だけで、それ以外は `Authorization` ヘッダーを送りません。A2A エージェントと `stdio` バックエンドには渡しません。`oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
+| Manifold → バックエンド | バックエンドの種類によって異なります。[バックエンドが受け取るもの](#バックエンドが受け取るもの)を参照 | [`authValue`](#静的ヘッダーauthvalue)、[`oauth2`](#oauth-20oauth2)、[`tokenExchange`](#api-キーの-token-exchangetokenexchange)、[`googleServiceAccount`](#google-サービスアカウントgoogleserviceaccount) のいずれか 1 つ |
 
 認証済みの呼び出し元がどのツールを使えるかを決めるには、[ツール認可](authorization_ja.md)を参照してください。
+
+## バックエンドが受け取るもの
+
+[バックエンドへの認証](#バックエンドへの認証)の設定がどれも無い場合は、次のとおりです。
+
+| バックエンド | 送られる `Authorization` ヘッダー |
+| ------------ | --------------------------------- |
+| OpenAPI / Swagger | 呼び出し元のトークン（`Authorization: Bearer`） |
+| MCP の `http` | 呼び出し元のトークン。ただし、バックエンドが OAuth 2.1 を広告していて Manifold が自動検出した場合だけです。それ以外は送りません |
+| A2A エージェント | 送りません |
+| MCP の `stdio` | 送りません（HTTP リクエストがありません） |
+
+`oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します。
+
+`headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。MCP の `http` バックエンドと A2A エージェントには、`headers` に書いた `Authorization` ヘッダーをそのまま送ります。OpenAPI / Swagger バックエンドでは、呼び出し元のトークンで置き換えます。
 
 ## バックエンドへの認証
 
@@ -75,7 +90,7 @@ redis:
 | フィールド      | 型                | 説明                                                                                    |
 | --------------- | ----------------- | --------------------------------------------------------------------------------------- |
 | `clientID`      | string            | 共用の上流クライアント ID（実効的な `unknownClient` が `default` のとき**必須**。下記参照） |
-| `clientSecret`  | string            | 共用の上流クライアントシークレット（必須条件は `clientID` と同じ）                       |
+| `clientSecret`  | string            | 共用の上流クライアントシークレット（必須条件は `clientID` と同じ。ただし `clientID` が CIMD の URL なら省略できます） |
 | `authURL`       | string            | Authorization Endpoint（**必須**。絶対 URL）                                            |
 | `tokenURL`      | string            | Token Endpoint（**必須**。絶対 URL）                                                    |
 | `scopes`        | []string          | リクエストするスコープ                                                                  |
@@ -85,7 +100,7 @@ redis:
 
 `clients` の各要素は `downstreamClientID` / `clientID` / `clientSecret` を取ります。`downstreamClientID` は下流 `client_id` と完全一致で照合し（正規化しません）、重複は指定できません。`authParams` には Manifold 自身が組み立てるパラメータ（`client_id` / `redirect_uri` / `response_type` / `scope` / `state` / `code_challenge` / `code_challenge_method`）を指定できません。
 
-`unknownClient` を省略した場合、`clients` が非空なら `reject`、空なら `default` になります。つまり `clients` を書かない設定は従来どおり動作します。共用の `clientID` / `clientSecret` は、実効値が `default` のときにちょうど必須になります。`clients` で全ての下流クライアントを網羅していても `unknownClient: default` を明示していれば必須のままで、欠けていると起動時に落ちます。
+`unknownClient` を省略した場合、`clients` が非空なら `reject`、空なら `default` になります。つまり `clients` を書かない設定は従来どおり動作します。共用の `clientID` / `clientSecret` は、実効値が `default` のときにちょうど必須になります。`clients` で全ての下流クライアントを網羅していても `unknownClient: default` を明示していれば必須のままで、欠けていると起動時に落ちます。例外は、`clientID` が CIMD のクライアント ID（パスを持つ `https` の URL）の場合の `clientSecret` です。このクライアントはパブリッククライアントなので、必須なのは `clientID` だけです。
 
 | `unknownClient` | `clients` | 共用 `clientID` / `clientSecret` |
 | --------------- | --------- | -------------------------------- |
@@ -158,7 +173,7 @@ ADC は設定ロード時ではなく最初のリクエストで遅延して解�
 
 ## クライアントの JWT をゲートウェイで検証する（`auth.jwt`）
 
-既定では、ゲートウェイは `/mcp/<name>` のリクエストに Bearer トークンがあることだけを確認し、検証はしません。判断は、トークンを受け取るバックエンドに任せます（どのバックエンドが受け取るかは、このページ冒頭の表を参照）。`auth.jwt` を設定すると、転送の前にゲートウェイがトークンを検証します。検証は `identities`（`source: jwt`）と同じ実装で、JWKS による署名、`iss`、`aud`、`exp` を確認します（`exp` の無いトークンは拒否）。検証に失敗したトークンには、従来と同じ `WWW-Authenticate: Bearer resource_metadata=...` を付けて `401` を返します。`auth.jwt` の無いサーバーは従来どおり素通しです。JWKS は起動時に取得し（`jwksURL` に到達できないと起動エラー）、以降は検証器がキャッシュ・更新します。`transport: reverse` のサーバーは `identity` で認証するため `auth` は指定できません。トップレベルの [`agents`](a2a-agents_ja.md) のエージェントには `auth` フィールドが無く、そこへ送られるトークンをゲートウェイが検証することはありません。エージェントを `mcpServers.<name>.agents` にぶら下げれば、そのサーバーの `auth.jwt` で検証できます。
+既定では、ゲートウェイは `/mcp/<name>` のリクエストに Bearer トークンがあることだけを確認し、検証はしません。判断は、トークンを受け取るバックエンドに任せます（どのバックエンドが受け取るかは、[バックエンドが受け取るもの](#バックエンドが受け取るもの)を参照）。`auth.jwt` を設定すると、転送の前にゲートウェイがトークンを検証します。検証は `identities`（`source: jwt`）と同じ実装で、JWKS による署名、`iss`、`aud`、`exp` を確認します（`exp` の無いトークンは拒否）。検証に失敗したトークンには、従来と同じ `WWW-Authenticate: Bearer resource_metadata=...` を付けて `401` を返します。`auth.jwt` の無いサーバーは従来どおり素通しです。JWKS は起動時に取得し（`jwksURL` に到達できないと起動エラー）、以降は検証器がキャッシュ・更新します。`transport: reverse` のサーバーは `identity` で認証するため `auth` は指定できません。トップレベルの [`agents`](a2a-agents_ja.md) のエージェントには `auth` フィールドが無く、そこへ送られるトークンをゲートウェイが検証することはありません。エージェントを `mcpServers.<name>.agents` にぶら下げれば、そのサーバーの `auth.jwt` で検証できます。
 
 ```yaml
 mcpServers:
