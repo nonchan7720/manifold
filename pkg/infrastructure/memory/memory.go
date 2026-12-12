@@ -85,6 +85,31 @@ func (c *Client) Del(_ context.Context, key string) error {
 	return nil
 }
 
+// SetNX はキーが存在しないか期限切れのときだけ値を保存し、保存したかを返す。
+func (c *Client) SetNX(
+	_ context.Context, key, value string, expiration time.Duration,
+) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.data[key]; ok && time.Now().Before(e.expiresAt) {
+		return false, nil
+	}
+	c.data[key] = entry{value: value, expiresAt: time.Now().Add(expiration)}
+	return true, nil
+}
+
+// CompareAndDelete はキーの値が value と一致するときだけ削除し、削除したかを返す。
+func (c *Client) CompareAndDelete(_ context.Context, key, value string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.data[key]
+	if !ok || time.Now().After(e.expiresAt) || e.value != value {
+		return false, nil
+	}
+	delete(c.data, key)
+	return true, nil
+}
+
 // Close は何もせずnilを返す。
 func (c *Client) Close() error {
 	return nil

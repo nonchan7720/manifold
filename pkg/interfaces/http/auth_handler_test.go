@@ -662,6 +662,22 @@ func (m *mockStore) Del(_ context.Context, key string) error {
 
 func (m *mockStore) Close() error { return nil }
 
+func (m *mockStore) SetNX(_ context.Context, key, value string, _ time.Duration) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = value
+	return true, nil
+}
+
+func (m *mockStore) CompareAndDelete(_ context.Context, key, value string) (bool, error) {
+	if v, ok := m.data[key]; !ok || v != value {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
+}
+
 var _ store.Client = (*mockStore)(nil)
 
 // --- CallbackEndpoint: json.Unmarshal エラーハンドリング ---

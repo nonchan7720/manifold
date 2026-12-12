@@ -49,6 +49,7 @@
   - 運用者が設定した URL: `SafeHTTPClient`
   - 呼び出し側が指定した URL: `NewCallerURLClient`
   - CIMD: `StrictHTTPClient`
+  - Manifold の他のレプリカ（Pod 間の転送）: `PeerTransport`
 
 ## 開発フロー
 

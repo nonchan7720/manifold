@@ -186,6 +186,39 @@ func (c *Client) Set(
 	return c.client.Set(ctx, c.prefixed(key), value, expiration).Err()
 }
 
+// SetNX stores value only when key does not exist (SET NX), and reports
+// whether it did.
+func (c *Client) SetNX(
+	ctx context.Context, key, value string, expiration time.Duration,
+) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "redis/Client/SetNX")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	return c.client.SetNX(ctx, c.prefixed(key), value, expiration).Result()
+}
+
+// compareAndDeleteScript deletes KEYS[1] only while it still holds ARGV[1],
+// atomically.
+var compareAndDeleteScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
+// CompareAndDelete deletes key only when its value equals value, and reports
+// whether it did.
+func (c *Client) CompareAndDelete(ctx context.Context, key, value string) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "redis/Client/CompareAndDelete")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	n, err := compareAndDeleteScript.Run(ctx, c.client, []string{c.prefixed(key)}, value).Int64()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // Get retrieves a string value by key
 func (c *Client) Get(ctx context.Context, key string) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "redis/Client/Get")

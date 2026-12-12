@@ -99,6 +99,23 @@ func callerURLPolicy(deniedCIDRs []*net.IPNet) DialPolicy {
 	}
 }
 
+// PeerTransport は Manifold 自身の他のレプリカ（Pod）へリクエストを転送する
+// RoundTripper を返す（stdio のエージェントの持ち主の Pod への転送）。
+//
+//   - 転送先は各 Pod が gateway.stdio.advertiseURL として共有ストアに書いた Pod の
+//     アドレスで、クラスタ内のプライベート IP なので、プライベートレンジは許可する。
+//   - ループバック・リンクローカル（クラウドのメタデータエンドポイントを含む）などは、
+//     ストアの値が書き換えられても届かないよう常に拒否する。
+//   - Streamable HTTP / SSE の応答を流し続けるため、全体のタイムアウトは掛けない
+//     （呼び出し元のリクエストの ctx で止まる）。
+//   - CI / TEST / LOCAL では、httptest（127.0.0.1）に届くようフィルタを外す。
+func PeerTransport() http.RoundTripper {
+	if env.IsLocalOrCIOrTest() {
+		return Transport()
+	}
+	return NewFilteredHTTPClient(DialPolicy{BlockPrivate: false}).Transport
+}
+
 // DialPolicy は NewFilteredHTTPClient の dialer が接続先 IP に適用する拒否ポリシー。
 // ループバック・リンクローカル・未指定・マルチキャスト等（isAlwaysBlockedIP）はポリシーに
 // 関係なく常に拒否する。

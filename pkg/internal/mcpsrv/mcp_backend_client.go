@@ -10,7 +10,7 @@ import (
 	"os/exec"
 	"reflect"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -25,11 +25,13 @@ import (
 // MCPBackendClient はバックエンドの MCP サーバーへの接続を管理する。
 // 接続方針はトランスポートによって異なる。
 //
-//   - stdio: 1プロセスを全呼び出し元で共有する構造そのものであり、リクエスト
-//     ごとにプロセスを起動することはできない。遅延接続方式を採用し、最初の
-//     リクエスト時に1回だけ接続し、以降は EnsureConnected/session フィールド
-//     を介して同じセッションを共有する（失効時は invalidateSession で破棄し
-//     再接続する）。
+//   - stdio: プロセスがセッションそのものであり、リクエストごとにプロセスを
+//     起動することはできない。遅延接続方式を採用し、最初のリクエスト時に
+//     接続した長寿命のセッション（sessionSlot）を使い回す（失効時は破棄して
+//     再接続する）。session.scope が shared（既定）なら 1 プロセスを全呼び出し元
+//     で共有し、agent ならエージェントの identityKey ごとにプロセスを起動する
+//     （stdio_session.go）。プロセス数は session.maxProcesses と
+//     gateway.stdio.maxProcesses で制限する。
 //   - http: 呼び出し元（ユーザー・テナント）ごとに認証情報が異なるため、
 //     セッションを共有すると認証や状態が混線する。ListTools・CallTool・
 //     ListToolInfos は呼び出しのたびに呼び出し元の ctx で新しいセッション
@@ -43,17 +45,23 @@ type MCPBackendClient struct {
 	name string
 	cfg  *config.Server
 
-	// mu 以下は stdio 用の共有セッション状態。http が参照するのは
-	// closed（withStatelessSession の Close 済みチェック）のみ。
-	mu         sync.Mutex
-	session    *mcp.ClientSession
-	connected  bool
-	closed     bool
-	connecting *connectAttempt // 進行中の接続試行。なければ nil
+	// mu は closed と agents を守る。http が参照するのは closed
+	// （withStatelessSession の Close 済みチェック）のみ。
+	mu     sync.Mutex
+	closed bool
+	// agents は agent スコープの stdio のエージェントごとのセッション。
+	// 最初のエージェントの呼び出しで作る。
+	agents *agentSessions
+	// shared は shared スコープの stdio の共有セッション。
+	shared sessionSlot
 
-	// waiting は進行中の接続試行を待っている呼び出し数。
-	// テストが待機者の合流を決定的に検知するために参照する。
-	waiting atomic.Int32
+	// serverLimit・gatewayLimit は stdio のプロセス数の上限（nil は無制限）。
+	// gatewayLimit はゲートウェイ全体で共有する。
+	serverLimit  *processLimiter
+	gatewayLimit *processLimiter
+	metrics      *stdioMetrics
+	// reapInterval はアイドル回収の間隔の上書き（テスト用）。0 は idleTimeout から決める。
+	reapInterval time.Duration
 
 	// rtMu 以下は http バックエンドの共有トランスポート状態。コネクションプール
 	// （*http.Transport）と token exchange のトークンキャッシュを接続のたびに
@@ -116,139 +124,44 @@ func (c *MCPBackendClient) closeIdleConnections() {
 }
 
 // IsPersistent は、このバックエンドが呼び出し元をまたいで単一セッションを
-// 共有する方式（stdio）かどうかを返す。true の場合に限り EnsureConnected で
-// 事前に接続しておく意味がある。http バックエンドは操作ごとに新しいセッション
-// を張るため、事前接続には意味がない。
+// 共有する方式（shared スコープの stdio）かどうかを返す。true の場合に限り
+// EnsureConnected で事前に接続しておく意味がある。http バックエンドは操作ごとに
+// 新しいセッションを張り、agent スコープの stdio はエージェントごとに最初の
+// 呼び出しでプロセスを起動するので、どちらも事前接続しない。
 func (c *MCPBackendClient) IsPersistent() bool {
-	return c.cfg.Transport == config.MCPTransportStdio
+	return c.cfg.Transport == config.MCPTransportStdio && !c.agentScoped()
 }
 
-// connectAttempt は進行中の接続試行を待機者と共有するためのもの。
-// err は done がクローズされた後にのみ読んでよい。
-type connectAttempt struct {
-	done chan struct{}
-	err  error
-}
-
-// EnsureConnected は stdio バックエンド向けに、初回のみバックエンドへ接続する
-// （プロセスを起動する）。同時呼び出しは最初の1つ（リーダー）だけが接続を試行
-// し、他は結果を待つ。待機は ctx を尊重するため、バックエンド障害時でも呼び出
-// し元の期限を超えてブロックしない。接続失敗時は次のリクエストでリトライ可能
-// （sync.Once は使わない）。
+// EnsureConnected は shared スコープの stdio バックエンド向けに、初回のみ
+// バックエンドへ接続する（プロセスを起動する）。同時呼び出しは最初の1つ
+// （リーダー）だけが接続を試行し、他は結果を待つ（sessionSlot.acquire）。
+// 接続失敗時は次のリクエストでリトライ可能。
 // http バックエンドは ListTools・CallTool・ListToolInfos が操作ごとに独立した
 // セッションを張るためこのメソッドを経由しない（呼び出し自体は動作するが、
-// 共有セッションを1本確立するだけで以降使われない）。
+// 共有セッションを1本確立するだけで以降使われない）。agent スコープの stdio
+// でも共有セッションを張るだけなので、IsPersistent が true のときだけ呼ぶ。
 func (c *MCPBackendClient) EnsureConnected(ctx context.Context) (rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/MCPBackendClient/EnsureConnected")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	for {
-		c.mu.Lock()
-		switch {
-		case c.connected:
-			c.mu.Unlock()
-			return nil
-		case c.closed:
-			c.mu.Unlock()
-			return fmt.Errorf("backend %s: client closed", c.name)
-		case c.connecting != nil:
-			att := c.connecting
-			c.mu.Unlock()
-			c.waiting.Add(1)
-			select {
-			case <-att.done:
-				c.waiting.Add(-1)
-			case <-ctx.Done():
-				c.waiting.Add(-1)
-				return fmt.Errorf("backend %s: wait for connect: %w", c.name, ctx.Err())
-			}
-			if att.err != nil {
-				// リーダーの ctx 起因の失敗はこの呼び出しの成否を意味しないので、
-				// 自分の ctx で試行し直す。それ以外の失敗は共有して即座に返す
-				// （待機者が順番に同じ失敗を繰り返さないため）。
-				if errors.Is(att.err, context.Canceled) ||
-					errors.Is(att.err, context.DeadlineExceeded) {
-					continue
-				}
-				return att.err
-			}
-			continue
-		default:
-			att := &connectAttempt{done: make(chan struct{})}
-			c.connecting = att
-			c.mu.Unlock()
-			return c.leadConnect(ctx, att)
-		}
+	_, done, err := c.shared.acquire(ctx, c)
+	if errors.Is(err, errSlotRetired) {
+		return fmt.Errorf("backend %s: client closed", c.name)
 	}
-}
-
-// leadConnect はリーダーとして接続試行を実行し、結果を待機者へ公開する。
-// ロックを保持せずにネットワーク I/O を行うため、Close や待機者をブロックしない。
-func (c *MCPBackendClient) leadConnect(ctx context.Context, att *connectAttempt) error {
-	session, err := c.connect(ctx)
 	if err != nil {
-		err = fmt.Errorf("backend %s: connect: %w", c.name, err)
+		return err
 	}
-
-	var staleSession *mcp.ClientSession
-	c.mu.Lock()
-	c.connecting = nil
-	if err == nil {
-		if c.closed {
-			// 接続中に Close された場合はこのセッションを採用せず破棄する。
-			staleSession = session
-			err = fmt.Errorf("backend %s: client closed", c.name)
-		} else {
-			c.session = session
-			c.connected = true
-		}
-	}
-	c.mu.Unlock()
-
-	if staleSession != nil {
-		staleSession.Close()
-	}
-	att.err = err
-	close(att.done)
-	return err
-}
-
-// ensureSession は stdio 用の共有セッションを保証した上で返す。http では使わない
-// （呼び出し側は withStatelessSession を使う）。
-func (c *MCPBackendClient) ensureSession(ctx context.Context) (*mcp.ClientSession, error) {
-	if err := c.EnsureConnected(ctx); err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.session == nil {
-		return nil, fmt.Errorf("backend %s: client closed", c.name)
-	}
-	return c.session, nil
+	done()
+	return nil
 }
 
 // isDeadSessionError は再接続が必要なセッション失効を示すエラーかを判定する。
 // バックエンドが応答した JSON-RPC エラー（ツールの業務エラー等）や HTTP レベルの
 // 拒否（認証失敗等）はセッション自体が生きているため対象にしない。
-// stdio の共有セッションにのみ意味があり、http の都度接続パスでは使わない
+// stdio の長寿命セッションにのみ意味があり、http の都度接続パスでは使わない
 // （毎回新しいセッションを張るため、失効したセッションを使い回すことがない）。
 func isDeadSessionError(err error) bool {
 	return errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing)
-}
-
-// invalidateSession は session がまだ現在の（stdio 共有）セッションであれば破棄し、
-// 次のリクエストで再接続させる。既に別のセッションへ入れ替わっている場合や
-// Close 済みの場合は何もしない。
-func (c *MCPBackendClient) invalidateSession(session *mcp.ClientSession) {
-	c.mu.Lock()
-	if c.closed || c.session != session {
-		c.mu.Unlock()
-		return
-	}
-	c.session = nil
-	c.connected = false
-	c.mu.Unlock()
-	session.Close()
 }
 
 // withStatelessSession は http バックエンド向けに、呼び出し元の ctx で新しい
@@ -262,10 +175,7 @@ func (c *MCPBackendClient) withStatelessSession(
 	ctx context.Context,
 	fn func(*mcp.ClientSession) error,
 ) error {
-	c.mu.Lock()
-	closed := c.closed
-	c.mu.Unlock()
-	if closed {
+	if c.isClosed() {
 		return fmt.Errorf("backend %s: client closed", c.name)
 	}
 
@@ -277,10 +187,7 @@ func (c *MCPBackendClient) withStatelessSession(
 	// 接続中に Close が割り込んだ場合は fn を実行せず破棄する。
 	// シャットダウン中のリクエストがツール呼び出しとしてバックエンドへ
 	// 到達しないようにするため。
-	c.mu.Lock()
-	closed = c.closed
-	c.mu.Unlock()
-	if closed {
+	if c.isClosed() {
 		session.Close()
 		return fmt.Errorf("backend %s: client closed", c.name)
 	}
@@ -294,8 +201,9 @@ func (c *MCPBackendClient) withStatelessSession(
 // そのまま反映される。バックエンドが SEP-2549 の ttlMs を宣言した場合のみ、
 // SDK がその期間だけ結果をキャッシュする。
 // http バックエンドは呼び出しごとに新しいセッションを張って即座にクローズする
-// （withStatelessSession）。stdio バックエンドは共有セッションを使い回し、
-// 失効時のみ invalidateSession で破棄・再接続する。
+// （withStatelessSession）。stdio バックエンドは長寿命のセッション（shared は
+// 共有、agent は呼び出し元エージェントのもの）を使い回し、失効時のみ破棄・
+// 再接続する（withPersistentSession）。
 func (c *MCPBackendClient) ListTools(
 	ctx context.Context,
 	params *mcp.ListToolsParams,
@@ -314,14 +222,11 @@ func (c *MCPBackendClient) ListTools(
 		return res, err
 	}
 
-	session, err := c.ensureSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := session.ListTools(ctx, params)
-	if isDeadSessionError(err) {
-		c.invalidateSession(session)
-	}
+	var res *mcp.ListToolsResult
+	err := c.withPersistentSession(ctx, false, func(session *mcp.ClientSession) (err error) {
+		res, err = session.ListTools(ctx, params)
+		return err
+	})
 	return res, err
 }
 
@@ -348,61 +253,49 @@ func (c *MCPBackendClient) CallTool(
 		return res, err
 	}
 
-	session, err := c.ensureSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-	if isDeadSessionError(err) {
-		c.invalidateSession(session)
-	}
+	var res *mcp.CallToolResult
+	err := c.withPersistentSession(ctx, false, func(session *mcp.ClientSession) (err error) {
+		res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		return err
+	})
 	return res, err
 }
 
 // ListToolInfos はバックエンドの tools/list を全ページ問い合わせ、
-// (name, description) の一覧を返す。http バックエンドは呼び出しごとに
-// 新しいセッションで問い合わせる。
+// (name, description) の一覧を返す（/mcp/list のツールカタログ）。http
+// バックエンドは呼び出しごとに新しいセッションで問い合わせる。agent スコープの
+// stdio は呼び出し元のエージェントに紐づかないため、カタログ専用のセッション
+// （catalogSessionKey）で問い合わせる。
 func (c *MCPBackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error) {
 	ctx, cancel := c.withCallTimeout(ctx)
 	defer cancel()
 
-	if c.cfg.Transport == config.MCPTransportHTTP {
-		infos := []ToolInfo{}
-		err := c.withStatelessSession(ctx, func(session *mcp.ClientSession) error {
-			for tool, err := range session.Tools(ctx, nil) {
-				if err != nil {
-					return fmt.Errorf("backend %s: list tools: %w", c.name, err)
-				}
-				infos = append(infos, ToolInfo{Name: tool.Name, Description: tool.Description})
+	var infos []ToolInfo
+	list := func(session *mcp.ClientSession) error {
+		infos = []ToolInfo{}
+		for tool, err := range session.Tools(ctx, nil) {
+			if err != nil {
+				return fmt.Errorf("backend %s: list tools: %w", c.name, err)
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+			infos = append(infos, ToolInfo{Name: tool.Name, Description: tool.Description})
 		}
-		return infos, nil
+		return nil
 	}
-
-	session, err := c.ensureSession(ctx)
+	var err error
+	if c.cfg.Transport == config.MCPTransportHTTP {
+		err = c.withStatelessSession(ctx, list)
+	} else {
+		err = c.withPersistentSession(ctx, true, list)
+	}
 	if err != nil {
 		return nil, err
-	}
-	infos := []ToolInfo{}
-	for tool, err := range session.Tools(ctx, nil) {
-		if err != nil {
-			if isDeadSessionError(err) {
-				c.invalidateSession(session)
-			}
-			return nil, fmt.Errorf("backend %s: list tools: %w", c.name, err)
-		}
-		infos = append(infos, ToolInfo{Name: tool.Name, Description: tool.Description})
 	}
 	return infos, nil
 }
 
 // withSession は fn をバックエンドのセッションで実行する。http バックエンドは
 // 呼び出しごとに新しいセッション（withStatelessSession）、stdio バックエンドは
-// 共有セッションを使い、失効時のみ invalidateSession で破棄する。
+// 長寿命のセッション（withPersistentSession）を使う。
 func (c *MCPBackendClient) withSession(
 	ctx context.Context,
 	fn func(*mcp.ClientSession) error,
@@ -410,15 +303,7 @@ func (c *MCPBackendClient) withSession(
 	if c.cfg.Transport == config.MCPTransportHTTP {
 		return c.withStatelessSession(ctx, fn)
 	}
-	session, err := c.ensureSession(ctx)
-	if err != nil {
-		return err
-	}
-	err = fn(session)
-	if isDeadSessionError(err) {
-		c.invalidateSession(session)
-	}
-	return err
+	return c.withPersistentSession(ctx, false, fn)
 }
 
 // callBackendWithCapability は resources/* や prompts/* のように、バックエンドの
@@ -531,18 +416,15 @@ func (c *MCPBackendClient) GetPrompt(
 		attribute.String("prompt-name", params.Name))
 }
 
-// Close はバックエンドとの接続を閉じ、以降の接続を禁止する。
-// 進行中の接続試行を待たずに即座に返る。試行中だったセッションは
-// リーダー側が closed フラグを見て破棄する。
+// Close はバックエンドとの接続を閉じ（stdio はプロセスを終了し）、以降の接続を
+// 禁止する。進行中の接続試行は待たない。試行中だったセッションはリーダー側が
+// closed フラグ（スロットの retired）を見て破棄する。
 func (c *MCPBackendClient) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
-	if c.session != nil {
-		c.session.Close()
-		c.session = nil
-		c.connected = false
-	}
+	c.mu.Unlock()
+	c.shared.retire()()
+	c.closeAgents()
 	c.closeIdleConnections()
 }
 
@@ -593,7 +475,8 @@ func withoutSDKContextValues(ctx context.Context) context.Context {
 // clientOptions はバックエンドへの initialize で広告する capability を組み立てる。
 // MCP Apps の UI 拡張（io.modelcontextprotocol/ui）は、http バックエンドでは
 // 呼び出し元を UI 対応とみなした場合（newMCPAppsMiddleware が ctx に載せる）のみ
-// 広告し、stdio バックエンドではセッションを全呼び出し元で共有するため常に広告する
+// 広告し、stdio バックエンドではセッションを複数の呼び出し元（agent スコープでも
+// 同じエージェントの UI 対応・非対応のホスト）で共有しうるため常に広告する
 // （UI 非対応の呼び出し元へはゲートウェイが UI を取り除く）。UI 拡張を広告しない
 // 場合は SDK の既定の capability のまま（nil）にする。
 func (c *MCPBackendClient) clientOptions(ctx context.Context) *mcp.ClientOptions {

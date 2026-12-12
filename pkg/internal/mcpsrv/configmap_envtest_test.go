@@ -53,6 +53,10 @@ func envtestBinaryAssetsDirectory() (string, error) {
 // TestMain starts a single envtest kube-apiserver/etcd for the whole package
 // instead of one per test, since each instance takes seconds to boot.
 func TestMain(m *testing.M) {
+	// stdio バックエンドのテストが子プロセスとして起動した場合は、envtest を
+	// 起動せずに stdio MCP サーバーとして動いて終了する。
+	runStdioTestServerIfRequested()
+
 	assetsDir, err := envtestBinaryAssetsDirectory()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "resolve envtest binary assets directory:", err)

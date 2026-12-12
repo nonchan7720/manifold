@@ -142,6 +142,52 @@ func (c *Client) Del(ctx context.Context, key string) (rErr error) {
 	return nil
 }
 
+// SetNX はキーが存在しないか期限切れのときだけ値を保存し、保存したかを返す。
+// 期限切れの行は上書きする。1 文で判定と保存を行うので原子的。
+func (c *Client) SetNX(
+	ctx context.Context, key, value string, expiration time.Duration,
+) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "sqlite/Client/SetNX")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	now := time.Now()
+	res, err := c.db.ExecContext(
+		ctx,
+		`INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+		 WHERE kv_store.expires_at <= ?`,
+		key, value, now.Add(expiration).Unix(), now.Unix(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("sqlite SetNX: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("sqlite SetNX: %w", err)
+	}
+	return n > 0, nil
+}
+
+// CompareAndDelete はキーの値が value と一致するときだけ削除し、削除したかを返す。
+func (c *Client) CompareAndDelete(ctx context.Context, key, value string) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "sqlite/Client/CompareAndDelete")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	res, err := c.db.ExecContext(
+		ctx,
+		`DELETE FROM kv_store WHERE key = ? AND value = ? AND expires_at > ?`,
+		key, value, time.Now().Unix(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("sqlite CompareAndDelete: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("sqlite CompareAndDelete: %w", err)
+	}
+	return n > 0, nil
+}
+
 // DeleteExpired は期限切れのレコードをすべて削除する。
 func (c *Client) DeleteExpired(ctx context.Context) error {
 	_, err := c.db.ExecContext(ctx, `DELETE FROM kv_store WHERE expires_at <= ?`, time.Now().Unix())

@@ -815,7 +815,7 @@ func TestMCPBackendClient_EnsureConnected_WaitersShareLeaderFailure(t *testing.T
 		go func() { errs <- bc.EnsureConnected(context.Background()) }()
 	}
 	// 全待機者が進行中の試行に合流したことを確認してから失敗させる
-	require.Eventually(t, func() bool { return bc.waiting.Load() == waiters },
+	require.Eventually(t, func() bool { return bc.shared.waiting.Load() == waiters },
 		5*time.Second, 5*time.Millisecond, "all waiters should join the in-flight attempt")
 	release()
 

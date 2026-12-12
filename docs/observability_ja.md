@@ -61,6 +61,9 @@ Go ランタイムのメトリクスと `otelhttp` のリクエストメトリ�
 | `http_server_active_requests` | UpDownCounter | 処理中の HTTP リクエスト数（`http.server.active_requests`）。長時間接続の SSE / WebSocket も接続中は数える。`/healthz`・`/readyz`・`/metrics` は数えない |
 | `manifold_tool_calls_total` | counter | `tools/call` の回数。ラベルは `server`・`tool`・`status`（`ok` / `error`） |
 | `manifold_tool_call_duration_seconds` | histogram | `tools/call` の所要時間。ラベルは同じ |
+| `manifold_stdio_processes` | gauge | 動いている（起動中を含む）stdio バックエンドのプロセス数。ラベルは `server` |
+| `manifold_stdio_forwards_total` | counter | エージェントの stdio プロセスを動かす Pod へ転送したリクエスト数。ラベルは `server`・`result`（`ok` / `error`）（[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照） |
+| `manifold_stdio_process_rejections_total` | counter | プロセス数の上限でプロセスの起動を断った回数。ラベルは `server`・`limit`（`server`: `session.maxProcesses` / `gateway`: `gateway.stdio.maxProcesses`） |
 
 ゲートウェイは I/O バウンドで、時間の大半をバックエンドの応答待ちに費やします。そのため同時接続数が増えても CPU・メモリはあまり上がらず、CPU / メモリ基準の HPA は実際の負荷に遅れます。リクエストレートか処理中リクエスト数でスケールさせてください。たとえば [KEDA](https://keda.sh) の Prometheus トリガーを使う場合は次のようにします。
 
@@ -90,3 +93,69 @@ spec:
 ```
 
 KEDA は `threshold` を 1 レプリカあたりの目標値として扱うので、必要なレプリカ数は query の値を `threshold` で割った数になります。ラベルセレクタ（`job`）はスクレイプ設定に合わせてください。複数レプリカで動かす際の要件は、[Kubernetes / 複数レプリカでの運用](kubernetes_ja.md)を参照してください。
+
+### stdio のプロセス数でスケールする
+
+stdio バックエンドを `session.scope: agent` で使う場合（[エージェント単位のセッション](mcp-backends_ja.md#エージェント単位のセッションsession)）、Pod の上限になるのはリクエスト数よりも同時に動かせるプロセス数です。Pod あたりのプロセス数が `gateway.stdio.maxProcesses` に達する前に Pod を増やすよう、目標値を上限より小さく（例: 80%）します。
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: manifold
+spec:
+  scaleTargetRef:
+    name: manifold
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          # Pod の終了でエージェントの状態が失われるので、スケールインは緩やかに
+          stabilizationWindowSeconds: 1800
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 600
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        # 全 Pod 合計の stdio プロセス数。gateway.stdio.maxProcesses: 50 の 80% を Pod あたりの目標にする
+        query: sum(manifold_stdio_processes{job="manifold"})
+        threshold: "40"
+```
+
+[Prometheus Adapter](https://github.com/kubernetes-sigs/prometheus-adapter) 経由で HPA を使う場合は、`manifold_stdio_processes` を Pod 単位の合計（`sum by (pod)`）として公開し、`Pods` メトリクスの `AverageValue` を目標にします。
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: manifold
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: manifold
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Pods
+      pods:
+        metric:
+          name: manifold_stdio_processes
+        target:
+          type: AverageValue
+          averageValue: "40"
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 1800
+```
+
+注意点:
+
+- スケールアウトしても、既存のエージェントのプロセスは新しい Pod へ移りません。新しい Pod には、最初のリクエストがそこへ届いた新しいエージェントのプロセスが起動します。
+- `manifold_stdio_process_rejections_total` が増えている場合は、スケールアウトが間に合っていません。目標値を下げるか `maxReplicaCount` を見直してください。アラートの例: `sum(rate(manifold_stdio_process_rejections_total[5m])) > 0`。
+- 複数レプリカでは `gateway.stdio.advertiseURL` を設定し、エージェントのリクエストを持ち主の Pod に届けてください（[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照）。
