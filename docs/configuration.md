@@ -26,6 +26,7 @@ This page covers how the config file is laid out and the settings shared by ever
 | `authz` | Tool authorization (OPA) | [Tool authorization](authorization.md) |
 | `guardrail` | Guardrails | [Guardrails](guardrails.md) |
 | `audit` | Audit log | [Audit log](audit-log.md) |
+| `toolMetrics` | Tool-call metrics sent to a queue | [Tool-call metrics](tool-metrics.md) |
 | `telemetry` | OpenTelemetry | [Observability](observability.md) |
 
 ## Splitting the config across files (`include`)
