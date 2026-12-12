@@ -61,6 +61,8 @@ On top of the Go runtime metrics and the `otelhttp` request metrics (`http_serve
 | `http_server_active_requests` | UpDownCounter | In-flight HTTP requests (`http.server.active_requests`). Long-lived SSE / WebSocket connections are counted while open; `/healthz`, `/readyz` and `/metrics` are not |
 | `manifold_tool_calls_total` | counter | `tools/call` requests, labelled `server`, `tool`, `status` (`ok` / `error`) |
 | `manifold_tool_call_duration_seconds` | histogram | `tools/call` duration, same labels |
+| `manifold_stdio_processes` | gauge | Running (or starting) stdio backend processes, labelled `server` |
+| `manifold_stdio_process_rejections_total` | counter | Process starts refused by a process limit, labelled `server` and `limit` (`server`: `session.maxProcesses` / `gateway`: `gateway.stdio.maxProcesses`) |
 
 The gateway is I/O-bound: most of its time is spent waiting on backends, so CPU and memory stay low while concurrency climbs, and CPU/memory-based HPA scaling lags behind real load. Scale on request rate or in-flight requests instead. For example, with [KEDA](https://keda.sh) and its Prometheus trigger:
 
@@ -90,3 +92,69 @@ spec:
 ```
 
 KEDA treats `threshold` as a per-replica target, so the desired replica count is the query value divided by it. Adjust the label selector (`job`) to your scrape config, and see [Running on Kubernetes / multiple replicas](kubernetes.md) for what multiple replicas require.
+
+### Scaling on stdio processes
+
+With stdio backends on `session.scope: agent` ([Per-agent sessions](mcp-backends.md#per-agent-sessions-session)), what limits a pod is the number of processes it can run at once rather than the request count. Set the target below `gateway.stdio.maxProcesses` (for example 80%) so that pods are added before they reach the limit.
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: manifold
+spec:
+  scaleTargetRef:
+    name: manifold
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          # a terminating pod loses its agents' state, so scale in slowly
+          stabilizationWindowSeconds: 1800
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 600
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        # stdio processes across all pods; target 80% of gateway.stdio.maxProcesses: 50 per pod
+        query: sum(manifold_stdio_processes{job="manifold"})
+        threshold: "40"
+```
+
+For an HPA through the [Prometheus Adapter](https://github.com/kubernetes-sigs/prometheus-adapter), expose `manifold_stdio_processes` summed per pod (`sum by (pod)`) and target its `AverageValue` as a `Pods` metric.
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: manifold
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: manifold
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Pods
+      pods:
+        metric:
+          name: manifold_stdio_processes
+        target:
+          type: AverageValue
+          averageValue: "40"
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 1800
+```
+
+Notes:
+
+- Scaling out does not move existing agents' processes. A new pod starts processes for the agents routed to it.
+- A rising `manifold_stdio_process_rejections_total` means scale-out is not keeping up: lower the target or raise `maxReplicaCount`. Example alert: `sum(rate(manifold_stdio_process_rejections_total[5m])) > 0`.
+- Each agent must be routed to the same pod (see [Routing stdio agents to the same pod](kubernetes.md#routing-stdio-agents-to-the-same-pod)).

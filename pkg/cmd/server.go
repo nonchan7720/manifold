@@ -95,8 +95,10 @@ func resolveMCPServer(
 		return srv
 	}
 
-	// stdio バックエンドはプロセスを全呼び出し元で共有するため、遅延接続で
-	// 1回だけ起動しておく（IsPersistent）。http バックエンドは ListTools・
+	// shared スコープの stdio バックエンドはプロセスを全呼び出し元で共有するため、
+	// 遅延接続で1回だけ起動しておく（IsPersistent）。agent スコープの stdio は
+	// エージェントごとに最初のバックエンド呼び出しで起動するので、ここでは
+	// 起動しない（initialize だけのリクエストでプロセスを増やさない）。http バックエンドは ListTools・
 	// CallTool 等が操作ごとに独立したセッションを張る完全ステートレス方式の
 	// ため、ここで事前接続しても意味がなく、また呼び出し元の認証コンテキスト
 	// を先取りして共有セッションに焼き付けてしまう（マルチテナント漏洩の再現）
@@ -174,6 +176,34 @@ func writeIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
+// agentIdentityMiddleware derives the calling agent's identityKey for an
+// agent-scoped stdio server (mcpServers.<name>.session.scope: agent) from the
+// identities profile named by session.identity, and stores it in the request
+// context (domainedge.WithIdentityKey) for MCPBackendClient to pick the
+// agent's own backend process. Config validation guarantees the profile
+// exists, so a missing resolver is a wiring bug (500 via writeIdentityError).
+func agentIdentityMiddleware(
+	srv *config.Server, identityResolvers map[string]identity.Resolver, next http.Handler,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resolver, ok := identityResolvers[srv.Session.Identity]
+		if !ok {
+			writeIdentityError(w, r, fmt.Errorf(
+				"mcpAuthMiddleware: no identity resolver wired for profile %q",
+				srv.Session.Identity,
+			))
+			return
+		}
+		identityKey, err := resolver.Resolve(r.Context(), r)
+		if err != nil {
+			writeIdentityError(w, r, err)
+			return
+		}
+		ctx := domainedge.WithIdentityKey(r.Context(), identityKey)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // mcpAuthMiddleware protects the /mcp/{server_name} route. For a
 // reverse-transport server it derives identityKey (skipping the pass-through
 // JWT check entirely, which has no backend to forward the Bearer token to —
@@ -182,7 +212,8 @@ func writeIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 // ReverseGateway.ResolveServer to read back. Every other server keeps the
 // middleware.JWT check, which verifies the Bearer token only for servers with
 // mcpServers.<name>.auth.jwt (see newTokenVerifiers) and passes it through
-// otherwise.
+// otherwise. An agent-scoped stdio server additionally derives the agent's
+// identityKey after that check (agentIdentityMiddleware).
 func mcpAuthMiddleware(
 	servers config.Servers,
 	reverseGateway *mcpsrv.ReverseGateway,
@@ -194,8 +225,20 @@ func mcpAuthMiddleware(
 	jwt := middleware.JWT(servers, pathValueName, jwtOpts...)
 	return func(next http.Handler) http.Handler {
 		withJWT := jwt(next)
+		// agent スコープの stdio サーバーは、下流の認証（auth.jwt）を通した後に
+		// エージェントを識別する。
+		withAgentIdentity := map[string]http.Handler{}
+		for name, srv := range servers {
+			if srv != nil && srv.IsAgentScopedStdio() {
+				withAgentIdentity[name] = jwt(agentIdentityMiddleware(srv, identityResolvers, next))
+			}
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			name := r.PathValue(pathValueName)
+			if h, ok := withAgentIdentity[name]; ok {
+				h.ServeHTTP(w, r)
+				return
+			}
 			srv, exists := servers[name]
 			if reverseGateway == nil || !exists || !reverseGateway.HasServer(name) {
 				withJWT.ServeHTTP(w, r)
@@ -344,7 +387,7 @@ func newMCPServer(
 	middlewareFn func(name string) []mcp.Middleware,
 	extraOpts ...mcpsrv.Option,
 ) (*mcpsrv.MCPServer, error) {
-	opts := slices.Clone(extraOpts)
+	opts := append(slices.Clone(extraOpts), mcpsrv.WithStdioConfig(gateway.Stdio))
 	if middlewareFn != nil {
 		opts = append(opts, mcpsrv.WithServerMiddleware(middlewareFn))
 	}

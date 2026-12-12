@@ -103,6 +103,9 @@ type Server struct {
 	Command   string            `mapstructure:"command"` // stdio 用
 	Args      []string          `mapstructure:"args"`
 	Env       map[string]string `mapstructure:"env"`
+	// Session は stdio バックエンドのプロセスを呼び出し元とどう対応させるか
+	// （全呼び出し元で共有するか、エージェントごとに起動するか）。stdio のみ。
+	Session *StdioSession `mapstructure:"session"`
 
 	// reverse トランスポート用（WebMCP reverse connection gateway）
 	Origin   string `mapstructure:"origin"`   // ブリッジ対象タブの許可 origin
@@ -351,6 +354,7 @@ func (s Server) ValidateWithContext(ctx context.Context) error {
 		})),
 		validation.Field(&s.Agents, validation.WithContext(s.validateAgents)),
 		validation.Field(&s.Apps, validation.By(s.validateApps)),
+		validation.Field(&s.Session, validation.By(s.validateSession)),
 		// MCP バックエンドはバックエンド自身の prompts を中継するので、prompts の
 		// 取得元を設定できるのは OpenAPI モードのみ。
 		validation.Field(&s.Prompts, validation.When(!s.IsOpenAPI(),

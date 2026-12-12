@@ -29,10 +29,73 @@ The backend's tools (`tools/list` / `tools/call`) and prompts (`prompts/list` / 
 | `transport` | Backend | How Manifold connects |
 | ----------- | ------- | --------------------- |
 | `http` | The MCP endpoint at `url` | Opens a fresh connection per request and never shares a session across callers |
-| `stdio` | The process started with `command` / `args` / `env` | Connects on the first request, so the gateway does not depend on the backend at startup. All callers share one session |
+| `stdio` | The process started with `command` / `args` / `env` | Connects on the first request, so the gateway does not depend on the backend at startup. By default all callers share one session (process); with `session.scope: agent` each agent gets its own process (see [Per-agent sessions](#per-agent-sessions-session)) |
 | `reverse` | WebMCP tools that live in a browser tab | See the [WebMCP reverse gateway design document](design/webmcp-reverse-gateway.md) and the [browser extension](../tools/extension/README.md) |
 
 One request to a backend (`tools/call`, `tools/list`, and so on) is bounded by `callTimeout` (default `60s`). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
+
+## Per-agent sessions (`session`)
+
+Many stdio MCP servers (browser automation, REPLs, editors that remember open files, and so on) keep state inside the process. By default (`session.scope: shared`) every caller shares one process, so one agent's actions show up for another agent. With `session.scope: agent`, Manifold starts one process per agent and sends each agent's calls to its own process.
+
+```yaml
+identities:
+  agents:
+    source: jwt
+    claim: sub
+    issuer: https://idp.example.com
+    jwksURL: https://idp.example.com/.well-known/jwks.json
+
+gateway:
+  stdio:
+    maxProcesses: 50 # total stdio processes this pod may run
+
+mcpServers:
+  browser:
+    description: A browser per agent
+    transport: stdio
+    command: npx
+    args: ["@playwright/mcp@latest"]
+    session:
+      scope: agent
+      identity: agents   # identities profile that identifies the agent
+      maxProcesses: 40   # limit on this server's agent processes
+      idleTimeout: 10m   # stop a process unused for this long
+```
+
+### Identifying the agent
+
+The identity profile named by `session.identity` (`jwt` / `header` / `introspection`) derives the agent's key from the request. Profiles are written the same way as for the WebMCP reverse gateway (see [User identification (identity profiles)](design/webmcp-reverse-gateway.md#user-identification-identity-profiles)).
+
+- A request whose key cannot be derived gets `401`; if the identity source (a JWKS or introspection endpoint) is unreachable, it gets `503`.
+- Downstream authentication (the Bearer check and `auth.jwt`) still runs before identification.
+- Manifold serves MCP over stateless HTTP, so it identifies agents by identity rather than by `Mcp-Session-Id`. A client that reconnects keeps its process as long as its key stays the same.
+- To keep the same process across token refreshes, derive the key from a value that refreshes don't change, such as the JWT `sub`.
+
+### Starting and stopping processes
+
+- An agent's process starts on its first backend call (such as `tools/list` or `tools/call`); `initialize` alone does not start one.
+- A process unused for `idleTimeout` (default `10m`) after its last call completes is stopped. A process with a call in progress is never stopped.
+- If a process exits on its own, the next call starts a new one.
+- In every case the state inside the process is lost. All processes are stopped when the gateway shuts down.
+
+### Limiting the number of processes
+
+Each process uses the container's memory and CPU, so derive the limits from the pod's `resources.limits`.
+
+| Setting | What it counts |
+| ------- | -------------- |
+| `session.maxProcesses` | That server's agent processes |
+| `gateway.stdio.maxProcesses` | Every stdio process in the pod, including `shared` ones |
+
+- At the limit, a call from an agent that has no process yet fails without starting one (`stdio process limit reached`). Agents that already have a process keep using it.
+- Manifold never stops another agent's process to make room, since that would silently lose that agent's state. Room frees up when a process is stopped for idleness or exits.
+- Add pods before the limit is reached. To autoscale on the number of processes, see [Observability](observability.md#scaling-on-stdio-processes).
+
+### Other notes
+
+- `/mcp/list?tools=true` is not tied to an agent, so it starts one process dedicated to the tool catalog. That process counts toward the limits and is stopped after `idleTimeout`.
+- Processes live in the pod's memory, so with multiple replicas each agent's requests must reach the same pod (see [Kubernetes / multiple replicas](kubernetes.md)).
 
 ## MCP Apps (`apps`)
 
@@ -54,7 +117,7 @@ mcpServers:
     apps: true
 ```
 
-Toward the backend, an `http` backend is told the caller supports MCP Apps (in its `initialize`) only when Manifold treats the caller as supporting them. A `stdio` backend shares one session between every caller, so it is always told so; Manifold strips the UI for callers that don't support it. Tools with a UI should still return text content, for those callers.
+Toward the backend, an `http` backend is told the caller supports MCP Apps (in its `initialize`) only when Manifold treats the caller as supporting them. A `stdio` backend's session can serve several callers (even with `session.scope: agent`, one agent may call from hosts with and without UI support), so it is always told so; Manifold strips the UI for callers that don't support it. Tools with a UI should still return text content, for those callers.
 
 Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
 

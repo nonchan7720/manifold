@@ -16,7 +16,8 @@ This page covers how the config file is laid out and the settings shared by ever
 | `include` | Splitting the config across files | [Splitting the config across files](#splitting-the-config-across-files-include) |
 | `gateway` | Port, TLS, encryption key, shutdown, timeouts | [`gateway`](#gateway) |
 | `gateway.specRefresh` | Periodic refresh of OpenAPI specs | [OpenAPI / Swagger backends](openapi.md#refreshing-the-spec-periodically-gatewayspecrefresh) |
-| `gateway.edge` / `identities` | WebMCP reverse gateway | [Design document](design/webmcp-reverse-gateway.md) |
+| `gateway.edge` / `identities` | WebMCP reverse gateway, identifying agents | [Design document](design/webmcp-reverse-gateway.md), [Per-agent sessions](mcp-backends.md#per-agent-sessions-session) |
+| `gateway.stdio` | Limit on stdio backend processes | [Per-agent sessions](mcp-backends.md#per-agent-sessions-session) |
 | `mcpServers.<name>` | An MCP backend or an OpenAPI / Swagger backend | [`mcpServers.<name>`](#mcpserversname) |
 | `agents.<name>` | An A2A agent | [A2A agents](a2a-agents.md#agentsname) |
 | `oauth.cimd` | Accepting downstream clients through CIMD | [Downstream client registration](oauth-clients.md#oauthcimd-reference) |
@@ -127,6 +128,7 @@ allow if {
 | `timeouts.read` | duration | Max time to read a whole request including the body (default: unlimited). Leave unset: MCP Streamable HTTP / SSE and the edge WebSocket are long-lived |
 | `timeouts.write` | duration | Max time to write a response (default: unlimited). Leave unset for the same reason as `timeouts.read` |
 | `maxRequestBodySize` | int | Max request body size in bytes for `/mcp/{server_name}`; larger requests get `413` (default: `0` = unlimited). Tool arguments carrying base64 file content travel in this body, so if you use them set it to at least `fileFetch.maxSize` × 4/3 (base64 overhead) plus headroom
+| `stdio.maxProcesses` | int | Max number of stdio backend processes this gateway (pod) keeps running at once, counted across all servers and scopes. At the limit a new process is not started and the call fails (default: `0` = unlimited; see [Per-agent sessions](mcp-backends.md#per-agent-sessions-session)) |
 
 ## `mcpServers.<name>`
 
@@ -142,6 +144,10 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `command`       | string            | Command for the stdio transport                                      |
 | `args`          | []string          | Arguments for the stdio command                                      |
 | `env`           | map[string]string | Environment variables for the stdio process                          |
+| `session.scope` | string            | How stdio processes map to callers: `shared` (default; one process shared by all callers) or `agent` (one process per agent). stdio only (see [Per-agent sessions](mcp-backends.md#per-agent-sessions-session)) |
+| `session.identity` | string         | Name of the [`identities`](design/webmcp-reverse-gateway.md#user-identification-identity-profiles) profile that identifies the agent. Required with `scope: agent` |
+| `session.maxProcesses` | int        | Max number of agent processes this server keeps running at once (default: `0` = unlimited). `scope: agent` only |
+| `session.idleTimeout` | duration    | Stop an agent's process once it has been unused this long since its last call (default: `10m`). `scope: agent` only |
 | `callTimeout`   | duration          | Timeout of one request to an MCP backend (`http` / `stdio` / `reverse`), such as `tools/call` or `tools/list` (default `60s`). A timed-out call returns an error to the caller; on `reverse`, a timed-out `tools/call` is a tool error saying the tab did not respond, and a timed-out `tools/list` when the tab connects fails that connection. It does not stop the stdio process |
 | `spec`          | string            | Path, URL, or `configmap://<namespace>/<name>/<key>` reference to an OpenAPI/Swagger specification. Required for OpenAPI mode unless `tools.file` is set — the gateway never reads it then, but `manifold openapi generate`, `--check`, and `openapi tools --from-spec` need it |
 | `baseURL`       | string            | API base URL for OpenAPI mode. With `spec`, defaults to the spec's first `servers` entry (a relative one is resolved against the spec URL); config validation (and gateway startup) fails when that yields no absolute http(s) URL, so set `baseURL` explicitly when a local spec file has no `servers` or only relative ones such as `/api/v1` (behavior change in 1.19). Required with `tools.file` alone |

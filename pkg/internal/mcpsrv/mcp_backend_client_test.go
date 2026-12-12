@@ -111,16 +111,14 @@ func TestBuildTransport_Stdio_WithCommand(t *testing.T) {
 
 func TestMCPBackendClient_Close_NotConnected(t *testing.T) {
 	c := &MCPBackendClient{
-		name:      "test",
-		cfg:       &config.Server{},
-		connected: false,
-		session:   nil,
+		name: "test",
+		cfg:  &config.Server{},
 	}
 	// 接続していない場合はパニックしない
 	require.NotPanics(t, func() {
 		c.Close()
 	})
-	require.False(t, c.connected)
+	require.Nil(t, c.shared.session)
 }
 
 // TestMCPBackendClient_HTTP_ClosedClientRejectsCalls は、Close 済みの

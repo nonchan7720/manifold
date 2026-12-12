@@ -29,10 +29,73 @@ sqlite:
 | `transport` | 接続先 | 接続のしかた |
 | ----------- | ------ | ------------ |
 | `http` | `url` の MCP エンドポイント | リクエストごとに接続を確立し、呼び出し元をまたいでセッションを共有しません |
-| `stdio` | `command` / `args` / `env` で起動するプロセス | 初回リクエスト時に接続を確立します（ゲートウェイの起動はバックエンドに依存しません）。全呼び出し元で 1 つのセッションを共有します |
+| `stdio` | `command` / `args` / `env` で起動するプロセス | 初回リクエスト時に接続を確立します（ゲートウェイの起動はバックエンドに依存しません）。デフォルトでは全呼び出し元で 1 つのセッション（プロセス）を共有します。`session.scope: agent` ではエージェントごとにプロセスを起動します（[エージェント単位のセッション](#エージェント単位のセッションsession) 参照） |
 | `reverse` | ブラウザのタブが公開する WebMCP ツール | [WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway_ja.md)と[ブラウザ拡張](../tools/extension/README_ja.md)を参照してください |
 
 バックエンドへの 1 回のリクエスト（`tools/call` や `tools/list` など）には、`callTimeout`（既定 `60s`）の上限が掛かります。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
+
+## エージェント単位のセッション（`session`）
+
+stdio の MCP サーバーの多く（ブラウザ操作、REPL、開いたファイルを覚えているエディタなど）は、プロセスの中に状態を持ちます。デフォルト（`session.scope: shared`）では 1 つのプロセスを全呼び出し元で共有するため、あるエージェントの操作の結果が別のエージェントから見えてしまいます。`session.scope: agent` にすると、エージェントごとにプロセスを起動し、同じエージェントの呼び出しは同じプロセスへ送ります。
+
+```yaml
+identities:
+  agents:
+    source: jwt
+    claim: sub
+    issuer: https://idp.example.com
+    jwksURL: https://idp.example.com/.well-known/jwks.json
+
+gateway:
+  stdio:
+    maxProcesses: 50 # この Pod で動かす stdio プロセスの合計の上限
+
+mcpServers:
+  browser:
+    description: エージェントごとのブラウザ
+    transport: stdio
+    command: npx
+    args: ["@playwright/mcp@latest"]
+    session:
+      scope: agent
+      identity: agents   # エージェントを識別する identities プロファイル
+      maxProcesses: 40   # このサーバーのエージェント用プロセスの上限
+      idleTimeout: 10m   # 最後の呼び出しからこの時間使われなければ終了
+```
+
+### エージェントの識別
+
+`session.identity` が参照する identity プロファイル（`jwt` / `header` / `introspection`）で、リクエストからエージェントの識別キーを導出します。プロファイルの書き方は WebMCP reverse gateway と共通です（[ユーザー識別（identity プロファイル）](design/webmcp-reverse-gateway_ja.md#ユーザー識別identity-プロファイル) 参照）。
+
+- 識別キーを導出できなければ `401`、識別元（JWKS や introspection の endpoint）に到達できなければ `503` を返します。
+- 下流の認証（Bearer の確認や `auth.jwt`）は、これまでどおり識別の前に掛かります。
+- Manifold は MCP を Stateless な HTTP で配信するので、`Mcp-Session-Id` ではなく identity でエージェントを識別します。クライアントが再接続しても、同じ識別キーなら同じプロセスを使います。
+- トークンを更新しても同じプロセスを使い続けるには、更新で変わらない値（JWT の `sub` など）を識別キーにしてください。
+
+### プロセスの起動と終了
+
+- プロセスは、そのエージェントの最初のバックエンド呼び出し（`tools/list` や `tools/call` など）で起動します。`initialize` だけでは起動しません。
+- 最後の呼び出しの完了から `idleTimeout`（デフォルト `10m`）の間使われないと、プロセスを終了します。処理中の呼び出しがあるプロセスは終了しません。
+- プロセスが自分で終了した場合は、次の呼び出しで起動し直します。
+- どの場合も、プロセスの中の状態は失われます。ゲートウェイの終了時には全プロセスを終了します。
+
+### プロセス数の上限
+
+プロセスはそれぞれコンテナのメモリと CPU を使うので、上限を Pod の `resources.limits` から逆算して決めてください。
+
+| 設定 | 数える対象 |
+| ---- | ---------- |
+| `session.maxProcesses` | そのサーバーのエージェント用のプロセス |
+| `gateway.stdio.maxProcesses` | Pod 内のすべての stdio プロセス（`shared` のプロセスも含む） |
+
+- 上限に達すると、まだプロセスを持たないエージェントの呼び出しは、プロセスを起動せずにエラー（`stdio process limit reached`）になります。既にプロセスを持つエージェントはそのまま使えます。
+- 枠を空けるために、他のエージェントのプロセスを止めることはしません。そのエージェントの状態を黙って失わせないためです。枠は、アイドルによる終了かプロセスの終了で空きます。
+- 上限に近づいたら Pod を増やします。プロセス数でのオートスケールは [オブザーバビリティ](observability_ja.md#stdio-のプロセス数でスケールする) を参照してください。
+
+### その他の注意
+
+- `/mcp/list?tools=true` はエージェントに紐づかないので、ツールカタログ専用のプロセスを 1 つ起動して問い合わせます。このプロセスも上限に数え、`idleTimeout` で終了します。
+- プロセスは Pod のメモリ上にあるため、複数レプリカでは同じエージェントのリクエストを同じ Pod に届ける必要があります（[Kubernetes / 複数レプリカでの運用](kubernetes_ja.md) 参照）。
 
 ## MCP Apps（`apps`）
 
@@ -54,7 +117,7 @@ mcpServers:
     apps: true
 ```
 
-バックエンドに対しては、`http` バックエンドには呼び出し元を対応とみなしたときだけ（`initialize` で）MCP Apps 対応を伝えます。`stdio` バックエンドは全呼び出し元で1セッションを共有するため常に伝え、非対応の呼び出し元には Manifold が UI を取り除きます。そうした呼び出し元のために、UI 付きのツールもテキストの内容を返すようにしてください。
+バックエンドに対しては、`http` バックエンドには呼び出し元を対応とみなしたときだけ（`initialize` で）MCP Apps 対応を伝えます。`stdio` バックエンドはセッションを複数の呼び出し元で共有しうるため（`session.scope: agent` でも、同じエージェントが UI 対応・非対応のホストから呼ぶことがある）常に伝え、非対応の呼び出し元には Manifold が UI を取り除きます。そうした呼び出し元のために、UI 付きのツールもテキストの内容を返すようにしてください。
 
 リソースはツールの認可・`tools.include` / `exclude` の対象外で、エンドポイントの認証のみが掛かります。
 

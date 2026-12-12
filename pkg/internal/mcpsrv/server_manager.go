@@ -51,6 +51,10 @@ type MCPServer struct {
 
 	meterProvider metric.MeterProvider
 	metrics       *specRefreshMetrics
+	stdioMetrics  *stdioMetrics
+
+	// stdioLimit は gateway.stdio.maxProcesses。全 stdio バックエンドで共有する。
+	stdioLimit *processLimiter
 }
 
 // Option configures optional behavior of a MCPServer built by NewMCPServer.
@@ -67,8 +71,14 @@ func WithAuditLogger(l *AuditLogger) Option {
 	return func(s *MCPServer) { s.auditLogger = l }
 }
 
-// WithMeterProvider records the spec refresh metrics to mp instead of the
-// global MeterProvider (otel.GetMeterProvider).
+// WithStdioConfig は gateway.stdio（stdio バックエンドのプロセス数の上限）を
+// 適用する。
+func WithStdioConfig(cfg config.StdioGatewayConfig) Option {
+	return func(s *MCPServer) { s.stdioLimit = newProcessLimiter(cfg.MaxProcesses) }
+}
+
+// WithMeterProvider records the spec refresh and stdio process metrics to mp
+// instead of the global MeterProvider (otel.GetMeterProvider).
 func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(s *MCPServer) { s.meterProvider = mp }
 }
@@ -98,6 +108,7 @@ func NewMCPServer(
 		s.meterProvider = otel.GetMeterProvider()
 	}
 	s.metrics = newSpecRefreshMetrics(s.meterProvider)
+	s.stdioMetrics = newStdioMetrics(s.meterProvider)
 	return s
 }
 
@@ -219,7 +230,15 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			// MCP バックエンドモード: 遅延接続クライアントを登録し、
 			// tools/list・tools/call はバックエンドへ毎回転送する。
 			// パススルーは ServerToolMiddlewares より先に追加して内側に置く。
-			bc := &MCPBackendClient{name: name, cfg: server}
+			bc := &MCPBackendClient{
+				name:         name,
+				cfg:          server,
+				gatewayLimit: s.stdioLimit,
+				metrics:      s.stdioMetrics,
+			}
+			if server.IsAgentScopedStdio() {
+				bc.serverLimit = newProcessLimiter(server.Session.MaxProcesses)
+			}
 			s.backendClients[name] = bc
 			// MCP Apps: resources/* も転送し、その外側で呼び出し元の UI 対応を
 			// 判定する（バックエンドへの広告と、UI 非対応の呼び出し元向けの調整）。

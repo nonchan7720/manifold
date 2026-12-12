@@ -157,6 +157,8 @@ type Gateway struct {
 	// MaxRequestBodySize は /mcp/{server} のリクエスト本文の上限（バイト）。
 	// 0（未設定）は無制限。
 	MaxRequestBodySize int64 `mapstructure:"maxRequestBodySize"`
+	// Stdio は stdio バックエンドのプロセス数の上限など。
+	Stdio StdioGatewayConfig `mapstructure:"stdio"`
 }
 
 func (c Gateway) ValidateWithContext(ctx context.Context) error {
@@ -183,6 +185,7 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.SpecRefresh),
 		validation.Field(&c.Shutdown),
 		validation.Field(&c.Timeouts),
+		validation.Field(&c.Stdio),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
 	)
 }
