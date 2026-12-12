@@ -32,6 +32,7 @@ flowchart TD
 - **Tool selection and renaming**: Expose only the tools you need, under the names and descriptions you choose ([Choosing which tools to expose](docs/tool-selection.md))
 - **Result filtering**: Let the agent pass a [JMESPath](https://jmespath.org/) expression and get back only the fields it selects ([Filtering tool results](docs/result-filter.md))
 - **Files**: Accept file arguments as base64 or a URL, and return binary responses as download URLs (resource links) backed by S3 ([File inputs and binary responses](docs/files.md))
+- **Forms for write tools**: Give the write tools (POST / PUT / PATCH / DELETE) of an OpenAPI backend an [A2UI](https://a2ui.org/) input form generated from their schema; the API is called when the user submits it ([A2UI forms for write tools](docs/a2ui-forms.md))
 
 **Secure and observe**
 
@@ -134,6 +135,7 @@ The details live under [`docs/`](docs/), one page per topic.
 | [Choosing which tools to expose](docs/tool-selection.md) | `tools.include` / `exclude` / `overrides` |
 | [Filtering tool results](docs/result-filter.md) | Letting the agent select result fields with JMESPath (`tools.resultFilter`) |
 | [File inputs and binary responses](docs/files.md) | File arguments, URL downloads (`fileFetch`), resource links (`storage`) |
+| [A2UI forms for write tools](docs/a2ui-forms.md) | Input forms for write tools generated from the OpenAPI schema, the agent's catalog, A2UI Express for agents (`a2ui`) |
 | **Security** | |
 | [Authentication](docs/authentication.md) | Backend authentication (`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`) and JWT verification at the gateway (`auth.jwt`) |
 | [Downstream client registration](docs/oauth-clients.md) | DCR, client ID metadata documents (CIMD), mapping downstream clients to upstream clients |

@@ -32,6 +32,7 @@ flowchart TD
 - **ツールの選択と名前変更**: 必要なツールだけを、好きな名前と説明で公開します（[公開するツールの選択](docs/tool-selection_ja.md)）
 - **結果の絞り込み**: エージェントが [JMESPath](https://jmespath.org/) の式を添えて、結果のうち必要なフィールドだけを受け取ります（[ツールの結果を絞り込む](docs/result-filter_ja.md)）
 - **ファイルの受け渡し**: ファイルの引数を base64 または URL で受け取り、バイナリのレスポンスを S3 に保存してダウンロード URL（リソースリンク）で返します（[ファイル入力とバイナリレスポンス](docs/files_ja.md)）
+- **書き込み系ツールのフォーム**: OpenAPI バックエンドの書き込み系ツール（POST / PUT / PATCH / DELETE）に、スキーマから生成した [A2UI](https://a2ui.org/) の入力フォームを付けます。API はユーザーがフォームを送信した時点で呼びます（[書き込み系ツールの A2UI フォーム](docs/a2ui-forms_ja.md)）
 
 **守る・観測する**
 
@@ -134,6 +135,7 @@ curl http://localhost:9999/mcp/list
 | [公開するツールの選択](docs/tool-selection_ja.md) | `tools.include` / `exclude` / `overrides` |
 | [ツールの結果を絞り込む](docs/result-filter_ja.md) | エージェントが JMESPath で結果のフィールドを選ぶ（`tools.resultFilter`） |
 | [ファイル入力とバイナリレスポンス](docs/files_ja.md) | ファイルの引数、URL からの取得（`fileFetch`）、リソースリンク（`storage`） |
+| [書き込み系ツールの A2UI フォーム](docs/a2ui-forms_ja.md) | OpenAPI のスキーマから生成する書き込み系ツールの入力フォーム、エージェントのカタログ、エージェント向けの A2UI Express（`a2ui`） |
 | **セキュリティ** | |
 | [認証](docs/authentication_ja.md) | バックエンドへの認証（`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`）と、ゲートウェイでの JWT 検証（`auth.jwt`） |
 | [下流クライアントの登録](docs/oauth-clients_ja.md) | DCR、Client ID Metadata Document（CIMD）、下流クライアントと上流クライアントのマッピング |

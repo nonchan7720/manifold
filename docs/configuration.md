@@ -161,6 +161,11 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `agents`        | map[string]object | A2A agents attached to this service; their skills are added to its tools as `<agent>__<skill>`. Not for `transport: reverse` (see [`mcpServers.<name>.agents.<agent>`](a2a-agents.md#mcpserversnameagentsagent)) |
 | `apps`          | bool              | Treat hosts that don't declare MCP Apps support per request as supporting it. `http` / `stdio` only (see [MCP Apps](mcp-backends.md#mcp-apps-apps)) |
 | `prompts.url` / `prompts.file` | string | Source of the prompts document for an OpenAPI-mode server; exactly one (see [Prompts for an OpenAPI backend](openapi.md#prompts-for-an-openapi-backend-prompts)) |
+| `a2ui.forms`    | bool              | Give write tools an A2UI input form; the API is called when the form is submitted. OpenAPI mode only (see [A2UI forms for write tools](a2ui-forms.md)) |
+| `a2ui.assumeSupport` | bool         | Treat callers that don't declare A2UI support per request (`_meta.a2ui`) as supporting it |
+| `a2ui.inline`   | bool              | Return the whole form as an A2UI Express `<a2ui>` block in the tool result, for the agent to output as is, instead of serving the layout as a resource |
+| `a2ui.catalog`  | string            | Path to the agent's A2UI catalog (`catalog.json`); the form is written with its components. Default: the v1.0 basic catalog |
+| `a2ui.components` | map[string]object | Per role (`Text`, `Column`, `Card`, `Button`, `TextField`, `CheckBox`, `ChoicePicker`, `DateTimeInput`): `component`, the catalog's component, and `properties`, role property → component property. Requires `catalog` |
 
 `authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` are mutually exclusive; only one may be configured at a time. `auth.jwt` is independent of them: it governs the client-to-gateway side, the others the gateway-to-backend side.
 

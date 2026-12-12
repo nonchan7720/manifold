@@ -161,6 +161,11 @@ allow if {
 | `agents`        | map[string]object | このサービスにぶら下げる A2A エージェント。スキルが `<agent>__<skill>` としてサービスのツールに加わる。`transport: reverse` では使えない（[`mcpServers.<name>.agents.<agent>`](a2a-agents_ja.md#mcpserversnameagentsagent) 参照） |
 | `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) 参照） |
 | `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi_ja.md#openapi-バックエンドの-promptsprompts) 参照） |
+| `a2ui.forms`    | bool              | 書き込み系ツールに A2UI の入力フォームを付け、フォームの送信時に API を呼ぶ。OpenAPI モードのみ（[書き込み系ツールの A2UI フォーム](a2ui-forms_ja.md) 参照） |
+| `a2ui.assumeSupport` | bool         | リクエストごとに A2UI 対応を申告しない（`_meta.a2ui`）呼び出し元も対応とみなす |
+| `a2ui.inline`   | bool              | レイアウトをリソースで配信する代わりに、フォーム全体を A2UI Express の `<a2ui>` ブロックとしてツール結果で返し、エージェントにそのまま出力させる |
+| `a2ui.catalog`  | string            | エージェントの A2UI カタログ（`catalog.json`）へのパス。フォームをその部品で書く。既定は v1.0 の basic カタログ |
+| `a2ui.components` | map[string]object | 役割（`Text`・`Column`・`Card`・`Button`・`TextField`・`CheckBox`・`ChoicePicker`・`DateTimeInput`）ごとの指定。`component` はカタログの部品、`properties` は役割のプロパティ → 部品のプロパティ。`catalog` が必要 |
 
 `authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
 
