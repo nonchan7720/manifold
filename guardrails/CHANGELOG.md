@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.26.4](https://github.com/nonchan7720/manifold/compare/guardrails/v1.26.3...guardrails/v1.26.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** Go を 1.27.5 に上げて標準ライブラリの脆弱性を直す ([#526](https://github.com/nonchan7720/manifold/issues/526)) ([5f4e4f5](https://github.com/nonchan7720/manifold/commit/5f4e4f5adf0f82cefffcf1c623519a5b427206d1))
+* **deps:** update go patch dependencies ([#491](https://github.com/nonchan7720/manifold/issues/491)) ([632eeac](https://github.com/nonchan7720/manifold/commit/632eeac19cef2b2c8b045aa2d888e4f794fe756b))
+* **deps:** update go patch dependencies ([#496](https://github.com/nonchan7720/manifold/issues/496)) ([c79b245](https://github.com/nonchan7720/manifold/commit/c79b245859b013e5b33ad1c0dc753472dbdef79e))
+* **deps:** update go patch dependencies ([#502](https://github.com/nonchan7720/manifold/issues/502)) ([a010447](https://github.com/nonchan7720/manifold/commit/a010447bdb7058e05c256e1a0a330467e3e93d68))
+* **deps:** update go patch dependencies ([#506](https://github.com/nonchan7720/manifold/issues/506)) ([0e04dda](https://github.com/nonchan7720/manifold/commit/0e04dda217c7c0656b6920144153dab1c8079916))
+* **deps:** update go patch dependencies ([#515](https://github.com/nonchan7720/manifold/issues/515)) ([ffb83b7](https://github.com/nonchan7720/manifold/commit/ffb83b7582f96b67f29be8626b00c21e2024a5d1))
+* **deps:** update module golang.org/x/net to v0.64.0 [security] ([#524](https://github.com/nonchan7720/manifold/issues/524)) ([1ef4b8e](https://github.com/nonchan7720/manifold/commit/1ef4b8e24bce1ff0afff3421183fceb6dd1bfcd1))
+* **deps:** update module google.golang.org/genai to v1.80.0 ([#520](https://github.com/nonchan7720/manifold/issues/520)) ([790aecf](https://github.com/nonchan7720/manifold/commit/790aecfa0e99106d39f9f385edfbb388e40b9064))
+
+
+### Miscellaneous
+
+* **deps:** update docker/dockerfile:1 docker digest to 572cebb ([#467](https://github.com/nonchan7720/manifold/issues/467)) ([0b06e56](https://github.com/nonchan7720/manifold/commit/0b06e5625b8308a71d06bdc99b525fc1c47a62f9))
+
+
+### Code Refactoring
+
+* **openapi:** 使われていない schemaContainsBinary を削除し、manifold-guardrail のバージョン表記を直す ([#410](https://github.com/nonchan7720/manifold/issues/410)) ([7443fb2](https://github.com/nonchan7720/manifold/commit/7443fb2e113d3eead405e2307a28d484c0ea479e))
+
 ## [1.26.3](https://github.com/nonchan7720/manifold/compare/guardrails/v1.26.2...guardrails/v1.26.3) (2026-11-30)
 
 
