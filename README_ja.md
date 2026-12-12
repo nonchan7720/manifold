@@ -25,6 +25,7 @@ flowchart TD
 - **OpenAPI / Swagger → MCP**: OpenAPI 3.x / Swagger 2.x の spec から MCP ツールを自動生成します（[OpenAPI / Swagger バックエンド](docs/openapi_ja.md)）
 - **静的ツールカタログ**: 生成されるツールを起動前に確認でき、コミットして diff できるファイルから起動できます。上流 spec の破壊的変更は [oasdiff](https://github.com/oasdiff/oasdiff) で検出します（[静的ツールカタログ](docs/openapi-cli_ja.md)）
 - **MCP バックエンド**: 外部 MCP サーバーのツールと prompts を中継します。[MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) の UI にも対応します（[MCP バックエンド](docs/mcp-backends_ja.md)）
+- **Skills over MCP**: OpenAPI の spec に宣言した [Agent Skills](https://agentskills.io/)（`x-mcp.skills`）を、MCP の [Skills 拡張](https://modelcontextprotocol.io/seps/2640-skills-extension)（`io.modelcontextprotocol/skills`、SEP-2640）で `skill://` のリソースとして配信する。本文のツール名は `operationId` から描画し、MCP バックエンドのスキルもパススルーする（[Skills over MCP](docs/openapi_ja.md#skills-over-mcpx-mcpskills)）
 - **A2A エージェント**: [A2A（Agent2Agent）](https://a2a-protocol.org/)エージェントのスキルを MCP ツールとして公開します（[A2A エージェント](docs/a2a-agents_ja.md)）
 
 **ツールを整える**
@@ -125,9 +126,9 @@ curl http://localhost:9999/mcp/list
 | [HTTP エンドポイント](docs/http-endpoints_ja.md) | ゲートウェイが公開するエンドポイントの一覧 |
 | [サンプル集](examples/README_ja.md) | すぐに動かせる設定例 |
 | **バックエンド** | |
-| [OpenAPI / Swagger バックエンド](docs/openapi_ja.md) | REST API への接続、operation からツールへの変換規則、prompts、spec の定期的な再取得 |
+| [OpenAPI / Swagger バックエンド](docs/openapi_ja.md) | REST API への接続、operation からツールへの変換規則、prompts、Skills over MCP（`x-mcp.skills`）、spec の定期的な再取得 |
 | [静的ツールカタログ](docs/openapi-cli_ja.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`、コミットしたファイルからの起動（`tools.file`）、CI でのチェック |
-| [MCP バックエンド](docs/mcp-backends_ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps |
+| [MCP バックエンド](docs/mcp-backends_ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps、スキル |
 | [A2A エージェント](docs/a2a-agents_ja.md) | Agent Card のスキルをツールとして公開する、サービスにエージェントをぶら下げる |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway_ja.md) | ブラウザのタブが公開する WebMCP ツールを呼び出す（設計ドキュメント。[ブラウザ拡張](tools/extension/README_ja.md)も参照） |
 | **ツール** | |

@@ -66,6 +66,36 @@ paths:
 
 An unknown `kind` or key, or a value of the wrong type, makes the whole `x-mcp.annotations` of that operation ignored with a warning log naming the operation; the tool keeps its method-derived annotations.
 
+## Skills over MCP (`x-mcp.skills`)
+
+The `description` of a tool is a poor place for "how to combine these tools". An OpenAPI spec can instead declare [Agent Skills](https://agentskills.io/) at the document root under `x-mcp.skills`, and Manifold serves them with the MCP [Skills extension](https://modelcontextprotocol.io/seps/2640-skills-extension) (SEP-2640, `io.modelcontextprotocol/skills`). A skill is served as a resource, not as a tool, so `tools/list` does not grow.
+
+```yaml
+openapi: 3.1.0
+info: { title: Petstore, version: 1.0.0 }
+x-mcp:
+  skills:
+    - name: adopt-pet                # lowercase letters, digits and single hyphens, 1-64 characters
+      description: Find a pet and order it   # 1-1024 characters
+      instructions: |                # the body of SKILL.md; a string or { $ref: ./SKILL.md }
+        1. {{tool "findPetsByStatus"}} to look for available pets
+        2. {{tool "getPetById"}} to check the details
+        3. {{tool "placeOrder"}} to order
+      files:                         # optional supporting files: path -> { $ref }
+        references/status.md: { $ref: ./skills/adopt-pet/status.md }
+      frontmatter:                   # optional extra frontmatter fields (license, metadata, ...)
+        license: Apache-2.0
+```
+
+- **Tool references**: write `{{tool "<operationId>"}}` in `instructions`. It is rendered to the name the tool is finally exposed under, after `tools.overrides`. The body is a Go [`text/template`](https://pkg.go.dev/text/template); write `{{"{{"}}` for a literal `{{`. Referencing an `operationId` that does not exist, or one that `tools.exclude` or `tools.include` keeps out of the catalog, is an error at `manifold openapi generate` and at startup.
+- **`$ref`** is resolved relative to the spec's location: a relative path for a file spec, a URL resolved against the spec URL for an http(s) spec, or an absolute http(s) URL. It is not available for a `configmap://` spec (inline the instructions instead). Each `$ref` is read up to the remaining 16 MiB budget of the skill, never in full first. A `$ref` that resolves to the spec's own origin (scheme, host and port), whether written as a relative or an absolute URL, is fetched like the spec itself (and may only redirect within that origin). Any other http(s) `$ref` (a different origin, or an http(s) URL in a file spec) is fetched with a strict client that never connects to private, loopback or link-local addresses, even with `SKIP_SECURE_CLIENT=true`, because the spec's author, not the operator, chose that URL.
+- **Validation** (at generate and at startup): the `name` rules of the Agent Skills specification, a non-empty `description` of at most 1024 characters, file paths that are clean relative paths (`SKILL.md` is reserved), `name` / `description` not repeated in `frontmatter`, and the SEP-2640 limits of 512 files and 16 MiB in total per skill (`SKILL.md` included). An invalid declaration stops startup, even without `tools.file`.
+- **What is served**: `SKILL.md` is assembled from `name`, `description`, `frontmatter` and the rendered `instructions`. Each file is a resource at `skill://<server name>/<skill name>/<path>` (`.../SKILL.md` for the skill itself) and is read with `resources/read`. `skills/list` and `skills/get` return each skill's frontmatter and the `sha256` digest and size of every file, as an array (so a host can verify and cache them). The gateway declares `capabilities.extensions["io.modelcontextprotocol/skills"]` and `resources` only while a server serves at least one skill; a server whose spec has no `x-mcp.skills` is unchanged. `resources/directory/read` is not implemented.
+- **Generated file**: `manifold openapi generate` resolves the `$ref`s and writes a `skills` section into `tools.file` (the instructions template, the contents of the files, and the digest and size of each rendered file). The gateway then needs neither the spec nor the `$ref` targets at startup. The digests are checked at startup: if `tools.overrides`, `tools.include` or `tools.exclude` changed the rendered tool names, or the file was edited, startup fails with `generated skills are stale ... (run "manifold openapi generate")`. `manifold openapi generate --check` reports an added, removed or changed skill as drift, including a change only to a `$ref`'d file, and `manifold openapi diff` lists them as informational lines (they never affect `--fail-on`, since skills are not part of the API).
+- **Without `tools.file`**, the skills are read from the live spec, and `specRefresh` picks up a change to the spec or to a `$ref`'d file. If fetching a remote `$ref` fails (a transient error), startup is not stopped: the server's tools are registered as usual, the skills are not served, and a warning is logged (without the `$ref`'s query string). Only `specRefresh` retries (it is disabled by default): with it disabled, the skills stay unavailable until the gateway restarts, and the warning says so; with it enabled, the next refresh retries. A refresh whose skill `$ref` fetch fails is discarded as a whole, like a failed spec fetch: neither the tools nor the skills are replaced (so the skills never refer to a tool that was renamed or removed), and the next refresh retries. Declaration, name, `operationId`, limit and rendering errors, and a missing local `$ref` file, still stop startup.
+- **MCP backends**: passing through the skills of an upstream MCP server is described in [MCP backends](mcp-backends.md#skills-over-mcp-skill).
+- Skill resources, like MCP Apps resources, are not covered by `authz`; the endpoint's authentication applies.
+
 ## Prompts for an OpenAPI backend (`prompts`)
 
 An OpenAPI spec has no way to describe MCP prompts, so an OpenAPI-mode server can serve them from a separate prompts document, kept apart from `spec`. Set exactly one source under `mcpServers.<name>.prompts`:

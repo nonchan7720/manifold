@@ -77,6 +77,7 @@ spec: { ... }   # openapi3 ドキュメント（外部 $ref を内部化済み�
 - **spec の再取得とは排他**: `tools.file` と正の値の `specRefreshInterval` は同時に設定できません。`tools.file` を持つサーバーは、取り直す元の spec が無いため、`gateway.specRefresh` の対象からも外れます。
 - **ローカルパスのみ**: `tools.file` に URL は指定できません。
 - **Swagger 2.x**: OpenAPI 3.x と Swagger 2.x のどちらの spec にも対応します。Swagger 2.x の spec は OpenAPI 3.x に変換せず、そのまま埋め込みます（`format: swagger2`）。ゲートウェイは `spec` を読むときと同じ方法でここからツールを作り直すので、`tools.file` を使わない場合と同じツールになります。`spec` を直接読む場合と同様、Swagger 2.x の `$ref` は文書内（`#/definitions/...`、`#/parameters/...`）だけを解決します。`format: swagger2` のファイルを読むには 1.26.0 以降が必要です（[1.25.x 以前からのアップグレード](upgrading_ja.md#125x-以前からのアップグレード)を参照）。
+- **`x-mcp.skills`**: ファイルに `skills` 節が加わります（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`version` は `1` のままです。
 - **コミット前の確認**: 生成物ファイルには解決済みの spec がそのまま埋め込まれるため、内部ホスト名や spec 中の例示値も含まれます。公開リポジトリへコミットする前に、内容を確認してください。
 
 ## 推奨するワークフロー
@@ -84,7 +85,7 @@ spec: { ... }   # openapi3 ドキュメント（外部 $ref を内部化済み�
 1. サーバーの設定に `tools.file` を追加し（[生成物ファイル](#生成物ファイルtoolsfile)を参照）、`manifold openapi generate -c config` を実行します。
 2. 生成物ファイルをコミットします。`tools` セクションがあるので、上流 spec の変更を通常の PR の diff としてレビューできます。
 3. ゲートウェイを起動します（`manifold gateway -c config`）。起動時にファイルからツールを読み込み、`spec` へのネットワークアクセスは発生しません。
-4. 上流の spec が変わったら、`manifold openapi generate -c config` を再実行してコミットし直します。ゲートウェイは起動時に上流の spec を読まないため、再生成するまでは、コミット済みのファイルのツールを提供し続けます。
+4. 上流の spec が変わったら `manifold openapi generate -c config` を再実行してコミットし直す。`tools.file` を使うとゲートウェイはライブの spec を読まず、コミット済みのファイルの内容で動き続け、起動時にはファイルの中身どうし（`tools` 節と埋め込んだ spec）の整合性しか確認しない。そのため再生成し忘れは起動時には検出されない。手順 5 の CI の `generate --check` で検出する
 5. CI に `manifold openapi generate -c config --check` を追加します。上流 spec が変わったのに再生成し忘れた PR を、マージ前に検出できます。
 
 ### CI でのチェック（`generate --check`）

@@ -8,6 +8,12 @@
 
 ## 1.28.x 以前からのアップグレード
 
+1.29.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+
+- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.28.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.29.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
+- **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
+- **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
+
 1.29.0 で `redis.tls_ca_file`、`tls_cert_file`、`tls_key_file`、`tls_server_name` を追加しました。既存の設定の変更は不要です。1.28.x 以前はこれらを無視し、サーバー証明書をシステムの信頼ストアで検証します。そのため、プライベート CA を使う構成では、旧バージョンの Pod は起動時に接続に失敗します。検証なしの接続に切り替わることはありません。
 
 - **ローリングアップデート中は**、すべての Pod が 1.29.0 以降になってから `tls_*` を追加してください。

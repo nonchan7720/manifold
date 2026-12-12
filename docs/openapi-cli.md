@@ -77,6 +77,7 @@ The rules for `tools.file`:
 - **No spec refresh**: `tools.file` and a positive `specRefreshInterval` are mutually exclusive, and a server with `tools.file` is excluded from `gateway.specRefresh` — there is no live spec to refresh from.
 - **Local path only**: `tools.file` must be a local path; a URL is rejected.
 - **Swagger 2.x**: Both OpenAPI 3.x and Swagger 2.x specs are supported. A Swagger 2.x spec is embedded as-is (`format: swagger2`), not converted to OpenAPI 3.x, and the gateway rebuilds the tools from it the same way it does from `spec`, so they are identical to the tools served without `tools.file`. As when reading `spec` directly, a Swagger 2.x `$ref` is resolved only within the document (`#/definitions/...`, `#/parameters/...`). A `format: swagger2` file needs 1.26.0 or later (see [Upgrading from 1.25.x or earlier](upgrading.md#upgrading-from-125x-or-earlier)).
+- **`x-mcp.skills`**: adds a `skills` section to the file (see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills)). `version` stays `1`.
 - **Review before committing**: The generated file embeds the full resolved spec, including any internal hostnames or example values it contains. Review it before committing to a public repository.
 
 ## Recommended workflow
@@ -84,7 +85,7 @@ The rules for `tools.file`:
 1. Add `tools.file` to the server's config (see [The generated file](#the-generated-file-toolsfile)) and run `manifold openapi generate -c config`.
 2. Commit the generated file. Its `tools` section makes upstream spec changes reviewable as a normal PR diff.
 3. Start the gateway (`manifold gateway -c config`) — it reads the tools from the file, with no network access to `spec` at startup.
-4. After the upstream spec changes, re-run `manifold openapi generate -c config` and commit the update. The gateway does not read the upstream spec at startup, so until you regenerate it keeps serving the tools in the committed file.
+4. After the upstream spec changes, re-run `manifold openapi generate -c config` and commit the update. The gateway never reads the live spec when `tools.file` is set. It keeps running with the contents of the committed file, and at startup it only checks the file against itself (the `tools` section against the embedded spec). A forgotten regeneration is therefore not caught at startup; step 5 (`generate --check` in CI) catches it.
 5. Add `manifold openapi generate -c config --check` as a CI step, so a PR that changes the upstream spec without regenerating the file fails before merge.
 
 ### Checking in CI (`generate --check`)

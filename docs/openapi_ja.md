@@ -66,6 +66,36 @@ paths:
 
 未知の `kind` やキー、型の合わない値があると、その operation の `x-mcp.annotations` 全体を無視し、operation 名入りの警告ログを出します。ツールにはメソッドから決まる annotations が付きます。
 
+## Skills over MCP（`x-mcp.skills`）
+
+「複数のツールをどう組み合わせて使うか」をツールの `description` に詰め込むと、`tools/list` が肥大化します。OpenAPI の spec のルートに `x-mcp.skills` で [Agent Skills](https://agentskills.io/) を宣言すると、Manifold が MCP の [Skills 拡張](https://modelcontextprotocol.io/seps/2640-skills-extension)（SEP-2640、`io.modelcontextprotocol/skills`）で配信します。スキルはツールではなくリソースとして公開するので、`tools/list` は増えません。
+
+```yaml
+openapi: 3.1.0
+info: { title: Petstore, version: 1.0.0 }
+x-mcp:
+  skills:
+    - name: adopt-pet                # 小文字英数と単一のハイフン、1〜64 文字
+      description: ペットを検索して注文まで進める手順   # 1〜1024 文字
+      instructions: |                # SKILL.md の本文。文字列か { $ref: ./SKILL.md }
+        1. {{tool "findPetsByStatus"}} で available を探す
+        2. {{tool "getPetById"}} で詳細を確認する
+        3. {{tool "placeOrder"}} で注文する
+      files:                         # 任意。補助ファイル: パス -> { $ref }
+        references/status.md: { $ref: ./skills/adopt-pet/status.md }
+      frontmatter:                   # 任意。frontmatter の追加項目（license・metadata など）
+        license: Apache-2.0
+```
+
+- **ツールの参照**: `instructions` の中で `{{tool "<operationId>"}}` と書くと、`tools.overrides` を適用した後の、最終的に公開するツール名に置き換わります。本文は Go の [`text/template`](https://pkg.go.dev/text/template) なので、`{{` を文字として出すには `{{"{{"}}` と書きます。存在しない `operationId`、または `tools.exclude` や `tools.include` でカタログから外れた `operationId` を参照すると、`manifold openapi generate` と起動時にエラーになります。
+- **`$ref`** は spec の場所を基準に解決します。ファイルの spec なら相対パス、http(s) の spec なら spec の URL を基準にした URL、または絶対の http(s) URL です。`configmap://` の spec では使えません（`instructions` を直接書いてください）。各 `$ref` は、そのスキルに残っている 16 MiB の予算までしか読みません（全体を読んでから判定はしません）。解決後の URL が spec と同じオリジン（スキーム・ホスト・ポート）になる `$ref` は、相対・絶対のどちらで書いても spec 自体と同じ方法で取得します（リダイレクトも同じオリジンの中だけ）。それ以外の http(s) の `$ref`（別オリジンや、ファイルの spec に書いた http(s) URL）は、運用者ではなく spec の作者が選んだ URL なので、`SKIP_SECURE_CLIENT=true` でもプライベート・ループバック・リンクローカルのアドレスへ接続しない厳格なクライアントで取得します。
+- **検証**（generate と起動時）: Agent Skills 仕様の `name` の規約、1024 文字以内で空でない `description`、相対パスとして正規なファイルのパス（`SKILL.md` は予約）、`name` と `description` を `frontmatter` に重ねて書かないこと、SEP-2640 の上限（1 スキルあたり 512 ファイル・合計 16 MiB、`SKILL.md` を含む）。宣言が不正なら、`tools.file` が無くても起動を止めます。
+- **配信するもの**: `SKILL.md` は `name`・`description`・`frontmatter` と、描画した `instructions` から組み立てます。各ファイルは `skill://<サーバー名>/<スキル名>/<パス>`（スキル自体は `.../SKILL.md`）のリソースで、`resources/read` で読めます。`skills/list` と `skills/get` は、スキルの frontmatter と、全ファイルの `sha256` の digest と size を配列で返します（ホストが検証・キャッシュできます）。`capabilities.extensions["io.modelcontextprotocol/skills"]` と `resources` は、サーバーが 1 つ以上のスキルを配信している間だけ宣言します。`x-mcp.skills` の無い spec のサーバーは変わりません。`resources/directory/read` は実装していません。
+- **生成物**: `manifold openapi generate` は `$ref` を解決し、`tools.file` に `skills` 節（instructions のテンプレート、ファイルの内容、描画後の各ファイルの digest と size）を書きます。ゲートウェイは起動時に spec も `$ref` 先も必要としません。digest は起動時に照合します。`tools.overrides`・`tools.include`・`tools.exclude` を変えて描画後のツール名が変わった場合や、ファイルを手で編集した場合は、`generated skills are stale ... (run "manifold openapi generate")` で起動に失敗します。`manifold openapi generate --check` はスキルの追加・削除・変更（`$ref` 先のファイルだけの変更も）を差分として報告し、`manifold openapi diff` は参考情報の行として並べます（スキルは API ではないので `--fail-on` には影響しません）。
+- **`tools.file` が無いとき**は、稼働中の spec からスキルを読み、`specRefresh` が spec や `$ref` 先のファイルの変更を取り込みます。リモートの `$ref` の取得に失敗した場合（一時的なエラー）は起動を止めません。そのサーバーのツールは通常どおり登録し、スキルは配信せず、警告をログに出します（`$ref` のクエリ文字列は出しません）。再試行するのは `specRefresh` だけです（既定では無効）。無効のままなら再起動するまでスキルは配信されず、警告にもそう書きます。有効なら次回のリフレッシュで再試行します。スキルの `$ref` の取得に失敗したリフレッシュは、spec の取得失敗と同じく丸ごと不成立にします。ツールもスキルも入れ替えないので（改名・削除されたツールを参照するスキルを配信しません）、次回のリフレッシュで再試行します。宣言・名前・`operationId`・上限・レンダリングの誤りと、ローカルの `$ref` ファイルが無い場合は、これまでどおり起動を止めます。
+- **MCP バックエンド**: 上流の MCP サーバーのスキルのパススルーは [MCP バックエンド](mcp-backends_ja.md#skills-over-mcpskill) を参照してください。
+- スキルのリソースは、MCP Apps のリソースと同じく `authz` の対象外で、エンドポイントの認証だけが掛かります。
+
 ## OpenAPI バックエンドの prompts（`prompts`）
 
 OpenAPI の spec には MCP の prompts を表す仕組みが無いため、OpenAPI モードのサーバーは `spec` とは別の prompts 定義ドキュメントから prompts を返せます。`mcpServers.<name>.prompts` に取得元をどちらか1つ指定します。

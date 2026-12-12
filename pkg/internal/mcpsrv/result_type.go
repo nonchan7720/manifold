@@ -44,8 +44,14 @@ func callerRequiresResultType(req mcp.Request) bool {
 	if req == nil {
 		return false
 	}
-	ss, ok := req.GetSession().(*mcp.ServerSession)
-	if !ok || ss == nil {
+	ss, _ := req.GetSession().(*mcp.ServerSession)
+	return sessionRequiresResultType(ss)
+}
+
+// sessionRequiresResultType は ss の呼び出し元が 2026-07-28 以降のプロトコルで
+// 接続しているかを返す。
+func sessionRequiresResultType(ss *mcp.ServerSession) bool {
+	if ss == nil {
 		return false
 	}
 	iparams := ss.InitializeParams()

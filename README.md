@@ -25,6 +25,7 @@ flowchart TD
 - **OpenAPI / Swagger → MCP**: Generate MCP tools from OpenAPI 3.x / Swagger 2.x specs ([OpenAPI / Swagger backends](docs/openapi.md))
 - **Static tool catalog**: Inspect the generated tools before starting the gateway, start from a committed, diffable file, and detect breaking upstream changes with [oasdiff](https://github.com/oasdiff/oasdiff) ([Static tool catalog](docs/openapi-cli.md))
 - **MCP backends**: Relay the tools and prompts of external MCP servers, including [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) UIs ([MCP backends](docs/mcp-backends.md))
+- **Skills over MCP**: Serves [Agent Skills](https://agentskills.io/) declared in an OpenAPI spec (`x-mcp.skills`) as `skill://` resources with the [Skills extension](https://modelcontextprotocol.io/seps/2640-skills-extension) (`io.modelcontextprotocol/skills`, SEP-2640), with tool names rendered from `operationId`s, and passes the skills of MCP backends through ([Skills over MCP](docs/openapi.md#skills-over-mcp-x-mcpskills))
 - **A2A agents**: Expose the skills of an [A2A (Agent2Agent)](https://a2a-protocol.org/) agent as MCP tools ([A2A agents](docs/a2a-agents.md))
 
 **Shape the tools**
@@ -125,9 +126,9 @@ The details live under [`docs/`](docs/), one page per topic.
 | [HTTP endpoints](docs/http-endpoints.md) | Every endpoint the gateway serves |
 | [Examples](examples/) | Ready-to-run configurations |
 | **Backends** | |
-| [OpenAPI / Swagger backends](docs/openapi.md) | Connecting a REST API, how operations become tools, prompts, periodic spec refresh |
+| [OpenAPI / Swagger backends](docs/openapi.md) | Connecting a REST API, how operations become tools, prompts, Skills over MCP (`x-mcp.skills`), periodic spec refresh |
 | [Static tool catalog](docs/openapi-cli.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`, starting from a committed file (`tools.file`), CI checks |
-| [MCP backends](docs/mcp-backends.md) | Proxying `http` / `stdio` MCP servers, prompts, MCP Apps |
+| [MCP backends](docs/mcp-backends.md) | Proxying `http` / `stdio` MCP servers, prompts, MCP Apps, skills |
 | [A2A agents](docs/a2a-agents.md) | Exposing Agent Card skills as tools, attaching agents to a service |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway.md) | Calling WebMCP tools that live in a browser tab (design document; see also the [browser extension](tools/extension/README.md)) |
 | **Tools** | |
