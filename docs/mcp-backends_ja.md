@@ -95,7 +95,7 @@ mcpServers:
 ### その他の注意
 
 - `/mcp/list?tools=true` はエージェントに紐づかないので、ツールカタログ専用のプロセスを 1 つ起動して問い合わせます。このプロセスも上限に数え、`idleTimeout` で終了します。
-- プロセスは Pod のメモリ上にあるため、複数レプリカでは同じエージェントのリクエストを同じ Pod に届ける必要があります（[Kubernetes / 複数レプリカでの運用](kubernetes_ja.md) 参照）。
+- プロセスは 1 つの Pod（そのエージェントの持ち主）のメモリ上にあります。複数レプリカでは `gateway.stdio.advertiseURL` を設定し、他の Pod に届いたリクエストを持ち主に転送させてください（[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照）。
 
 ## MCP Apps（`apps`）
 

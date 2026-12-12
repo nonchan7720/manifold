@@ -62,6 +62,7 @@ On top of the Go runtime metrics and the `otelhttp` request metrics (`http_serve
 | `manifold_tool_calls_total` | counter | `tools/call` requests, labelled `server`, `tool`, `status` (`ok` / `error`) |
 | `manifold_tool_call_duration_seconds` | histogram | `tools/call` duration, same labels |
 | `manifold_stdio_processes` | gauge | Running (or starting) stdio backend processes, labelled `server` |
+| `manifold_stdio_forwards_total` | counter | Requests forwarded to the pod that runs the agent's stdio process, labelled `server` and `result` (`ok` / `error`) (see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)) |
 | `manifold_stdio_process_rejections_total` | counter | Process starts refused by a process limit, labelled `server` and `limit` (`server`: `session.maxProcesses` / `gateway`: `gateway.stdio.maxProcesses`) |
 
 The gateway is I/O-bound: most of its time is spent waiting on backends, so CPU and memory stay low while concurrency climbs, and CPU/memory-based HPA scaling lags behind real load. Scale on request rate or in-flight requests instead. For example, with [KEDA](https://keda.sh) and its Prometheus trigger:
@@ -155,6 +156,6 @@ spec:
 
 Notes:
 
-- Scaling out does not move existing agents' processes. A new pod starts processes for the agents routed to it.
+- Scaling out does not move existing agents' processes. A new pod starts processes for new agents whose first request lands on it.
 - A rising `manifold_stdio_process_rejections_total` means scale-out is not keeping up: lower the target or raise `maxReplicaCount`. Example alert: `sum(rate(manifold_stdio_process_rejections_total[5m])) > 0`.
-- Each agent must be routed to the same pod (see [Routing stdio agents to the same pod](kubernetes.md#routing-stdio-agents-to-the-same-pod)).
+- With multiple replicas, set `gateway.stdio.advertiseURL` so each agent's requests reach its owner pod (see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)).

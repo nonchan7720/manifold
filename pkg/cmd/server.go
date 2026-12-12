@@ -11,8 +11,11 @@ import (
 	"net/url"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -26,16 +29,19 @@ import (
 	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	httphandler "github.com/nonchan7720/manifold/pkg/interfaces/http"
 	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/logging"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/internal/telemetry"
+	"github.com/nonchan7720/manifold/pkg/services/agentaffinity"
 	"github.com/nonchan7720/manifold/pkg/services/authz"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/nonchan7720/manifold/pkg/services/identity"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/metric"
 )
 
 func newGatewayCmd() *cobra.Command {
@@ -213,12 +219,15 @@ func agentIdentityMiddleware(
 // middleware.JWT check, which verifies the Bearer token only for servers with
 // mcpServers.<name>.auth.jwt (see newTokenVerifiers) and passes it through
 // otherwise. An agent-scoped stdio server additionally derives the agent's
-// identityKey after that check (agentIdentityMiddleware).
+// identityKey after that check (agentIdentityMiddleware) and, with
+// agentForwarder (gateway.stdio.advertiseURL; nil on a single replica),
+// forwards the request to the replica that owns the agent's process.
 func mcpAuthMiddleware(
 	servers config.Servers,
 	reverseGateway *mcpsrv.ReverseGateway,
 	edgeCfg config.EdgeConfig,
 	identityResolvers map[string]identity.Resolver,
+	agentForwarder *agentaffinity.Forwarder,
 	pathValueName string,
 	jwtOpts ...middleware.JWTOption,
 ) func(http.Handler) http.Handler {
@@ -226,12 +235,19 @@ func mcpAuthMiddleware(
 	return func(next http.Handler) http.Handler {
 		withJWT := jwt(next)
 		// agent スコープの stdio サーバーは、下流の認証（auth.jwt）を通した後に
-		// エージェントを識別する。
+		// エージェントを識別し、複数レプリカならそのプロセスを持つレプリカへ送る。
 		withAgentIdentity := map[string]http.Handler{}
 		for name, srv := range servers {
-			if srv != nil && srv.IsAgentScopedStdio() {
-				withAgentIdentity[name] = jwt(agentIdentityMiddleware(srv, identityResolvers, next))
+			if srv == nil || !srv.IsAgentScopedStdio() {
+				continue
 			}
+			h := next
+			if agentForwarder != nil {
+				h = agentForwarder.Wrap(
+					name, agentaffinity.LeaseFor(srv.Session.IdleTimeoutOrDefault()), h,
+				)
+			}
+			withAgentIdentity[name] = jwt(agentIdentityMiddleware(srv, identityResolvers, h))
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			name := r.PathValue(pathValueName)
@@ -256,6 +272,31 @@ func mcpAuthMiddleware(
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// newAgentForwarder sets up forwarding of agent-scoped stdio requests to the
+// replica owning the agent's process (gateway.stdio.advertiseURL). It returns
+// nils when advertiseURL is unset (a single replica). Config validation
+// guarantees a shared store (redis) whenever it is set.
+func newAgentForwarder(
+	ctx context.Context,
+	cfg config.StdioGatewayConfig,
+	storeClient store.Client,
+	encryptKey []byte,
+	mp metric.MeterProvider,
+) (*agentaffinity.Registry, *agentaffinity.Forwarder, error) {
+	if cfg.AdvertiseURL == "" {
+		return nil, nil, nil
+	}
+	registry := agentaffinity.NewRegistry(storeClient, agentaffinity.Peer{
+		Instance: uuid.NewString(),
+		URL:      strings.TrimSuffix(cfg.AdvertiseURL, "/"),
+	})
+	if err := registry.Start(ctx); err != nil {
+		return nil, nil, err
+	}
+	forwarder := agentaffinity.NewForwarder(registry, encryptKey, client.PeerTransport(), mp)
+	return registry, forwarder, nil
 }
 
 // newTokenVerifiers builds, once per server at startup, the verifier for every
@@ -532,6 +573,23 @@ func runGatewayServer(ctx context.Context) error {
 		return err
 	}
 
+	agentRegistry, agentForwarder, err := newAgentForwarder(
+		ctx, globalConfig.Gateway.Stdio, storeClient, encryptKey, meterProvider,
+	)
+	if err != nil {
+		return err
+	}
+	// シャットダウンの開始時に生存記録を消し、他のレプリカにエージェントを
+	// すぐ引き継がせる（Stop は 2 回目以降何もしない）。
+	stopAgentRegistry := func() {
+		if agentRegistry != nil {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			agentRegistry.Stop(stopCtx)
+		}
+	}
+	defer stopAgentRegistry()
+
 	mcpHTTPSrv := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return resolveMCPServer(r.Context(), mcpSrv, reverseGateway, r.PathValue(pathServerName))
 	}, &mcp.StreamableHTTPOptions{
@@ -547,8 +605,8 @@ func runGatewayServer(ctx context.Context) error {
 		fmt.Sprintf("/mcp/{%s}", pathServerName),
 		middleware.MaxBodyBytes(globalConfig.Gateway.MaxRequestBodySize)(
 			mcpAuthMiddleware(
-				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, pathServerName,
-				middleware.WithTokenVerifiers(tokenVerifiers),
+				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, agentForwarder,
+				pathServerName, middleware.WithTokenVerifiers(tokenVerifiers),
 			)(mcpHTTPSrv),
 		),
 	)
@@ -602,7 +660,10 @@ func runGatewayServer(ctx context.Context) error {
 	}
 	sd := gateway.Shutdown.WithDefaults()
 	return runServer(ctx, srv, "gateway", servePort, gateway.Cert, gateway.Key, shutdownOptions{
-		onShutdown: healthHandler.SetNotReady,
+		onShutdown: func() {
+			healthHandler.SetNotReady()
+			stopAgentRegistry()
+		},
 		drainDelay: sd.DrainDelay,
 		timeout:    sd.Timeout,
 	})

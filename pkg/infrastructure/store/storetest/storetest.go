@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -167,6 +168,95 @@ func Run(t *testing.T, newClient func(t *testing.T) store.Client, opts Options) 
 		})
 	}
 
+	t.Run("SetNX", func(t *testing.T) {
+		ctx := t.Context()
+		c := newClient(t)
+
+		ok, err := c.SetNX(ctx, "k", "first", time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		ok, err = c.SetNX(ctx, "k", "second", time.Minute)
+		require.NoError(t, err)
+		require.False(t, ok, "SetNX must not overwrite an existing key")
+
+		got, err := c.Get(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, "first", got)
+	})
+
+	t.Run("SetNX_AfterDel", func(t *testing.T) {
+		ctx := t.Context()
+		c := newClient(t)
+
+		require.NoError(t, c.Set(ctx, "k", "old", time.Minute))
+		require.NoError(t, c.Del(ctx, "k"))
+		ok, err := c.SetNX(ctx, "k", "new", time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+
+	t.Run("SetNX_Concurrent", func(t *testing.T) {
+		ctx := t.Context()
+		c := newClient(t)
+
+		const callers = 16
+		wins := make(chan bool, callers)
+		for i := range callers {
+			go func() {
+				ok, err := c.SetNX(ctx, "k", fmt.Sprintf("v%d", i), time.Minute)
+				if err != nil {
+					ok = false
+				}
+				wins <- ok
+			}()
+		}
+		won := 0
+		for range callers {
+			if <-wins {
+				won++
+			}
+		}
+		require.Equal(t, 1, won, "exactly one concurrent SetNX must win")
+	})
+
+	if opts.NegativeTTLExpires {
+		t.Run("SetNX_OverwritesExpired", func(t *testing.T) {
+			ctx := t.Context()
+			c := newClient(t)
+
+			require.NoError(t, c.Set(ctx, "k", "expired", -time.Second))
+			ok, err := c.SetNX(ctx, "k", "new", time.Minute)
+			require.NoError(t, err)
+			require.True(t, ok)
+			got, err := c.Get(ctx, "k")
+			require.NoError(t, err)
+			require.Equal(t, "new", got)
+		})
+	}
+
+	t.Run("CompareAndDelete", func(t *testing.T) {
+		ctx := t.Context()
+		c := newClient(t)
+
+		require.NoError(t, c.Set(ctx, "k", "mine", time.Minute))
+		ok, err := c.CompareAndDelete(ctx, "k", "theirs")
+		require.NoError(t, err)
+		require.False(t, ok, "a different value must not be deleted")
+		got, err := c.Get(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, "mine", got)
+
+		ok, err = c.CompareAndDelete(ctx, "k", "mine")
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = c.Get(ctx, "k")
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		ok, err = c.CompareAndDelete(ctx, "k", "mine")
+		require.NoError(t, err)
+		require.False(t, ok, "a missing key reports false")
+	})
+
 	if opts.ValueTypes {
 		t.Run("Set_ValueTypes", func(t *testing.T) {
 			runValueTypes(t, newClient)
@@ -182,6 +272,8 @@ func Run(t *testing.T, newClient func(t *testing.T) store.Client, opts Options) 
 			Get(ctx context.Context, key string) (string, error)
 			Del(ctx context.Context, key string) error
 			Expire(ctx context.Context, key string, expiration time.Duration) error
+			SetNX(ctx context.Context, key, value string, expiration time.Duration) (bool, error)
+			CompareAndDelete(ctx context.Context, key, value string) (bool, error)
 			Close() error
 		} = c
 	})

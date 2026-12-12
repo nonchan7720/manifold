@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"time"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -31,12 +32,42 @@ type StdioGatewayConfig struct {
 	// バックエンドのプロセス数の上限。全サーバー・全スコープの合計で数える。
 	// 0（未設定）は無制限。
 	MaxProcesses int `mapstructure:"maxProcesses"`
+
+	// AdvertiseURL は、他のレプリカがこのレプリカへ届くための URL（例:
+	// http://${POD_IP}:8081）。設定すると、agent スコープの stdio バックエンドへの
+	// リクエストを、そのエージェントのプロセスを持つレプリカへ転送する。持ち主は
+	// 共有ストアに記録するので redis が必要。未設定なら転送しない（単一レプリカ）。
+	AdvertiseURL string `mapstructure:"advertiseURL"`
 }
 
 func (c StdioGatewayConfig) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, &c,
 		validation.Field(&c.MaxProcesses, validation.Min(0)),
+		validation.Field(&c.AdvertiseURL, validation.By(validateAdvertiseURL)),
 	)
+}
+
+// validateAdvertiseURL は advertiseURL が http(s) のホスト付き URL で、パス・
+// クエリ・認証情報を持たないことを確かめる（転送はリクエストのパスをそのまま
+// 付けるため）。
+func validateAdvertiseURL(value any) error {
+	v, _ := value.(string)
+	if v == "" {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return fmt.Errorf("must be a valid URL: %w", err)
+	}
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return fmt.Errorf("must be an http:// or https:// URL")
+	case u.Host == "":
+		return fmt.Errorf("must have a host")
+	case u.User != nil, u.RawQuery != "", u.Fragment != "", u.Path != "" && u.Path != "/":
+		return fmt.Errorf("must not have userinfo, a path, a query or a fragment")
+	}
+	return nil
 }
 
 // StdioSession は stdio バックエンドのセッション（プロセス）の持ち方

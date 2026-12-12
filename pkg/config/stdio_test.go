@@ -160,3 +160,48 @@ func TestConfig_ValidateWithContext_StdioSession(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_ValidateWithContext_StdioAdvertiseURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		redis   bool
+		wantErr string
+	}{
+		{name: "pod IP with redis", url: "http://10.0.0.1:8081", redis: true},
+		{name: "https with redis", url: "https://manifold-0.manifold:8081", redis: true},
+		{name: "unset needs nothing", url: ""},
+		{
+			name: "requires redis", url: "http://10.0.0.1:8081",
+			wantErr: "advertiseURL: requires redis",
+		},
+		{
+			name: "scheme", url: "tcp://10.0.0.1:8081", redis: true,
+			wantErr: "must be an http:// or https:// URL",
+		},
+		{
+			name: "path", url: "http://10.0.0.1:8081/mcp", redis: true,
+			wantErr: "must not have userinfo, a path, a query or a fragment",
+		},
+		{
+			name: "no host", url: "http://", redis: true,
+			wantErr: "must have a host",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newValidConfigWithServers(Servers{})
+			cfg.Gateway.Stdio.AdvertiseURL = tt.url
+			if tt.redis {
+				cfg.SQLite = nil
+				cfg.Redis = &RedisConfig{Addrs: []string{"localhost:6379"}}
+			}
+			err := cfg.ValidateWithContext(t.Context())
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

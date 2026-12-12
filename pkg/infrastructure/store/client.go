@@ -23,6 +23,13 @@ type Client interface {
 	Expire(ctx context.Context, key string, expiration time.Duration) error
 	// Del はキーを削除する。
 	Del(ctx context.Context, key string) error
+	// SetNX はキーが存在しない（または期限切れの）ときだけ値を TTL 付きで保存し、
+	// 保存したかを返す。判定と保存は原子的に行う（複数のプロセスが同時に呼んでも
+	// true を返すのは 1 つだけ）。
+	SetNX(ctx context.Context, key, value string, expiration time.Duration) (bool, error)
+	// CompareAndDelete はキーの値が value と一致するときだけ削除し、削除したかを返す。
+	// 判定と削除は原子的に行う。
+	CompareAndDelete(ctx context.Context, key, value string) (bool, error)
 	// Close はストアへの接続を閉じる。
 	Close() error
 }

@@ -95,7 +95,7 @@ Each process uses the container's memory and CPU, so derive the limits from the 
 ### Other notes
 
 - `/mcp/list?tools=true` is not tied to an agent, so it starts one process dedicated to the tool catalog. That process counts toward the limits and is stopped after `idleTimeout`.
-- Processes live in the pod's memory, so with multiple replicas each agent's requests must reach the same pod (see [Kubernetes / multiple replicas](kubernetes.md)).
+- Processes live in the memory of one pod, the agent's owner. With multiple replicas, set `gateway.stdio.advertiseURL` so that requests landing on other pods are forwarded to the owner (see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)).
 
 ## MCP Apps (`apps`)
 

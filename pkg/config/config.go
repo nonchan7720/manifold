@@ -57,11 +57,19 @@ func (c *Config) ValidateWithContext(ctx context.Context) error {
 		c,
 		// An empty encryptKey is only acceptable with the in-memory store,
 		// where ApplyEphemeralDefaults generates one at gateway startup.
+		// Pod 間の転送（gateway.stdio.advertiseURL）は、持ち主を全レプリカで
+		// 共有するストアに記録するので redis が要る。
 		validation.Field(&c.Gateway, validation.By(func(any) error {
+			errs := validation.Errors{}
 			if c.Gateway.EncryptKey == "" && !c.UsesEphemeralStore() {
-				return validation.Errors{"encryptKey": validation.ErrRequired}
+				errs["encryptKey"] = validation.ErrRequired
 			}
-			return nil
+			if c.Gateway.Stdio.AdvertiseURL != "" && !c.UsesSharedStore() {
+				errs["stdio"] = validation.Errors{"advertiseURL": fmt.Errorf(
+					"requires redis (the owner of each agent is shared across replicas)",
+				)}
+			}
+			return errs.Filter()
 		})),
 		validation.Field(&c.Identities),
 		validation.Field(&c.MCPServer, validation.By(func(value any) error {
@@ -188,6 +196,13 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Stdio),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
 	)
+}
+
+// UsesSharedStore reports whether the store is shared by every replica
+// (redis): not sqlite, not the in-memory store.
+func (c *Config) UsesSharedStore() bool {
+	return c.Redis != nil && (c.SQLite == nil || c.SQLite.Path == "") &&
+		(c.Memory == nil || !c.Memory.Enabled)
 }
 
 // UsesEphemeralStore reports whether the gateway keeps sessions and tokens in

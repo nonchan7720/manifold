@@ -17,7 +17,7 @@ This page covers how the config file is laid out and the settings shared by ever
 | `gateway` | Port, TLS, encryption key, shutdown, timeouts | [`gateway`](#gateway) |
 | `gateway.specRefresh` | Periodic refresh of OpenAPI specs | [OpenAPI / Swagger backends](openapi.md#refreshing-the-spec-periodically-gatewayspecrefresh) |
 | `gateway.edge` / `identities` | WebMCP reverse gateway, identifying agents | [Design document](design/webmcp-reverse-gateway.md), [Per-agent sessions](mcp-backends.md#per-agent-sessions-session) |
-| `gateway.stdio` | Limit on stdio backend processes | [Per-agent sessions](mcp-backends.md#per-agent-sessions-session) |
+| `gateway.stdio` | stdio backend processes: limit, and forwarding between replicas | [Per-agent sessions](mcp-backends.md#per-agent-sessions-session) |
 | `mcpServers.<name>` | An MCP backend or an OpenAPI / Swagger backend | [`mcpServers.<name>`](#mcpserversname) |
 | `agents.<name>` | An A2A agent | [A2A agents](a2a-agents.md#agentsname) |
 | `oauth.cimd` | Accepting downstream clients through CIMD | [Downstream client registration](oauth-clients.md#oauthcimd-reference) |
@@ -129,6 +129,7 @@ allow if {
 | `timeouts.write` | duration | Max time to write a response (default: unlimited). Leave unset for the same reason as `timeouts.read` |
 | `maxRequestBodySize` | int | Max request body size in bytes for `/mcp/{server_name}`; larger requests get `413` (default: `0` = unlimited). Tool arguments carrying base64 file content travel in this body, so if you use them set it to at least `fileFetch.maxSize` × 4/3 (base64 overhead) plus headroom
 | `stdio.maxProcesses` | int | Max number of stdio backend processes this gateway (pod) keeps running at once, counted across all servers and scopes. At the limit a new process is not started and the call fails (default: `0` = unlimited; see [Per-agent sessions](mcp-backends.md#per-agent-sessions-session)) |
+| `stdio.advertiseURL` | string | URL other replicas reach this pod at, such as `http://${POD_IP}:8081` (`http` / `https`, host and port only). When set, requests for an agent's process (`session.scope: agent`) are forwarded to the pod that runs it. Requires `redis` (default: empty = no forwarding; see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)) |
 
 ## `mcpServers.<name>`
 

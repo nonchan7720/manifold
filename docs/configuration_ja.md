@@ -17,7 +17,7 @@
 | `gateway` | ポート、TLS、暗号化キー、シャットダウン、タイムアウト | [`gateway`](#gateway) |
 | `gateway.specRefresh` | OpenAPI の spec の定期的な再取得 | [OpenAPI / Swagger バックエンド](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh) |
 | `gateway.edge` / `identities` | WebMCP reverse gateway、エージェントの識別 | [設計ドキュメント](design/webmcp-reverse-gateway_ja.md)、[エージェント単位のセッション](mcp-backends_ja.md#エージェント単位のセッションsession) |
-| `gateway.stdio` | stdio バックエンドのプロセス数の上限 | [エージェント単位のセッション](mcp-backends_ja.md#エージェント単位のセッションsession) |
+| `gateway.stdio` | stdio バックエンドのプロセス数の上限とレプリカ間の転送 | [エージェント単位のセッション](mcp-backends_ja.md#エージェント単位のセッションsession) |
 | `mcpServers.<name>` | MCP バックエンド、または OpenAPI / Swagger バックエンド | [`mcpServers.<name>`](#mcpserversname) |
 | `agents.<name>` | A2A エージェント | [A2A エージェント](a2a-agents_ja.md#agentsname) |
 | `oauth.cimd` | CIMD による下流クライアントの受け入れ | [下流クライアントの登録](oauth-clients_ja.md#oauthcimd-のリファレンス) |
@@ -129,6 +129,7 @@ allow if {
 | `timeouts.write` | duration | レスポンス書き込みの上限（デフォルト: 無制限）。`timeouts.read` と同じ理由で通常は未設定 |
 | `maxRequestBodySize` | int | `/mcp/{server_name}` のリクエスト本文の上限（バイト）。超えると `413`（デフォルト: `0` = 無制限）。base64 のファイル内容をツール引数で渡す場合はこの本文に含まれるため、利用するなら `fileFetch.maxSize` × 4/3（base64 のオーバーヘッド）に余裕を足した値以上にする
 | `stdio.maxProcesses` | int | このゲートウェイ（Pod）が同時に起動しておける stdio バックエンドのプロセス数の上限。全サーバー・全スコープの合計で数える。上限に達すると新しいプロセスを起動せずエラーを返す（デフォルト: `0` = 無制限。[エージェント単位のセッション](mcp-backends_ja.md#エージェント単位のセッションsession) 参照） |
+| `stdio.advertiseURL` | string | 他のレプリカからこの Pod に届く URL（例: `http://${POD_IP}:8081`。`http` / `https` で、ホストとポートのみ）。設定すると、エージェントのプロセス（`session.scope: agent`）へのリクエストを、そのプロセスを動かす Pod に転送する。`redis` が必要（デフォルト: 空 = 転送しない。[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照） |
 
 ## `mcpServers.<name>`
 
