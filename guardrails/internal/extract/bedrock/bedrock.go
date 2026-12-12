@@ -53,6 +53,18 @@ type Extractor struct {
 
 var _ extract.Extractor = (*Extractor)(nil)
 
+// inferenceConfig は Converse の推論設定を返す。現行の Claude（Opus 4.7 以降、
+// Sonnet 5 以降など）はサンプリングパラメータを受け付けず 400 を返すので、
+// Anthropic のモデルには temperature を送らない。アプリケーション推論プロファイルの
+// ARN はモデル名を含まないため、この判定では見分けられない。
+func inferenceConfig(model string, maxTokens int32) *types.InferenceConfiguration {
+	cfg := &types.InferenceConfiguration{MaxTokens: aws.Int32(maxTokens)}
+	if !strings.Contains(model, "anthropic.") {
+		cfg.Temperature = aws.Float32(0)
+	}
+	return cfg
+}
+
 // New は model（モデル ID か推論プロファイル）を使う Extractor を返す。
 func New(client Converser, model string, maxTokens int32) *Extractor {
 	return &Extractor{client: client, model: model, maxTokens: maxTokens}
@@ -94,10 +106,7 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 				&types.ContentBlockMemberText{Value: extract.UserPrompt},
 			},
 		}},
-		InferenceConfig: &types.InferenceConfiguration{
-			MaxTokens:   aws.Int32(e.maxTokens),
-			Temperature: aws.Float32(0),
-		},
+		InferenceConfig: inferenceConfig(e.model, e.maxTokens),
 	})
 	if err != nil {
 		return "", fmt.Errorf("bedrock: converse: %w", err)
