@@ -82,7 +82,7 @@ kubectl apply -k k8s/
 - **Object storage credentials** come from IRSA / EKS Pod Identity / GKE Workload Identity or similar. For an S3-compatible store, add `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to the `manifold-runner` Secret and set `forcePathStyle: true`.
 - **Multi-cluster** setups use the same bucket from every cluster (cross-region replicas cannot be used).
 - **Autoscaling** works per runner pool, without Prometheus.
-  - [`k8s/keda.yaml`](k8s/keda.yaml): KEDA's `metrics-api` scaler reads the number of runners needed (`desiredRunners`) from a runner's `/v1/pools/{pool}/load`. Manifold computes it from running processes and reserved disk (`runner.autoscaling.targetUtilization`).
+  - [`k8s/keda.yaml`](k8s/keda.yaml): runners implement KEDA's external scaler API (gRPC, port 8092), so a `type: external` trigger connects to them directly. Manifold computes the number of runners needed from running processes and reserved disk (`runner.autoscaling.targetUtilization`). A `fallback` covers the case where every runner is down.
   - [`k8s/keda-prometheus.yaml`](k8s/keda-prometheus.yaml): an alternative for clusters with Prometheus, scaling on `manifold_stdio_processes` and `manifold_stdio_workspace_disk_bytes`. Use it in place of `keda.yaml` in `kustomization.yaml`.
   - For clusters without KEDA and for other environments, see the [design document](../../docs/design/stdio-agent-sessions.md#autoscaling).
 

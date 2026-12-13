@@ -1,4 +1,4 @@
-# Autoscaling without Prometheus. For Prometheus, see keda-prometheus.yaml instead.
+# Autoscaling through the runners' KEDA external scaler. For Prometheus, see keda-prometheus.yaml.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -9,6 +9,10 @@ spec:
   # Two or more, so losing a pod never leaves the pool empty.
   minReplicaCount: 2
   maxReplicaCount: 30
+  # When KEDA cannot reach the scaler (every runner of the pool is down), hold this many.
+  fallback:
+    failureThreshold: 3
+    replicas: 4
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
@@ -17,17 +21,14 @@ spec:
           # agents' processes. Wait for idle reaping to empty pods first.
           stabilizationWindowSeconds: 900
   triggers:
-    # No Prometheus needed: any runner of the pool answers with the pool's load and the
-    # number of runners it needs (desiredRunners), computed from runner.maxProcesses,
-    # runner.workspace.maxDiskSize and runner.autoscaling.targetUtilization.
-    # With the default metricType (AverageValue) and targetValue 1, the pool is scaled
-    # to desiredRunners.
-    - type: metrics-api
+    # The runners implement KEDA's external scaler API (gRPC). No Prometheus needed.
+    # GetMetrics returns desiredRunners (computed from runner.maxProcesses,
+    # runner.workspace.maxDiskSize and runner.autoscaling.targetUtilization) against a
+    # target of 1, so the pool is scaled to desiredRunners.
+    - type: external
       metadata:
-        url: http://manifold-runner-node.manifold.svc.cluster.local:8091/v1/pools/node/load
-        format: json
-        valueLocation: desiredRunners
-        targetValue: "1"
+        scalerAddress: manifold-runner-node.manifold.svc.cluster.local:8092
+        pool: node # passed to the scaler in scalerMetadata
 ---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
@@ -39,6 +40,10 @@ spec:
   # Two or more, so losing a pod never leaves the pool empty.
   minReplicaCount: 2
   maxReplicaCount: 30
+  # When KEDA cannot reach the scaler (every runner of the pool is down), hold this many.
+  fallback:
+    failureThreshold: 3
+    replicas: 4
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
@@ -47,14 +52,11 @@ spec:
           # agents' processes. Wait for idle reaping to empty pods first.
           stabilizationWindowSeconds: 900
   triggers:
-    # No Prometheus needed: any runner of the pool answers with the pool's load and the
-    # number of runners it needs (desiredRunners), computed from runner.maxProcesses,
-    # runner.workspace.maxDiskSize and runner.autoscaling.targetUtilization.
-    # With the default metricType (AverageValue) and targetValue 1, the pool is scaled
-    # to desiredRunners.
-    - type: metrics-api
+    # The runners implement KEDA's external scaler API (gRPC). No Prometheus needed.
+    # GetMetrics returns desiredRunners (computed from runner.maxProcesses,
+    # runner.workspace.maxDiskSize and runner.autoscaling.targetUtilization) against a
+    # target of 1, so the pool is scaled to desiredRunners.
+    - type: external
       metadata:
-        url: http://manifold-runner-python.manifold.svc.cluster.local:8091/v1/pools/python/load
-        format: json
-        valueLocation: desiredRunners
-        targetValue: "1"
+        scalerAddress: manifold-runner-python.manifold.svc.cluster.local:8092
+        pool: python # passed to the scaler in scalerMetadata

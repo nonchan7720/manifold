@@ -35,11 +35,13 @@ runner:
   port: 8091
   maxProcesses: 20
   autoscaling:
-    # /v1/pools/{pool}/load reports desiredRunners so that every runner stays below this share
+    # desiredRunners keeps every runner below this share of its limits
     targetUtilization: 0.7
+    externalScaler:
+      port: 8092 # KEDA external scaler (gRPC); see k8s/keda.yaml
   workspace:
     root: /var/lib/manifold/workspaces
-    maxDiskSize: 5368709120 # 5 GiB in total on one runner
+    maxDiskSize: 5Gi # in total on one runner
     s3:
       bucket: manifold-workspaces
       keyPrefix: workspaces
@@ -60,7 +62,7 @@ mcpServers:
       maxProcesses: 20
       idleTimeout: 10m
       workspace:
-        maxSize: 268435456 # 256 MiB per agent
+        maxSize: 256Mi # per agent
       catalog:
         source: process
 
@@ -81,7 +83,7 @@ mcpServers:
       maxProcesses: 20
       idleTimeout: 10m
       workspace:
-        maxSize: 536870912 # 512 MiB per agent
+        maxSize: 512Mi # per agent
       catalog:
         # Serve tools/list from a file: no process is started for listing.
         # Dump it from a running server with: manifold stdio dump-catalog git > git-tools.json

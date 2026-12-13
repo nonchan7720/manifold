@@ -82,7 +82,7 @@ kubectl apply -k k8s/
 - **オブジェクトストレージの認証**は、IRSA / EKS Pod Identity / GKE Workload Identity などで渡します。S3 互換のストレージなら、`manifold-runner` の Secret に `AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` を足し、`forcePathStyle: true` にします。
 - **マルチクラスター**では、すべてのクラスターから同じバケットを使います（リージョン間のレプリカは使えません）。
 - **オートスケール**はランナーのプールごとに行います。Prometheus は要りません。
-  - [`k8s/keda.yaml`](k8s/keda.yaml): KEDA の `metrics-api` スケーラーが、ランナーの `/v1/pools/{pool}/load` から必要なランナー数（`desiredRunners`）を読みます。必要な台数は、プロセス数と予約済みのディスクから Manifold が計算します（`runner.autoscaling.targetUtilization`）。
+  - [`k8s/keda.yaml`](k8s/keda.yaml): ランナーが KEDA の外部スケーラーの API（gRPC、ポート 8092）を実装しているので、`type: external` のトリガーで直接つなぎます。必要なランナー数は、プロセス数と予約済みのディスクから Manifold が計算します（`runner.autoscaling.targetUtilization`）。ランナーが全部落ちたときのために `fallback` も設定しています。
   - [`k8s/keda-prometheus.yaml`](k8s/keda-prometheus.yaml): Prometheus がある場合の代わりの例。`manifold_stdio_processes` と `manifold_stdio_workspace_disk_bytes` でスケールします。`kustomization.yaml` の `keda.yaml` と差し替えて使います。
   - KEDA が無い環境や k8s 以外での方法は、[設計書](../../docs/design/stdio-agent-sessions_ja.md#オートスケール)を参照してください。
 

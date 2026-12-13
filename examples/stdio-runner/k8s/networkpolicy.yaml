@@ -1,6 +1,5 @@
-# Only gateways, KEDA (for /v1/pools/{pool}/load) and Prometheus (for /metrics) reach the runners.
-# Runners also verify the HMAC signature on every MCP request; the load and metrics endpoints
-# hold only numbers and are protected by this policy alone.
+# Runners verify the HMAC signature on every MCP request. The load, metrics and external
+# scaler endpoints hold only numbers and are protected by this policy alone.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -10,12 +9,21 @@ spec:
     matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner }
   policyTypes: [Ingress]
   ingress:
+    # Gateways call runners; runners of a pool call each other to aggregate load.
     - from:
         - podSelector:
-            matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: gateway }
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: keda }
+            matchLabels: { app.kubernetes.io/name: manifold }
+      ports:
+        - { port: 8091, protocol: TCP }
+    # Prometheus scrapes /metrics (only needed with keda-prometheus.yaml or dashboards).
+    - from:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: monitoring }
       ports:
         - { port: 8091, protocol: TCP }
+    # KEDA connects to the external scaler.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: keda }
+      ports:
+        - { port: 8092, protocol: TCP }

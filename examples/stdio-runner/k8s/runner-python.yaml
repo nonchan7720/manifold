@@ -27,6 +27,7 @@ spec:
           args: ["manifold", "runner", "--config", "/etc/manifold/config.yaml"]
           ports:
             - { name: runner, containerPort: 8091 }
+            - { name: scaler, containerPort: 8092 }
           env:
             - { name: RUNNER_POOL, value: python }
           envFrom:
@@ -69,3 +70,4 @@ spec:
   selector: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
   ports:
     - { name: runner, port: 8091, targetPort: runner }
+    - { name: scaler, port: 8092, targetPort: scaler }

@@ -98,7 +98,7 @@ runner:
   maxProcesses: 50          # Limit on all processes on this runner
   workspace:
     root: /var/lib/manifold/workspaces
-    maxDiskSize: 21474836480  # Total workspace size on this runner (bytes). 20 GiB
+    maxDiskSize: 20Gi         # Total workspace size on this runner
     s3:
       bucket: manifold-workspaces
       keyPrefix: workspaces
@@ -121,7 +121,7 @@ mcpServers:
       maxProcesses: 40        # Limit on this server's processes (per runner)
       idleTimeout: 10m
       workspace:
-        maxSize: 524288000    # Limit on one agent's workspace (bytes). 500 MiB
+        maxSize: 500Mi        # Limit on one agent's workspace
         exclude: ["**/.cache/**"]  # Not saved (can be rebuilt)
       catalog:
         source: process       # process (default) | static
@@ -220,6 +220,7 @@ Calls for the same agent run one at a time, across runners and clusters.
 | `runner.workspace.maxDiskSize` | Total workspace size on the runner. Starting a process reserves that server's `workspace.maxSize` | Same |
 | `mcpServers.<name>.session.workspace.maxSize` | One agent's workspace | Nothing is committed and the call returns an error |
 
+- Sizes are written in the same format as Kubernetes resources (`500Mi`, `10Gi`, `1G`, ...; `resource.Quantity` from `k8s.io/apimachinery`). Integers are accepted too and read as bytes (the downward API's `resourceFieldRef` passes byte integers).
 - Disk is reserved up to the limit when a process starts, so concurrent starts cannot push the total past `maxDiskSize`.
 - Runners do not stop other agents' processes to make room. If every runner is full, calls fail, so add runners before that happens ([Autoscaling](#autoscaling)).
 - Set the runner pod's `ephemeral-storage` requests and limits to match `maxDiskSize`. When node disk is not enough, use a per-pod generic ephemeral volume. Its contents are only a cache, so availability is not affected.
@@ -252,15 +253,46 @@ Multi-cluster setups must read and write the same bucket from every cluster. Asy
 
 ## Autoscaling
 
-So that pools can scale on processes even without a metrics stack such as Prometheus, runners report the pool's load and the number of runners it needs.
+So that pools can scale on processes even without a metrics stack such as Prometheus, runners aggregate the pool's load themselves and compute the number of runners it needs (`desiredRunners`). KEDA gets it through the API KEDA expects from an external scaler (gRPC). Anything else gets the same value over HTTP.
 
 ```yaml
 runner:
   autoscaling:
     targetUtilization: 0.7   # Add runners above this share of the limits (default 0.7)
+    externalScaler:
+      port: 8092             # KEDA external scaler (gRPC). Not started when unset
+      # tls:                 # Serve over TLS (enableTLS / caCert on the KEDA side)
+      #   certFile: /etc/manifold/tls/tls.crt
+      #   keyFile: /etc/manifold/tls/tls.key
 ```
 
-**`GET /v1/pools/{pool}/load`** (on the runner port) returns values for the whole pool, whichever runner answers.
+### Aggregating load
+
+- Whichever runner is asked returns values for the whole pool. It lists the runners of its pool from the DNS of `gateway.stdio.runners.<pool>.address` (same configuration file), and collects each one's own values (`/v1/load`, signed with `runnerKey`) in parallel (2-second timeout).
+- `desiredRunners` is `ceil(max(processes / (processCapacity × targetUtilization), diskReservedBytes / (diskCapacityBytes × targetUtilization)))`, at least 1. Capacity is derived from each runner's `maxProcesses` and `maxDiskSize`.
+- A runner that does not answer counts as full, so the pool does not shrink while a runner is failing (erring on the safe side).
+- Manifold owns the sizing formula. The scaler only follows this value, so changing `maxProcesses` or `maxDiskSize` does not require changing the scaler's configuration.
+
+### KEDA external scaler
+
+Runners implement the `externalscaler.ExternalScaler` service from KEDA's `externalscaler.proto`. A ScaledObject trigger of `type: external` connects to it directly. Neither Prometheus nor a metrics adapter is needed.
+
+| RPC | Behavior |
+| --- | -------- |
+| `GetMetricSpec` | Returns `metricName: desired-runners`, `targetSizeFloat: 1` |
+| `GetMetrics` | Returns `desiredRunners` in `metricValueFloat`. With the default `metricType` (`AverageValue`), the HPA sizes the pool to `desiredRunners` |
+| `IsActive` | Always `true`. Pools never go to zero (because of catalog processes and the latency of the first call) |
+| `StreamIsActive`, `StreamMetricSpec` | Not implemented (`Unimplemented`). An `external` trigger never calls `StreamIsActive`, and KEDA falls back to polling when `StreamMetricSpec` is `Unimplemented` |
+
+- The pool is chosen with `pool` in the trigger's `metadata` (KEDA passes `metadata` as is in `scalerMetadata`). A pool other than the runner's own gets `InvalidArgument`.
+- Why the target is fixed at 1 and the count goes in the value: KEDA reads `GetMetricSpec` only at the start. If it returned a target (say, "14 processes per runner"), KEDA would keep using the old target after the limits are changed. Returning the count as the value makes configuration changes apply from the next poll. Current load is visible in the HTTP response and the metrics.
+- If every runner of a pool is down, KEDA cannot reach the scaler. Set the ScaledObject's `fallback` (`failureThreshold`, `replicas`).
+- gRPC is plaintext by default: use it only inside the cluster, with a NetworkPolicy that lets only KEDA reach it. Setting `tls` serves it over TLS.
+- The proto is a copy of KEDA's (Apache-2.0) kept in the repository, with generated code. The KEDA Go module is not added as a dependency (only the proto is needed, and the module pulls in a lot).
+
+### HTTP (outside KEDA)
+
+**`GET /v1/pools/{pool}/load`** (on the runner port) returns the same aggregate as JSON.
 
 ```json
 {
@@ -275,20 +307,15 @@ runner:
 }
 ```
 
-- The runner that receives the request lists the runners of its pool from the DNS of `gateway.stdio.runners.<pool>.address` (same configuration file), and collects each one's own values (`/v1/load`, signed with `runnerKey`) in parallel (2-second timeout).
-- `desiredRunners` is `ceil(max(processes / (processCapacity × targetUtilization), diskReservedBytes / (diskCapacityBytes × targetUtilization)))`, at least 1. Capacity is derived from each runner's `maxProcesses` and `maxDiskSize`.
-- A runner that does not answer counts as full, so the pool does not shrink while a runner is failing (erring on the safe side).
-- Manifold owns the sizing formula. The scaler only follows this value, so changing `maxProcesses` or `maxDiskSize` does not require changing scaler thresholds.
-- The response holds numbers only, no agent identifiers. Like `/metrics`, it has no authentication; limit who can reach it with a NetworkPolicy.
+The response holds numbers only, no agent identifiers. Like `/metrics`, it has no authentication; limit who can reach it with a NetworkPolicy.
 
-By environment:
+### By environment
 
 | Environment | How |
 | ----------- | --- |
-| KEDA, no Prometheus | Read `desiredRunners` with KEDA's `metrics-api` scaler (the default in the [sample](../../examples/stdio-runner/k8s/keda.yaml)) |
-| KEDA and Prometheus | The same works. Reading `manifold_stdio_processes` and the like with the `prometheus` scaler works too |
-| KEDA and Datadog / CloudWatch etc. | The same works. Sending metrics over OTLP and using that backend's scaler works too |
-| HPA only (no KEDA) | HPA cannot read an HTTP value directly. Install an external metrics adapter (KEDA or similar). If that is not possible, use a CPU and memory HPA and set `minReplicas` to "expected concurrent agents ÷ (`maxProcesses` × `targetUtilization`)" |
+| KEDA | Connect a `type: external` trigger to the external scaler (the default in the [sample](../../examples/stdio-runner/k8s/keda.yaml)). Works with or without Prometheus |
+| KEDA and Prometheus / Datadog / CloudWatch etc. | The same works. Reading `manifold_stdio_processes` and the like with that backend's scaler works too ([Prometheus example](../../examples/stdio-runner/k8s/keda-prometheus.yaml)) |
+| HPA only (no KEDA) | HPA cannot read processes directly. Install an external metrics adapter (KEDA or similar). If that is not possible, use a CPU and memory HPA and set `minReplicas` to "expected concurrent agents ÷ (`maxProcesses` × `targetUtilization`)" |
 | Outside Kubernetes (Docker, ECS, ...) | An external autoscaler or script reads `/v1/pools/{pool}/load`. Metrics sent over OTLP work too |
 
 ## Observability
@@ -328,6 +355,8 @@ Autoscale runners on `desiredRunners` from [Autoscaling](#autoscaling), or on th
 | Start the agent's process when it lists tools at connect time | With thousands of agents that always list on connect, an unused process and a restore run for every connection (R10) |
 | Add agent identity to the OPA input | Not required (R8). The identity key can contain secrets, which would leak into OPA decision logs as is |
 | Have Manifold implement the Kubernetes external metrics API (an APIService) for HPA to read directly | Rebuilds what KEDA already is, and needs permission to register a cluster-wide API |
+| Return processes and disk from the external scaler as two metrics, with targets derived from the configuration | KEDA reads targets (`GetMetricSpec`) only at the start, so it keeps the old targets after the limits change |
+| Read the HTTP value with KEDA's `metrics-api` scaler | Works, but the external scaler is the connection KEDA is designed for, and it carries the pool in `scalerMetadata`. HTTP stays for everything other than KEDA |
 | Let KEDA aggregate each runner's values with `aggregateFromKubeServiceEndpoints` of the `metrics-api` scaler | How a runner that does not answer is handled is undocumented, so the safe behavior (count it as full and do not shrink) cannot be guaranteed. Not usable outside KEDA |
 | Aggregate load in the gateway | The gateway sits on the external request path. Scaling is the runners' concern, so the gateway stays out of it |
 | Evict other agents' idle processes when full | Trying the next runner is enough. Every call is already committed, so eviction would not lose artifacts, but moving the call has less impact. Can be added if needed |
@@ -343,12 +372,12 @@ Autoscale runners on `desiredRunners` from [Autoscaling](#autoscaling), or on th
 
 ## Implementation order
 
-1. Fix the `env` key case bug (separate PR).
+1. Align configuration groundwork (separate PR). Fix the `env` key case bug. Let size settings (`gateway.maxRequestBodySize`, `fileFetch.maxSize`) accept the Kubernetes resource format (`10Mi`, ...) in addition to integer bytes.
 2. The runner (`manifold runner`), routing from the gateway, and the catalog. Workspaces are still temporary.
 3. Workspace restore, commit and leases.
-4. Metrics, documentation and samples.
+4. Autoscaling (load aggregation, the KEDA external scaler, HTTP), metrics, documentation and samples.
 
-Step 1 fixes an existing bug and ships first. Steps 2–4 are not released until all are in (so `scope: agent` never ships without meeting R2).
+Step 1 also affects existing configurations and ships first. Rolling back to an older version cannot read sizes such as `10Mi`, so this goes into `docs/upgrading`. Steps 2–4 are not released until all are in (so `scope: agent` never ships without meeting R2).
 
 ## Handling of PR #530
 
