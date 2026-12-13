@@ -221,7 +221,7 @@ mcpServers:
 | `mcpServers.<name>.session.workspace.maxSize` | 1 エージェントのワークスペース | 保存せずにエラーを返す |
 
 - ディスクの予約は、起動時に上限分を確保します。並行して起動しても、合計が `maxDiskSize` を超えないようにするためです。
-- 他のエージェントのプロセスを止めて空けることはしません。すべてのランナーが満杯なら呼び出しは失敗するので、満杯になる前にランナーを増やします（メトリクスでオートスケールする）。
+- 他のエージェントのプロセスを止めて空けることはしません。すべてのランナーが満杯なら呼び出しは失敗するので、満杯になる前にランナーを増やします（[オートスケール](#オートスケール)）。
 - ランナーの Pod のディスクは、`ephemeral-storage` の requests と limits を `maxDiskSize` に合わせます。ノードのディスクで足りない規模では、Pod ごとの一時ボリューム（generic ephemeral volume）を使います。中身はキャッシュでしかないので、可用性には影響しません。
 
 ### シャットダウン
@@ -250,6 +250,47 @@ SIGTERM を受けると、readiness を落として新しいエージェント�
 - **エージェント間の分離**: プロセスとワークスペースはエージェントごとに分けます。同じランナーの中では同じ OS ユーザーで動くので、`/proc` から他のプロセスのコマンドラインや環境変数が見えます。より強い分離（エージェントごとの UID、コンテナ）は、この設計の範囲外です。
 - **ゾンビプロセス**: ランナーの Pod には `shareProcessNamespace: true` を設定します（Docker 単体では `--init`）。
 
+## オートスケール
+
+Prometheus などのメトリクス基盤が無い環境でもプロセス数でスケールできるように、ランナー自身がプールの負荷と、必要なランナー数を返します。
+
+```yaml
+runner:
+  autoscaling:
+    targetUtilization: 0.7   # 上限に対して、この割合を超えたらランナーを増やす（既定 0.7）
+```
+
+**`GET /v1/pools/{pool}/load`**（ランナーのポート）は、どのランナーに聞いても、プール全体の値を返します。
+
+```json
+{
+  "pool": "node",
+  "runners": 3,
+  "reporting": 3,
+  "processes": 31,
+  "processCapacity": 60,
+  "diskReservedBytes": 12884901888,
+  "diskCapacityBytes": 32212254720,
+  "desiredRunners": 3
+}
+```
+
+- 受けたランナーは、同じプールのランナーを `gateway.stdio.runners.<pool>.address`（同じ設定ファイル）の DNS から列挙し、各ランナーの自分の値（`/v1/load`、`runnerKey` で署名）を並行に集めます（タイムアウト 2 秒）。
+- `desiredRunners` は `ceil(max(processes / (processCapacity × targetUtilization), diskReservedBytes / (diskCapacityBytes × targetUtilization)))`、最小 1 です。容量はランナー 1 台あたりの `maxProcesses` と `maxDiskSize` から求めます。
+- 応答しないランナーは満杯として数えます。落ちかけのランナーがあるときに、プールを縮めないためです（安全側に倒す）。
+- 必要な台数の式は Manifold が持ちます。スケーラー側は「この値に合わせる」だけになり、`maxProcesses` や `maxDiskSize` を変えても、スケーラーの閾値を直さなくて済みます。
+- 応答は数値だけで、エージェントの識別子は含みません。`/metrics` と同じく認証は掛けず、NetworkPolicy で届く相手を絞ります。
+
+環境ごとの使い方:
+
+| 環境 | 方法 |
+| ---- | ---- |
+| KEDA あり、Prometheus なし | KEDA の `metrics-api` スケーラーで `desiredRunners` を読む（[サンプル](../../examples/stdio-runner/k8s/keda.yaml)の既定） |
+| KEDA と Prometheus | 上と同じでよい。`prometheus` スケーラーで `manifold_stdio_processes` などを読んでもよい |
+| KEDA と Datadog / CloudWatch など | 上と同じでよい。OTLP でメトリクスを送り、そのバックエンドのスケーラーを使ってもよい |
+| HPA だけ（KEDA なし） | HPA は HTTP の値を直接読めない。外部メトリクスのアダプター（KEDA など）を入れる。入れられない場合は、CPU とメモリで HPA を掛け、`minReplicas` を「想定する同時エージェント数 ÷ (`maxProcesses` × `targetUtilization`)」にする |
+| k8s 以外（Docker、ECS など） | 外部のオートスケーラーやスクリプトが `/v1/pools/{pool}/load` を読む。OTLP で送ったメトリクスを使ってもよい |
+
 ## 可観測性
 
 | メトリクス（ランナー） | 種類 | 内容 |
@@ -264,7 +305,7 @@ SIGTERM を受けると、readiness を落として新しいエージェント�
 | `manifold_stdio_workspace_commit_failures_total` | counter | 保存の失敗（`reason`: `conflict` / `storage` / `too_large`） |
 | `manifold_stdio_lease_wait_seconds` | histogram | 排他の待ち時間 |
 
-オートスケール（KEDA など）は、ランナーの `manifold_stdio_processes` と `manifold_stdio_workspace_disk_bytes` で行います。ゲートウェイは、従来どおりリクエスト数で行います。
+ランナーのオートスケールは、[オートスケール](#オートスケール)の `desiredRunners` か、これらのメトリクス（`manifold_stdio_processes` と `manifold_stdio_workspace_disk_bytes`）で行います。ゲートウェイは、従来どおりリクエスト数か CPU で行います。
 
 ## 互換性
 
@@ -286,6 +327,9 @@ SIGTERM を受けると、readiness を落として新しいエージェント�
 | ゲートウェイのイメージにランタイムを入れる（利用者のイメージ、公式のランタイム入りイメージ） | distroless の利点を失い、ゲートウェイの秘匿値が stdio のプロセスから見える。公式で保守するランタイムの組み合わせが増える（R11） |
 | 接続時の一覧の取得で、エージェントのプロセスを起動する | 接続時に必ず一覧を取るエージェントが数千つながると、使わないプロセスと復元が接続の数だけ走る（R10） |
 | OPA の入力にエージェントの識別を入れる | 要件として不要（R8）。識別キーには秘匿値が入りうるので、そのままでは OPA の判定ログに漏れる |
+| Manifold 自身が Kubernetes の外部メトリクス API（APIService）を実装し、HPA から直接読ませる | KEDA と同じものを作り直すことになる。クラスター全体の API を登録する権限が要る |
+| KEDA の `metrics-api` の `aggregateFromKubeServiceEndpoints` で、各ランナーの値を KEDA に集計させる | 応答しないランナーの扱いが文書化されておらず、満杯とみなして縮めない、という安全側の振る舞いを保証できない。KEDA 以外の環境で使えない |
+| 負荷の集計をゲートウェイで行う | ゲートウェイは外からのリクエストの経路にある。スケールはランナーの関心事なので、ゲートウェイを関わらせない |
 | 満杯のとき、他のエージェントのアイドルなプロセスを追い出す | 次のランナーに送ることで足りる。保存は呼び出しごとに済んでいるので、追い出しても成果物は失われないが、まず送り先を変える方が影響が小さい。必要になったら追加する |
 
 ## 検証が必要な前提

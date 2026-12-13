@@ -34,6 +34,9 @@ runner:
   pool: ${RUNNER_POOL}
   port: 8091
   maxProcesses: 20
+  autoscaling:
+    # /v1/pools/{pool}/load reports desiredRunners so that every runner stays below this share
+    targetUtilization: 0.7
   workspace:
     root: /var/lib/manifold/workspaces
     maxDiskSize: 5368709120 # 5 GiB in total on one runner

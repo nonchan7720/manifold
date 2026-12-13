@@ -221,7 +221,7 @@ Calls for the same agent run one at a time, across runners and clusters.
 | `mcpServers.<name>.session.workspace.maxSize` | One agent's workspace | Nothing is committed and the call returns an error |
 
 - Disk is reserved up to the limit when a process starts, so concurrent starts cannot push the total past `maxDiskSize`.
-- Runners do not stop other agents' processes to make room. If every runner is full, calls fail, so add runners before that happens (autoscale on the metrics).
+- Runners do not stop other agents' processes to make room. If every runner is full, calls fail, so add runners before that happens ([Autoscaling](#autoscaling)).
 - Set the runner pod's `ephemeral-storage` requests and limits to match `maxDiskSize`. When node disk is not enough, use a per-pod generic ephemeral volume. Its contents are only a cache, so availability is not affected.
 
 ### Shutdown
@@ -250,6 +250,47 @@ Multi-cluster setups must read and write the same bucket from every cluster. Asy
 - **Isolation between agents**: processes and workspaces are separate per agent. Inside one runner they run as the same OS user, so other processes' command lines and environments are visible through `/proc`. Stronger isolation (a UID or container per agent) is out of scope for this design.
 - **Zombie processes**: set `shareProcessNamespace: true` on runner pods (`--init` with plain Docker).
 
+## Autoscaling
+
+So that pools can scale on processes even without a metrics stack such as Prometheus, runners report the pool's load and the number of runners it needs.
+
+```yaml
+runner:
+  autoscaling:
+    targetUtilization: 0.7   # Add runners above this share of the limits (default 0.7)
+```
+
+**`GET /v1/pools/{pool}/load`** (on the runner port) returns values for the whole pool, whichever runner answers.
+
+```json
+{
+  "pool": "node",
+  "runners": 3,
+  "reporting": 3,
+  "processes": 31,
+  "processCapacity": 60,
+  "diskReservedBytes": 12884901888,
+  "diskCapacityBytes": 32212254720,
+  "desiredRunners": 3
+}
+```
+
+- The runner that receives the request lists the runners of its pool from the DNS of `gateway.stdio.runners.<pool>.address` (same configuration file), and collects each one's own values (`/v1/load`, signed with `runnerKey`) in parallel (2-second timeout).
+- `desiredRunners` is `ceil(max(processes / (processCapacity × targetUtilization), diskReservedBytes / (diskCapacityBytes × targetUtilization)))`, at least 1. Capacity is derived from each runner's `maxProcesses` and `maxDiskSize`.
+- A runner that does not answer counts as full, so the pool does not shrink while a runner is failing (erring on the safe side).
+- Manifold owns the sizing formula. The scaler only follows this value, so changing `maxProcesses` or `maxDiskSize` does not require changing scaler thresholds.
+- The response holds numbers only, no agent identifiers. Like `/metrics`, it has no authentication; limit who can reach it with a NetworkPolicy.
+
+By environment:
+
+| Environment | How |
+| ----------- | --- |
+| KEDA, no Prometheus | Read `desiredRunners` with KEDA's `metrics-api` scaler (the default in the [sample](../../examples/stdio-runner/k8s/keda.yaml)) |
+| KEDA and Prometheus | The same works. Reading `manifold_stdio_processes` and the like with the `prometheus` scaler works too |
+| KEDA and Datadog / CloudWatch etc. | The same works. Sending metrics over OTLP and using that backend's scaler works too |
+| HPA only (no KEDA) | HPA cannot read an HTTP value directly. Install an external metrics adapter (KEDA or similar). If that is not possible, use a CPU and memory HPA and set `minReplicas` to "expected concurrent agents ÷ (`maxProcesses` × `targetUtilization`)" |
+| Outside Kubernetes (Docker, ECS, ...) | An external autoscaler or script reads `/v1/pools/{pool}/load`. Metrics sent over OTLP work too |
+
 ## Observability
 
 | Metric (runner) | Type | Meaning |
@@ -264,7 +305,7 @@ Multi-cluster setups must read and write the same bucket from every cluster. Asy
 | `manifold_stdio_workspace_commit_failures_total` | counter | Failed commits (`reason`: `conflict` / `storage` / `too_large`) |
 | `manifold_stdio_lease_wait_seconds` | histogram | Time spent waiting for a lease |
 
-Autoscale runners (with KEDA or similar) on `manifold_stdio_processes` and `manifold_stdio_workspace_disk_bytes`. Gateways keep scaling on request volume.
+Autoscale runners on `desiredRunners` from [Autoscaling](#autoscaling), or on these metrics (`manifold_stdio_processes` and `manifold_stdio_workspace_disk_bytes`). Gateways keep scaling on request volume or CPU.
 
 ## Compatibility
 
@@ -286,6 +327,9 @@ Autoscale runners (with KEDA or similar) on `manifold_stdio_processes` and `mani
 | Put runtimes in the gateway image (user-built, or official images with runtimes) | Loses the benefits of distroless, and stdio processes could see the gateway's secrets. The set of runtime combinations to maintain officially keeps growing (R11) |
 | Start the agent's process when it lists tools at connect time | With thousands of agents that always list on connect, an unused process and a restore run for every connection (R10) |
 | Add agent identity to the OPA input | Not required (R8). The identity key can contain secrets, which would leak into OPA decision logs as is |
+| Have Manifold implement the Kubernetes external metrics API (an APIService) for HPA to read directly | Rebuilds what KEDA already is, and needs permission to register a cluster-wide API |
+| Let KEDA aggregate each runner's values with `aggregateFromKubeServiceEndpoints` of the `metrics-api` scaler | How a runner that does not answer is handled is undocumented, so the safe behavior (count it as full and do not shrink) cannot be guaranteed. Not usable outside KEDA |
+| Aggregate load in the gateway | The gateway sits on the external request path. Scaling is the runners' concern, so the gateway stays out of it |
 | Evict other agents' idle processes when full | Trying the next runner is enough. Every call is already committed, so eviction would not lose artifacts, but moving the call has less impact. Can be added if needed |
 
 ## Assumptions to verify

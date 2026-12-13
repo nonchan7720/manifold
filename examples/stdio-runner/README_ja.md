@@ -25,7 +25,7 @@ stdio の MCP サーバーを、エージェントごとのプロセスで動か
 | [`git-tools.json`](git-tools.json) | `git` サーバーのツール一覧（`catalog.source: static` の例）。`mcp-server-git` 2026.12.11 の `tools/list` の結果そのもの |
 | [`runner-node.Dockerfile`](runner-node.Dockerfile) / [`runner-python.Dockerfile`](runner-python.Dockerfile) | ランナーのイメージ。公式イメージから `manifold` のバイナリをコピーし、MCP サーバーはビルド時に入れる |
 | [`compose.yaml`](compose.yaml) | ローカルで一式を動かす（ゲートウェイ、ランナー 2 種、RustFS、バケットの作成） |
-| [`k8s/`](k8s/) | Kubernetes のマニフェスト（kustomize）。ゲートウェイ、ランナー 2 種（ヘッドレス Service、Pod ごとのボリューム）、NetworkPolicy、KEDA |
+| [`k8s/`](k8s/) | Kubernetes のマニフェスト（kustomize）。ゲートウェイ、ランナー 2 種（ヘッドレス Service、Pod ごとのボリューム）、NetworkPolicy、KEDA（Prometheus あり / なし） |
 
 ## ランナーのイメージを作る
 
@@ -81,7 +81,10 @@ kubectl apply -k k8s/
 - **ワークスペースのボリューム**は Pod ごとの一時ボリュームです。中身はオブジェクトストレージの写しでしかないので、Pod が消えても失われるものはありません。容量は `runner.workspace.maxDiskSize` に合わせます。
 - **オブジェクトストレージの認証**は、IRSA / EKS Pod Identity / GKE Workload Identity などで渡します。S3 互換のストレージなら、`manifold-runner` の Secret に `AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` を足し、`forcePathStyle: true` にします。
 - **マルチクラスター**では、すべてのクラスターから同じバケットを使います（リージョン間のレプリカは使えません）。
-- **オートスケール**（[`k8s/keda.yaml`](k8s/keda.yaml)）は、ランナーのプールごとに、動いているプロセス数（`manifold_stdio_processes`）と予約済みのディスク（`manifold_stdio_workspace_disk_bytes`）で行います。
+- **オートスケール**はランナーのプールごとに行います。Prometheus は要りません。
+  - [`k8s/keda.yaml`](k8s/keda.yaml): KEDA の `metrics-api` スケーラーが、ランナーの `/v1/pools/{pool}/load` から必要なランナー数（`desiredRunners`）を読みます。必要な台数は、プロセス数と予約済みのディスクから Manifold が計算します（`runner.autoscaling.targetUtilization`）。
+  - [`k8s/keda-prometheus.yaml`](k8s/keda-prometheus.yaml): Prometheus がある場合の代わりの例。`manifold_stdio_processes` と `manifold_stdio_workspace_disk_bytes` でスケールします。`kustomization.yaml` の `keda.yaml` と差し替えて使います。
+  - KEDA が無い環境や k8s 以外での方法は、[設計書](../../docs/design/stdio-agent-sessions_ja.md#オートスケール)を参照してください。
 
 ## オブジェクトストレージの要件
 

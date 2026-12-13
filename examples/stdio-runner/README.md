@@ -25,7 +25,7 @@ Runtimes (Node.js, Python) only go into runner images. The gateway image stays d
 | [`git-tools.json`](git-tools.json) | Tool list of the `git` server (an example of `catalog.source: static`). It is the `tools/list` result of `mcp-server-git` 2026.12.11, unchanged |
 | [`runner-node.Dockerfile`](runner-node.Dockerfile) / [`runner-python.Dockerfile`](runner-python.Dockerfile) | Runner images. They copy the `manifold` binary from the official image and install the MCP servers at build time |
 | [`compose.yaml`](compose.yaml) | Runs everything locally (gateway, two runners, RustFS, bucket creation) |
-| [`k8s/`](k8s/) | Kubernetes manifests (kustomize): gateway, two runner pools (headless Services, per-pod volumes), NetworkPolicy, KEDA |
+| [`k8s/`](k8s/) | Kubernetes manifests (kustomize): gateway, two runner pools (headless Services, per-pod volumes), NetworkPolicy, KEDA (with or without Prometheus) |
 
 ## Building a runner image
 
@@ -81,7 +81,10 @@ kubectl apply -k k8s/
 - **The workspace volume** is a per-pod ephemeral volume. Its contents are only a copy of object storage, so nothing is lost when a pod goes away. Size it to match `runner.workspace.maxDiskSize`.
 - **Object storage credentials** come from IRSA / EKS Pod Identity / GKE Workload Identity or similar. For an S3-compatible store, add `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` to the `manifold-runner` Secret and set `forcePathStyle: true`.
 - **Multi-cluster** setups use the same bucket from every cluster (cross-region replicas cannot be used).
-- **Autoscaling** ([`k8s/keda.yaml`](k8s/keda.yaml)) works per runner pool, on running processes (`manifold_stdio_processes`) and reserved disk (`manifold_stdio_workspace_disk_bytes`).
+- **Autoscaling** works per runner pool, without Prometheus.
+  - [`k8s/keda.yaml`](k8s/keda.yaml): KEDA's `metrics-api` scaler reads the number of runners needed (`desiredRunners`) from a runner's `/v1/pools/{pool}/load`. Manifold computes it from running processes and reserved disk (`runner.autoscaling.targetUtilization`).
+  - [`k8s/keda-prometheus.yaml`](k8s/keda-prometheus.yaml): an alternative for clusters with Prometheus, scaling on `manifold_stdio_processes` and `manifold_stdio_workspace_disk_bytes`. Use it in place of `keda.yaml` in `kustomization.yaml`.
+  - For clusters without KEDA and for other environments, see the [design document](../../docs/design/stdio-agent-sessions.md#autoscaling).
 
 ## Object storage requirements
 

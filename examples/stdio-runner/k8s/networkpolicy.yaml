@@ -1,5 +1,6 @@
-# Only gateways (and Prometheus, for /metrics) reach the runners. Runners also verify
-# the HMAC signature on every request, so this is defense in depth.
+# Only gateways, KEDA (for /v1/pools/{pool}/load) and Prometheus (for /metrics) reach the runners.
+# Runners also verify the HMAC signature on every MCP request; the load and metrics endpoints
+# hold only numbers and are protected by this policy alone.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -12,6 +13,8 @@ spec:
     - from:
         - podSelector:
             matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: gateway }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: keda }
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: monitoring }
       ports:
