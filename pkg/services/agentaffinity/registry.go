@@ -85,19 +85,9 @@ type cachedOwner struct {
 	until time.Time
 }
 
-// RegistryOption configures a Registry.
-type RegistryOption func(*Registry)
-
-// WithOwnerCacheTTL sets how long this pod trusts its own ownership of an
-// agent without asking the store (default DefaultOwnerCacheTTL; 0 disables the
-// cache).
-func WithOwnerCacheTTL(d time.Duration) RegistryOption {
-	return func(r *Registry) { r.cacheTTL = d }
-}
-
 // NewRegistry returns a Registry for self. Start must be called before use.
-func NewRegistry(s store.Client, self Peer, opts ...RegistryOption) *Registry {
-	r := &Registry{
+func NewRegistry(s store.Client, self Peer) *Registry {
+	return &Registry{
 		store:    s,
 		self:     self,
 		podTTL:   DefaultPodTTL,
@@ -107,10 +97,6 @@ func NewRegistry(s store.Client, self Peer, opts ...RegistryOption) *Registry {
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
-	for _, opt := range opts {
-		opt(r)
-	}
-	return r
 }
 
 // ownsCached は、この Pod が key のエージェントの持ち主だとキャッシュで分かるかを返す。
