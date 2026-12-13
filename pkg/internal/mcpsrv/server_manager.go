@@ -55,6 +55,8 @@ type MCPServer struct {
 
 	// stdioLimit は gateway.stdio.maxProcesses。全 stdio バックエンドで共有する。
 	stdioLimit *processLimiter
+	// stdioHistory はエージェントのプロセスの履歴（agent スコープの stdio のみ）。
+	stdioHistory StdioAgentHistory
 }
 
 // Option configures optional behavior of a MCPServer built by NewMCPServer.
@@ -75,6 +77,13 @@ func WithAuditLogger(l *AuditLogger) Option {
 // 適用する。
 func WithStdioConfig(cfg config.StdioGatewayConfig) Option {
 	return func(s *MCPServer) { s.stdioLimit = newProcessLimiter(cfg.MaxProcesses) }
+}
+
+// WithStdioAgentHistory makes agent-scoped stdio backends tell a returning
+// agent, on its next tools/call, that its process was restarted and the
+// previous state is lost (mcpServers.<name>.session.notifyRestart).
+func WithStdioAgentHistory(h StdioAgentHistory) Option {
+	return func(s *MCPServer) { s.stdioHistory = h }
 }
 
 // WithMeterProvider records the spec refresh and stdio process metrics to mp
@@ -238,6 +247,7 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			}
 			if server.IsAgentScopedStdio() {
 				bc.serverLimit = newProcessLimiter(server.Session.MaxProcesses)
+				bc.history = s.stdioHistory
 			}
 			s.backendClients[name] = bc
 			// MCP Apps: resources/* も転送し、その外側で呼び出し元の UI 対応を
@@ -393,9 +403,12 @@ func (s *MCPServer) Close() {
 	for _, fs := range s.promptFiles {
 		fs.close()
 	}
+	// stdio のプロセスの停止には数秒かかりうるので、バックエンドごとに並行に止める。
+	closers := make([]func(), 0, len(s.backendClients))
 	for _, bc := range s.backendClients {
-		bc.Close()
+		closers = append(closers, bc.Close)
 	}
+	closeConcurrently(closers)
 	for _, ac := range s.a2aClients {
 		ac.Close()
 	}

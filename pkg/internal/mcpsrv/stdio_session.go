@@ -2,6 +2,8 @@ package mcpsrv
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	"github.com/nonchan7720/manifold/pkg/services/agentaffinity"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -75,8 +78,11 @@ func (l *processLimiter) release() {
 // stdioMetrics は stdio バックエンドのプロセス数のメトリクス。Pod あたりの
 // プロセス数でオートスケールさせるために使う（docs/observability.md）。
 type stdioMetrics struct {
-	processes  metric.Int64UpDownCounter
-	rejections metric.Int64Counter
+	processes     metric.Int64UpDownCounter
+	rejections    metric.Int64Counter
+	starts        metric.Int64Counter
+	startDuration metric.Float64Histogram
+	stops         metric.Int64Counter
 }
 
 func newStdioMetrics(mp metric.MeterProvider) *stdioMetrics {
@@ -104,8 +110,62 @@ func newStdioMetrics(mp metric.MeterProvider) *stdioMetrics {
 			slog.String("metric", "manifold.stdio.process_rejections"), slog.Any("error", err))
 		rejections, _ = noopMeter.Int64Counter("manifold.stdio.process_rejections")
 	}
-	return &stdioMetrics{processes: processes, rejections: rejections}
+	starts, err := meter.Int64Counter(
+		"manifold.stdio.process_starts",
+		metric.WithUnit("{process}"),
+		metric.WithDescription(
+			"stdio backend process starts (launch and initialize), by server and result",
+		),
+	)
+	if err != nil {
+		slog.Warn("failed to create metric",
+			slog.String("metric", "manifold.stdio.process_starts"), slog.Any("error", err))
+		starts, _ = noopMeter.Int64Counter("manifold.stdio.process_starts")
+	}
+	startDuration, err := meter.Float64Histogram(
+		"manifold.stdio.process_start_duration",
+		metric.WithUnit("s"),
+		metric.WithDescription(
+			"time to launch and initialize a stdio backend process, by server and result",
+		),
+		metric.WithExplicitBucketBoundaries(0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
+	)
+	if err != nil {
+		slog.Warn("failed to create metric",
+			slog.String("metric", "manifold.stdio.process_start_duration"), slog.Any("error", err))
+		startDuration, _ = noopMeter.Float64Histogram("manifold.stdio.process_start_duration")
+	}
+	stops, err := meter.Int64Counter(
+		"manifold.stdio.process_stops",
+		metric.WithUnit("{process}"),
+		metric.WithDescription(
+			"stdio backend processes stopped, by server and reason (idle, exited, shutdown)",
+		),
+	)
+	if err != nil {
+		slog.Warn("failed to create metric",
+			slog.String("metric", "manifold.stdio.process_stops"), slog.Any("error", err))
+		stops, _ = noopMeter.Int64Counter("manifold.stdio.process_stops")
+	}
+	return &stdioMetrics{
+		processes:     processes,
+		rejections:    rejections,
+		starts:        starts,
+		startDuration: startDuration,
+		stops:         stops,
+	}
 }
+
+// プロセスが止まった理由（manifold.stdio.process_stops の reason 属性とログ）。
+const (
+	// stopReasonIdle は idleTimeout によるアイドル回収。
+	stopReasonIdle = "idle"
+	// stopReasonExited はプロセスが自分で終了した（異常終了を含む）か、
+	// セッションが使えなくなった。
+	stopReasonExited = "exited"
+	// stopReasonShutdown はゲートウェイ（クライアント）の停止。
+	stopReasonShutdown = "shutdown"
+)
 
 // stdioLimitLabel は rejections の limit 属性の値。
 const (
@@ -174,8 +234,9 @@ type connectAttempt struct {
 type sessionSlot struct {
 	mu      sync.Mutex
 	session *mcp.ClientSession
-	// release はプロセスの枠（acquireProcess）の返却。session と同じ寿命。
-	release    func()
+	// release はプロセスの停止の後始末（枠の返却・メトリクス・履歴）。引数は
+	// 止まった理由。session と同じ寿命で、呼ぶのは 1 回だけ。
+	release    func(reason string)
 	connecting *connectAttempt // 進行中の接続試行。なければ nil
 	// retired はアイドル回収またはクライアントの Close で引退したこと。
 	// 引退したスロットは二度と接続しない。
@@ -184,6 +245,12 @@ type sessionSlot struct {
 	inflight int
 	// lastUsed は最後に呼び出しが終わった（または接続した）時刻。
 	lastUsed time.Time
+	// agentKey はこのスロットのエージェント。shared スコープとツールカタログの
+	// スロットでは空。
+	agentKey domainedge.IdentityKey
+	// restarted は、前にプロセスを持っていたエージェントに新しいプロセスを
+	// 起動し、それをまだ tools/call で知らせていないこと（session.notifyRestart）。
+	restarted bool
 
 	// waiting は進行中の接続試行を待っている呼び出し数。
 	// テストが待機者の合流を決定的に検知するために参照する。
@@ -264,12 +331,25 @@ func (s *sessionSlot) leadConnect(
 ) error {
 	var session *mcp.ClientSession
 	release, err := c.acquireProcess(ctx)
+	if errors.Is(err, ErrProcessLimitReached) {
+		// この Pod ではエージェントのプロセスを起動できない。複数レプリカでは
+		// 持ち主を手放し、次のリクエストを空きのある Pod が受けられるようにする。
+		agentaffinity.ReleaseOwnership(ctx)
+	}
 	if err == nil {
+		started := time.Now()
 		session, err = c.connect(ctx)
+		c.recordStart(ctx, s.agentKey, started, err)
 		if err != nil {
 			release()
 			err = fmt.Errorf("backend %s: connect: %w", c.name, err)
 		}
+	}
+	var stop func(reason string)
+	restarted := false
+	if err == nil {
+		stop = c.stopFunc(ctx, s.agentKey, release)
+		restarted = c.recordHistoryStart(ctx, s.agentKey)
 	}
 
 	// ロック順は c.mu → s.mu（reapIdleAgentsOnce）なので、s.mu を取る前に読む。
@@ -285,8 +365,9 @@ func (s *sessionSlot) leadConnect(
 			err = fmt.Errorf("backend %s: client closed", c.name)
 		} else {
 			s.session = session
-			s.release = release
+			s.release = stop
 			s.lastUsed = time.Now()
+			s.restarted = restarted && c.cfg.Session.NotifyRestartOrDefault()
 			adopted = true
 		}
 	}
@@ -296,11 +377,21 @@ func (s *sessionSlot) leadConnect(
 		go s.watch(c, session)
 	} else if session != nil {
 		session.Close()
-		release()
+		stop(stopReasonShutdown)
 	}
 	att.err = err
 	close(att.done)
 	return err
+}
+
+// takeRestarted は、プロセスの作り直しをまだ知らせていなければ true を返し、
+// 知らせたことにする（知らせるのは 1 回だけ）。
+func (s *sessionSlot) takeRestarted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	restarted := s.restarted
+	s.restarted = false
+	return restarted
 }
 
 // watch はセッション（プロセス）の終了を待ち、終了したらスロットから外して
@@ -334,20 +425,20 @@ func (s *sessionSlot) invalidate(session *mcp.ClientSession) {
 	s.mu.Unlock()
 	session.Close()
 	if release != nil {
-		release()
+		release(stopReasonExited)
 	}
 }
 
 // retire はスロットを引退させ、保持しているセッションを閉じる関数を返す
 // （プロセスの終了を待つことがあるため、呼び出し側がロックの外で呼ぶ）。
-func (s *sessionSlot) retire() (closeFn func()) {
+func (s *sessionSlot) retire(reason string) (closeFn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.retireLocked()
+	return s.retireLocked(reason)
 }
 
 // retireLocked は s.mu を保持した状態で retire する。
-func (s *sessionSlot) retireLocked() (closeFn func()) {
+func (s *sessionSlot) retireLocked(reason string) (closeFn func()) {
 	s.retired = true
 	session, release := s.session, s.release
 	s.session, s.release = nil, nil
@@ -356,7 +447,7 @@ func (s *sessionSlot) retireLocked() (closeFn func()) {
 			session.Close()
 		}
 		if release != nil {
-			release()
+			release(reason)
 		}
 	}
 }
@@ -371,7 +462,7 @@ func (s *sessionSlot) retireIfIdle(now time.Time, idle time.Duration) (closeFn f
 	if s.inflight > 0 || s.connecting != nil || now.Sub(s.lastUsed) < idle {
 		return nil, false
 	}
-	return s.retireLocked(), true
+	return s.retireLocked(stopReasonIdle), true
 }
 
 // agentSessions は agent スコープの stdio バックエンドのスロットを、
@@ -407,6 +498,9 @@ func (c *MCPBackendClient) agentSlot(key domainedge.IdentityKey) *sessionSlot {
 	slot, ok := c.agents.slots[key]
 	if !ok {
 		slot = &sessionSlot{lastUsed: time.Now()}
+		if key != catalogSessionKey {
+			slot.agentKey = key
+		}
 		c.agents.slots[key] = slot
 	}
 	return slot
@@ -454,9 +548,7 @@ func (c *MCPBackendClient) reapIdleAgentsOnce(
 		}
 	}
 	c.mu.Unlock()
-	for _, closeFn := range closers {
-		closeFn()
-	}
+	closeConcurrently(closers)
 	if len(closers) > 0 {
 		slog.Debug("reaped idle stdio backend sessions",
 			slog.String("backend", c.name), slog.Int("count", len(closers)))
@@ -474,7 +566,7 @@ func (c *MCPBackendClient) closeAgents() {
 	var closers []func()
 	if agents != nil {
 		for key, slot := range agents.slots {
-			closers = append(closers, slot.retire())
+			closers = append(closers, slot.retire(stopReasonShutdown))
 			delete(agents.slots, key)
 		}
 	}
@@ -483,9 +575,7 @@ func (c *MCPBackendClient) closeAgents() {
 		close(agents.stop)
 		<-agents.done
 	}
-	for _, closeFn := range closers {
-		closeFn()
-	}
+	closeConcurrently(closers)
 }
 
 // persistentSlot は stdio の呼び出し ctx に対応するスロットを返す。shared
@@ -520,6 +610,19 @@ func (c *MCPBackendClient) persistentSlot(
 func (c *MCPBackendClient) withPersistentSession(
 	ctx context.Context, forCatalog bool, fn func(*mcp.ClientSession) error,
 ) error {
+	return c.withPersistentSessionNotice(ctx, forCatalog, false, fn)
+}
+
+// errAgentProcessRestarted は、エージェントのプロセスが作り直され、前の状態が
+// 失われたことを tools/call で知らせるためのもの（呼び出しは実行していない）。
+var errAgentProcessRestarted = errors.New("agent process restarted")
+
+// withPersistentSessionNotice は withPersistentSession に、プロセスの作り直しの
+// 通知を足したもの。notice が true で、スロットに知らせていない作り直しが
+// あれば、fn を実行せずに errAgentProcessRestarted を返す。
+func (c *MCPBackendClient) withPersistentSessionNotice(
+	ctx context.Context, forCatalog, notice bool, fn func(*mcp.ClientSession) error,
+) error {
 	for {
 		slot, err := c.persistentSlot(ctx, forCatalog)
 		if err != nil {
@@ -532,6 +635,10 @@ func (c *MCPBackendClient) withPersistentSession(
 		}
 		if err != nil {
 			return err
+		}
+		if notice && slot.takeRestarted() {
+			done()
+			return errAgentProcessRestarted
 		}
 		err = func() error {
 			defer done()
@@ -554,4 +661,114 @@ func (c *MCPBackendClient) isClosed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
+}
+
+// StdioAgentHistory は、エージェントが前に stdio バックエンドのプロセスを
+// 持っていたかを、レプリカをまたいで覚える（agentaffinity.History）。
+// プロセスの作り直しで状態が失われたことをエージェントに知らせるために使う。
+type StdioAgentHistory interface {
+	// ProcessStarted はプロセスを起動したことを記録し、前にも起動していたかを返す。
+	ProcessStarted(ctx context.Context, server string, key domainedge.IdentityKey) (bool, error)
+	// ProcessStopped はプロセスが止まったことを記録する（保持期間を延ばす）。
+	ProcessStopped(ctx context.Context, server string, key domainedge.IdentityKey) error
+}
+
+// historyTimeout は履歴の読み書きの上限。ストアが遅くても呼び出しを長く
+// 止めない（失敗しても通知が出ないだけ）。
+const historyTimeout = 2 * time.Second
+
+// recordHistoryStart はエージェントのプロセスの起動を履歴に記録し、作り直しか
+// （前の状態が失われたか）を返す。履歴が無い・読めない場合は false。
+func (c *MCPBackendClient) recordHistoryStart(
+	ctx context.Context, key domainedge.IdentityKey,
+) bool {
+	if c.history == nil || key == "" {
+		return false
+	}
+	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
+	defer cancel()
+	restarted, err := c.history.ProcessStarted(hctx, c.name, key)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to record stdio agent process start",
+			slog.String("backend", c.name), slog.String("error", err.Error()))
+		return false
+	}
+	return restarted
+}
+
+// recordStart はプロセスの起動（起動と initialize）の結果をメトリクスとログに残す。
+func (c *MCPBackendClient) recordStart(
+	ctx context.Context, key domainedge.IdentityKey, started time.Time, err error,
+) {
+	elapsed := time.Since(started)
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	if c.metrics != nil {
+		attrs := metric.WithAttributes(
+			attribute.String("server", c.name), attribute.String("result", result))
+		c.metrics.starts.Add(context.WithoutCancel(ctx), 1, attrs)
+		c.metrics.startDuration.Record(context.WithoutCancel(ctx), elapsed.Seconds(), attrs)
+	}
+	attrs := []any{
+		slog.String("backend", c.name),
+		slog.Duration("duration", elapsed),
+	}
+	if key != "" {
+		attrs = append(attrs, slog.String("agent", agentLogID(key)))
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "failed to start stdio backend process",
+			append(attrs, slog.String("error", err.Error()))...)
+		return
+	}
+	slog.InfoContext(ctx, "started stdio backend process", attrs...)
+}
+
+// stopFunc は、プロセスが止まったときの後始末（枠の返却・メトリクス・ログ・
+// 履歴）をする関数を返す。2 回目以降は何もしない。
+func (c *MCPBackendClient) stopFunc(
+	ctx context.Context, key domainedge.IdentityKey, release func(),
+) func(reason string) {
+	// プロセスの停止はリクエストと無関係に起こるので、ctx のキャンセルや
+	// 期限に影響されないよう切り離す（トレースの関連づけだけ残す）。
+	ctx = context.WithoutCancel(ctx)
+	started := time.Now()
+	var once sync.Once
+	return func(reason string) {
+		once.Do(func() {
+			release()
+			if c.metrics != nil {
+				c.metrics.stops.Add(ctx, 1, metric.WithAttributes(
+					attribute.String("server", c.name), attribute.String("reason", reason)))
+			}
+			attrs := []any{
+				slog.String("backend", c.name),
+				slog.String("reason", reason),
+				slog.Duration("lifetime", time.Since(started)),
+			}
+			if key == "" {
+				slog.InfoContext(ctx, "stopped stdio backend process", attrs...)
+				return
+			}
+			slog.InfoContext(ctx, "stopped stdio backend process",
+				append(attrs, slog.String("agent", agentLogID(key)))...)
+			if c.history != nil {
+				hctx, cancel := context.WithTimeout(ctx, historyTimeout)
+				defer cancel()
+				if err := c.history.ProcessStopped(hctx, c.name, key); err != nil {
+					slog.WarnContext(ctx, "failed to record stdio agent process stop",
+						slog.String("backend", c.name), slog.String("error", err.Error()))
+				}
+			}
+		})
+	}
+}
+
+// agentLogID はログでエージェントを見分けるための識別子。identityKey は
+// 秘匿値（ヘッダーの値など）を含みうるので、SHA-256 の先頭だけを出す。
+func agentLogID(key domainedge.IdentityKey) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:6])
 }

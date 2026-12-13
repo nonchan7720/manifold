@@ -149,6 +149,7 @@ allow if {
 | `session.identity` | string         | エージェントを識別する [`identities`](design/webmcp-reverse-gateway_ja.md#ユーザー識別identity-プロファイル) のプロファイル名。`scope: agent` で必須 |
 | `session.maxProcesses` | int        | このサーバーがエージェント用に同時に起動しておけるプロセス数の上限（デフォルト: `0` = 無制限）。`scope: agent` のみ |
 | `session.idleTimeout` | duration    | エージェントのプロセスを、最後の呼び出しからこの時間使われなければ終了する（デフォルト: `10m`）。`scope: agent` のみ |
+| `session.notifyRestart` | bool     | プロセスを持っていたエージェントに新しいプロセスを起動したとき（アイドル・異常終了・Pod の入れ替わりの後）、次の `tools/call` を実行せず、前の状態が失われたことをツールエラーで返す（デフォルト: `true`。[エージェントが戻ってきたとき](mcp-backends_ja.md#エージェントが戻ってきたとき) 参照）。`scope: agent` のみ |
 | `callTimeout`   | duration          | MCP バックエンド（`http` / `stdio` / `reverse`）への 1 回のリクエスト（`tools/call` や `tools/list` など）のタイムアウト（既定 `60s`）。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はタブが応答しなかったことを伝えるツールエラーになり、タブ接続時の `tools/list` がタイムアウトするとその接続は失敗します。stdio のプロセスは止めません |
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須 |

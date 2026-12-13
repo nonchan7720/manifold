@@ -55,7 +55,9 @@ mcpServers:
     description: A browser per agent
     transport: stdio
     command: npx
-    args: ["@playwright/mcp@latest"]
+    # --isolated: keep each process's browser profile in memory. Without it,
+    # every process uses the same profile directory and they conflict.
+    args: ["@playwright/mcp@latest", "--isolated"]
     session:
       scope: agent
       identity: agents   # identities profile that identifies the agent
@@ -78,6 +80,21 @@ The identity profile named by `session.identity` (`jwt` / `header` / `introspect
 - A process unused for `idleTimeout` (default `10m`) after its last call completes is stopped. A process with a call in progress is never stopped.
 - If a process exits on its own, the next call starts a new one.
 - In every case the state inside the process is lost. All processes are stopped when the gateway shuts down.
+- Stopping a process stops its whole process tree (on Linux and macOS). Manifold starts each process in its own process group, and after the process exits it sends `SIGTERM` to what is left in the group (children such as the `node` started by `npx`, or a browser), then `SIGKILL` after 3 seconds. On Windows only the process itself is stopped.
+
+### When an agent comes back
+
+Pods are replaced and idle processes are stopped, so an agent that comes back after a while (a long break, a weekend) usually gets a new process, often on another pod. Its previous state is gone, and an agent that does not know it would carry on as if its pages or variables were still there.
+
+With `session.notifyRestart` (default `true`), Manifold tells it. When it starts a new process for an agent that had one before, the agent's next `tools/call` is not executed and returns a tool error instead:
+
+> The backend process for this agent was restarted (after being idle, after the process exited, or after the gateway was replaced), so its previous state (open pages, logins, variables and so on) is lost. This call was not executed. Set up the state again if needed, then retry.
+
+- Only the first `tools/call` after the restart gets it; `tools/list` and the following calls run as usual.
+- Whether an agent had a process is kept in the store (`stdio:agent:<hash>`, without the identity itself) for 7 days after its last process started or stopped, so it works across pods. With the in-memory store it is lost when the pod restarts.
+- If the store cannot be reached, the call runs without the notice.
+- Set `notifyRestart: false` for servers whose state the agent does not depend on.
+- Raising `idleTimeout` keeps state for longer breaks, but the processes of absent agents keep their memory and count toward the limits (and toward autoscaling on the process count). Prefer a short `idleTimeout` with the notice.
 
 ### Limiting the number of processes
 
@@ -89,8 +106,18 @@ Each process uses the container's memory and CPU, so derive the limits from the 
 | `gateway.stdio.maxProcesses` | Every stdio process in the pod, including `shared` ones |
 
 - At the limit, a call from an agent that has no process yet fails without starting one (`stdio process limit reached`). Agents that already have a process keep using it.
-- Manifold never stops another agent's process to make room, since that would silently lose that agent's state. Room frees up when a process is stopped for idleness or exits.
+- Manifold never stops another agent's process to make room, since that would lose that agent's state while it may still be working. Room frees up when a process is stopped for idleness or exits.
+- With multiple replicas, a pod that cannot start an agent's process gives up being its owner, so the agent's retry can be taken by a pod with room.
 - Add pods before the limit is reached. To autoscale on the number of processes, see [Observability](observability.md#scaling-on-stdio-processes).
+
+### Isolation and resources
+
+An agent's process is a separate OS process, not a sandbox. Keep these in mind before giving agents of different users their own processes:
+
+- **Files**: each process gets its own temporary directory (`TMPDIR`, `TMP` and `TEMP`), removed when the process stops; set `TMPDIR` in `env` to override it. Everything else (the working directory, `HOME`, caches) is shared by all processes. A server that keeps state in a fixed path (a browser profile, a history file) makes the processes conflict or see each other's data: start it in an isolated mode, as `--isolated` above does.
+- **Privileges**: the processes run as the gateway's user, with the gateway's environment variables (including any secret passed to the gateway as one) and network access. A process of the same user can also read the others' command lines and environment variables under `/proc` (and, depending on the kernel's ptrace settings, their memory). Only run servers you trust with that.
+- **Memory**: Manifold does not limit a single process. One process that grows without bound can get the whole pod OOM-killed, which stops every agent's process. Cap it with the server's own options where it has them (for Node.js, `NODE_OPTIONS: --max-old-space-size=512` in `env`), and size `maxProcesses` from the pod's memory limit.
+- **Zombie processes**: when a process's children are stopped after the process itself, they become children of PID 1. If PID 1 is the gateway itself (the default when the container runs only `manifold`), nothing reaps them and they stay as zombie entries in the process table. In Kubernetes, set `shareProcessNamespace: true` on the pod so the pause container reaps them; with plain Docker, run with `--init`.
 
 ### Other notes
 

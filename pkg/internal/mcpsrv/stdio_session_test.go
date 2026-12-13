@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/services/agentaffinity"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -32,6 +35,8 @@ const stdioTestServerEnv = "MANIFOLD_MCPSRV_TEST_STDIO_SERVER"
 //
 //   - increment: プロセス内のカウンタを 1 増やして値を返す（状態の確認用）
 //   - sleep: ms ミリ秒待ってから返す（処理中の呼び出しの確認用）
+//   - spawn: 子プロセス（sleep）を起動して pid を返す（プロセスツリーの停止の確認用）
+//   - tmpdir: 一時ディレクトリにファイルを書いてそのパスを返す
 //   - exit: プロセスを終了する（プロセスが落ちた場合の確認用）
 func runStdioTestServerIfRequested() {
 	if os.Getenv(stdioTestServerEnv) != "1" {
@@ -57,6 +62,26 @@ func runStdioTestServerIfRequested() {
 			return text("slept"), nil, nil
 		},
 	)
+	mcp.AddTool(
+		srv,
+		&mcp.Tool{Name: "spawn"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			// 呼び出しの終了で止めない（stdio バックエンドの停止で止まることを確かめる）
+			child := exec.CommandContext(context.WithoutCancel(ctx), "sleep", "300")
+			if err := child.Start(); err != nil {
+				return nil, nil, err
+			}
+			return text(strconv.Itoa(child.Process.Pid)), nil, nil
+		},
+	)
+	mcp.AddTool(srv, &mcp.Tool{Name: "tmpdir"},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			dir := os.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "state"), []byte("x"), 0o600); err != nil {
+				return nil, nil, err
+			}
+			return text(dir), nil, nil
+		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "exit"},
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			os.Exit(0)
@@ -207,11 +232,20 @@ func TestMCPBackendClient_AgentScope_RejectsUnresolvedIdentity(t *testing.T) {
 
 func TestMCPBackendClient_AgentScope_ServerProcessLimit(t *testing.T) {
 	c := newAgentStdioTestClient(t, &config.StdioSession{MaxProcesses: 1})
+	var released []string
+	withRelease := func(agent string) context.Context {
+		return agentaffinity.WithOwnershipRelease(agentCtx(t, agent), func(context.Context) {
+			released = append(released, agent)
+		})
+	}
 
-	require.Equal(t, "1", c.increment(t, agentCtx(t, "a")))
-	_, err := c.CallTool(agentCtx(t, "b"), "increment", json.RawMessage(`{}`))
+	require.Equal(t, "1", c.increment(t, withRelease("a")))
+	_, err := c.CallTool(withRelease("b"), "increment", json.RawMessage(`{}`))
 	require.ErrorIs(t, err, ErrProcessLimitReached)
 	require.ErrorContains(t, err, "server limit: 1")
+	// 複数レプリカでは、起動できなかったエージェントの持ち主を手放す
+	// （次のリクエストを空きのある Pod が受けられるように）
+	require.Equal(t, []string{"b"}, released)
 	// 上限に達しても、既に動いているエージェントのプロセスは止めない
 	require.Equal(t, "2", c.increment(t, agentCtx(t, "a")))
 	require.Equal(t, int64(1), c.processes(t))
@@ -289,7 +323,7 @@ func TestMCPBackendClient_AgentScope_CatalogUsesDedicatedSession(t *testing.T) {
 	for _, info := range infos {
 		names = append(names, info.Name)
 	}
-	require.ElementsMatch(t, []string{"increment", "sleep", "exit"}, names)
+	require.ElementsMatch(t, []string{"increment", "sleep", "spawn", "tmpdir", "exit"}, names)
 	// カタログ用のセッションはエージェントのセッションと状態を共有しない
 	require.Equal(t, "1", c.increment(t, agentCtx(t, "a")))
 }

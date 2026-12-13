@@ -108,13 +108,18 @@ func callerURLPolicy(deniedCIDRs []*net.IPNet) DialPolicy {
 //     ストアの値が書き換えられても届かないよう常に拒否する。
 //   - Streamable HTTP / SSE の応答を流し続けるため、全体のタイムアウトは掛けない
 //     （呼び出し元のリクエストの ctx で止まる）。
+//   - 接続の確立だけは peerDialTimeout で打ち切る。ノードごと落ちた Pod の IP は
+//     応答しないので、打ち切らないと OS の既定（Linux で約 2 分）まで待ってしまう。
 //   - CI / TEST / LOCAL では、httptest（127.0.0.1）に届くようフィルタを外す。
 func PeerTransport() http.RoundTripper {
 	if env.IsLocalOrCIOrTest() {
 		return Transport()
 	}
-	return NewFilteredHTTPClient(DialPolicy{BlockPrivate: false}).Transport
+	return newFilteredTransport(DialPolicy{BlockPrivate: false}, peerDialTimeout)
 }
+
+// peerDialTimeout は Pod 間の転送で TCP 接続の確立を待つ上限。
+const peerDialTimeout = 5 * time.Second
 
 // DialPolicy は NewFilteredHTTPClient の dialer が接続先 IP に適用する拒否ポリシー。
 // ループバック・リンクローカル・未指定・マルチキャスト等（isAlwaysBlockedIP）はポリシーに
@@ -146,7 +151,17 @@ func (p DialPolicy) check(ip net.IP) error {
 // 検査は DNS 解決後の実際の接続先 IP に対して行うため、プライベート IP に解決されるホスト名でも
 // 弾ける（DNS rebinding で解決結果が変わっても接続のたびに検査する）。
 func NewFilteredHTTPClient(policy DialPolicy) *http.Client {
+	return &http.Client{
+		Transport: newFilteredTransport(policy, 0),
+		Timeout:   30 * time.Second,
+	}
+}
+
+// newFilteredTransport は接続先 IP を policy で検査する Transport を返す。
+// dialTimeout が正なら TCP 接続の確立をその時間で打ち切る（0 は OS の既定）。
+func newFilteredTransport(policy DialPolicy, dialTimeout time.Duration) http.RoundTripper {
 	dialer := &net.Dialer{
+		Timeout: dialTimeout,
 		ControlContext: func(ctx context.Context, network, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
@@ -171,11 +186,7 @@ func NewFilteredHTTPClient(policy DialPolicy) *http.Client {
 	}
 	customTransport := CustomTransport()
 	customTransport.DialContext = dialer.DialContext
-	transport := otelhttp.NewTransport(customTransport)
-	return &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-	}
+	return otelhttp.NewTransport(customTransport)
 }
 
 // nat64Prefix は RFC 6052 の well-known prefix 64:ff9b::/96。IPv4 アドレスを埋め込んだ

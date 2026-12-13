@@ -8,6 +8,7 @@ Checklist for running more than one replica (or rolling updates without dropped 
 - **Set `gateway.encryptKey` and share it across all pods** (e.g. from a Secret). If it is unset, each pod with the in-memory store generates its own random key, and tokens issued by one pod cannot be read by another. With `redis` it is required.
 - **WebMCP reverse gateway (`transport: reverse`) is single-replica only.** The browser extension's WebSocket and the `/mcp` calls routed to it must land on the same process; run it as its own single-replica Deployment. Graceful shutdown waits for in-flight HTTP requests only, not for that WebSocket: it is cut when the process exits, and the tabs are unreachable until the extension reconnects.
 - **With per-agent stdio sessions (`session.scope: agent`), set `gateway.stdio.advertiseURL`.** An agent's process runs in one pod, its owner. With `advertiseURL`, a request that lands on another pod is forwarded to the owner, so any load balancer works. Without it, each pod starts its own process for the agent, and the state depends on which pod the request lands on ([details below](#routing-stdio-agents-to-the-owner-pod)).
+- **With stdio backends, reap zombie processes**: set `shareProcessNamespace: true` on the pod (the pause container becomes PID 1 and reaps them). The gateway is PID 1 otherwise, and the children of stopped stdio processes stay as zombies (see [Isolation and resources](mcp-backends.md#isolation-and-resources)). Stopping the stdio processes at shutdown comes after in-flight requests and can take up to about 20 seconds (all processes in parallel); leave room for it in `terminationGracePeriodSeconds`.
 - **Probes**: use `/healthz` for liveness and `/readyz` for readiness. `/readyz` returns `503` as soon as shutdown starts.
 - **Graceful shutdown**: use a native `lifecycle.preStop.sleep` hook (the image is distroless, so an `exec` hook running `sleep` does not work). Kubernetes removes a terminating pod from the Service endpoints regardless of readiness, and sends SIGTERM only after `preStop` returns, so the sleep gives the endpoints a chance to stop routing to the pod. Then disable the gateway's own wait with `gateway.shutdown.drainDelay: -1s`; on SIGTERM the gateway waits up to `gateway.shutdown.timeout` (default `30s`) for in-flight requests. Set `terminationGracePeriodSeconds` to at least the `preStop` sleep + `timeout` plus a margin (e.g. `60`). Without a `preStop` hook, leave `drainDelay` at its default (`5s`): the gateway fails `/readyz` and keeps serving for that long before it stops accepting connections.
 - **Timeouts**: `gateway.timeouts.readHeader` (`10s`) and `idle` (`120s`) have defaults. `read` / `write` are unlimited by default because MCP Streamable HTTP / SSE and the edge WebSocket are long-lived; setting them also cuts those connections. `gateway.maxRequestBodySize` is off by default; if you set it, keep it above `fileFetch.maxSize` × 4/3 when callers pass base64 file content in tool arguments.
@@ -17,6 +18,7 @@ Checklist for running more than one replica (or rolling updates without dropped 
 ```yaml
 spec:
   terminationGracePeriodSeconds: 60
+  shareProcessNamespace: true # with stdio backends: reap zombie processes
   containers:
     - name: manifold
       lifecycle:
@@ -57,12 +59,14 @@ redis:
 ```
 
 - `advertiseURL` requires the `redis` store. It is `http` / `https` with a host and port only (no path).
-- Pods reach each other at their pod IP on the gateway port. If a NetworkPolicy restricts ingress, allow it between the gateway pods. Loopback and link-local addresses are never used as a forward target.
+- Pods reach each other at their pod IP on the gateway port. If a NetworkPolicy restricts ingress, allow it between the gateway pods. Loopback and link-local addresses are never used as a forward target. Connecting gives up after 5 seconds, so a pod IP that no longer answers (its node went down) does not hold requests for minutes.
+- A forwarded request carries the caller's headers, `Authorization` included. With `http://` it crosses the pod network unencrypted, like traffic from an ingress that terminates TLS. Restrict who can reach the gateway port with a NetworkPolicy, or use a service mesh with mTLS. With `https://`, the gateway's certificate must be valid for the pod IP.
 - Forwarding streams the response (Streamable HTTP / SSE). A forwarded request carries a header signed with `gateway.encryptKey`, and the owner serves it itself, so a request is forwarded at most once. A client cannot forge that header.
 - Ownership lasts while the agent keeps calling. It expires `idleTimeout` + 1 minute after the last request, after the process has stopped.
 - When the owner pod starts shutting down, it gives up its agents right away; a crashed pod's agents are released within 15 seconds. The next request starts a new process on another pod. The state in the old process is lost.
 - If the owner cannot be reached, the call gets `502` (`{"error":"owner_unavailable"}`). If Redis cannot be reached, the pod serves the request itself, so the agent can briefly have a second process.
-- Ownership goes to the pod that receives the agent's first request, even when that pod is at its process limit; that call then fails. Add pods before the limit is reached (see [Scaling on stdio processes](observability.md#scaling-on-stdio-processes)).
+- A pod that cannot start an agent's process because it is at its process limit fails that call and gives up being the agent's owner, so the retry can be taken by a pod with room. It does not pick another pod by itself: add pods before the limit is reached (see [Scaling on stdio processes](observability.md#scaling-on-stdio-processes)).
+- Store load: the owner checks the store about once every 5 seconds per agent, not on every request. A pod that forwards reads two keys per request, so the less traffic lands on the owner directly, the more reads there are (see [stickiness](#fewer-hops-with-load-balancer-stickiness-optional)). Each process start and stop also writes the agent's history (see [When an agent comes back](mcp-backends.md#when-an-agent-comes-back)).
 - During a rolling update from a version without forwarding (or while turning `advertiseURL` on), pods that do not forward start their own process for an agent. Once every pod forwards, each agent has one owner again.
 
 The `manifold_stdio_forwards_total` metric counts forwarded requests (see [Observability](observability.md#scaling-on-stdio-processes)).

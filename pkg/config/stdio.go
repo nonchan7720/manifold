@@ -86,6 +86,19 @@ type StdioSession struct {
 	// 使われなければ終了する。未設定は DefaultStdioIdleTimeout。scope: agent
 	// でのみ有効。
 	IdleTimeout time.Duration `mapstructure:"idleTimeout"`
+	// NotifyRestart は、前にプロセスを持っていたエージェントに新しいプロセスを
+	// 起動したとき（アイドル回収・プロセスの異常終了・Pod の入れ替わりの後）、
+	// 次の tools/call を実行せずに「状態が失われた」とエラーで知らせるか。
+	// 未設定は true。scope: agent でのみ有効。
+	NotifyRestart *bool `mapstructure:"notifyRestart"`
+}
+
+// NotifyRestartOrDefault は NotifyRestart の値（未設定なら true）を返す。nil でも呼べる。
+func (s *StdioSession) NotifyRestartOrDefault() bool {
+	if s == nil || s.NotifyRestart == nil {
+		return true
+	}
+	return *s.NotifyRestart
 }
 
 // ScopeOrDefault returns Scope, falling back to StdioSessionScopeShared when
@@ -142,6 +155,9 @@ func (s StdioSession) ValidateWithContext(ctx context.Context) error {
 			agentOnly("idleTimeout"),
 			validation.Min(time.Duration(0)),
 		),
+		validation.Field(&s.NotifyRestart, validation.When(!isAgent,
+			validation.Nil.Error("notifyRestart is only supported with scope: agent"),
+		)),
 	)
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,4 +197,48 @@ func TestForwarder_StreamsSSEFromOwner(t *testing.T) {
 	rest, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	require.Contains(t, string(rest), "data: second")
+}
+
+func TestForwarder_FullOwnerReleasesAgent(t *testing.T) {
+	s := newTestStore(t)
+	// pod-a は満杯で、エージェントのプロセスを起動できない（mcpsrv が
+	// ReleaseOwnership を呼ぶ）
+	full := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ReleaseOwnership(r.Context())
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	a := newTestPod(t, s, "pod-a", full)
+	b := newTestPod(t, s, "pod-b", nil)
+
+	status, _ := get(t, a, "alice", nil)
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	// 次のリクエストは、満杯の pod-a へ送られずに pod-b が持ち主になる
+	_, body := get(t, b, "alice", nil)
+	require.Equal(t, "pod-b", body)
+	status, body = get(t, a, "alice", nil)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "pod-b", body)
+}
+
+func TestForwarder_FullOwnerReleasesForwardedAgent(t *testing.T) {
+	s := newTestStore(t)
+	var full atomic.Bool
+	a := newTestPod(t, s, "pod-a", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if full.Load() {
+			ReleaseOwnership(r.Context())
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "pod-a")
+	}))
+	b := newTestPod(t, s, "pod-b", nil)
+
+	_, body := get(t, a, "alice", nil)
+	require.Equal(t, "pod-a", body)
+	// pod-a のプロセスが落ち、作り直そうとしたら満杯だった（転送されてきた要求）
+	full.Store(true)
+	status, _ := get(t, b, "alice", nil)
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	_, body = get(t, b, "alice", nil)
+	require.Equal(t, "pod-b", body)
 }

@@ -62,6 +62,9 @@ On top of the Go runtime metrics and the `otelhttp` request metrics (`http_serve
 | `manifold_tool_calls_total` | counter | `tools/call` requests, labelled `server`, `tool`, `status` (`ok` / `error`) |
 | `manifold_tool_call_duration_seconds` | histogram | `tools/call` duration, same labels |
 | `manifold_stdio_processes` | gauge | Running (or starting) stdio backend processes, labelled `server` |
+| `manifold_stdio_process_starts_total` | counter | stdio backend process starts (launch and `initialize`), labelled `server` and `result` (`ok` / `error`) |
+| `manifold_stdio_process_start_duration_seconds` | histogram | Time to launch and initialize a stdio backend process, labelled `server` and `result` |
+| `manifold_stdio_process_stops_total` | counter | stdio backend processes stopped, labelled `server` and `reason` (`idle`: `idleTimeout` / `exited`: exited on its own / `shutdown`: the gateway stopped) |
 | `manifold_stdio_forwards_total` | counter | Requests forwarded to the pod that runs the agent's stdio process, labelled `server` and `result` (`ok` / `error`) (see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)) |
 | `manifold_stdio_process_rejections_total` | counter | Process starts refused by a process limit, labelled `server` and `limit` (`server`: `session.maxProcesses` / `gateway`: `gateway.stdio.maxProcesses`) |
 
@@ -158,4 +161,5 @@ Notes:
 
 - Scaling out does not move existing agents' processes. A new pod starts processes for new agents whose first request lands on it.
 - A rising `manifold_stdio_process_rejections_total` means scale-out is not keeping up: lower the target or raise `maxReplicaCount`. Example alert: `sum(rate(manifold_stdio_process_rejections_total[5m])) > 0`.
+- Watch for processes that crash and for slow starts: `sum by (server) (rate(manifold_stdio_process_stops_total{reason="exited"}[5m])) > 0` (each crash loses an agent's state), and `histogram_quantile(0.95, sum by (le, server) (rate(manifold_stdio_process_start_duration_seconds_bucket[5m])))` (a first call waits for the start; a `npx` server that downloads its package on every start shows up here).
 - With multiple replicas, set `gateway.stdio.advertiseURL` so each agent's requests reach its owner pod (see [Routing stdio agents to the owner pod](kubernetes.md#routing-stdio-agents-to-the-owner-pod)).

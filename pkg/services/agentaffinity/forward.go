@@ -148,7 +148,7 @@ func (f *Forwarder) Wrap(server string, lease time.Duration, next http.Handler) 
 				slog.WarnContext(ctx, "failed to refresh stdio agent ownership",
 					slog.String("server", server), slog.String("error", err.Error()))
 			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, f.withRelease(r, server, identityKey))
 			return
 		}
 
@@ -162,7 +162,7 @@ func (f *Forwarder) Wrap(server string, lease time.Duration, next http.Handler) 
 			return
 		}
 		if self {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, f.withRelease(r, server, identityKey))
 			return
 		}
 		f.forward(w, r, server, identityKey, owner)
@@ -223,6 +223,44 @@ func writeJSONError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+// withRelease は、この Pod がエージェントのプロセスを起動できなかったときに
+// 持ち主を手放す関数を r の ctx に載せる（ReleaseOwnership）。
+func (f *Forwarder) withRelease(
+	r *http.Request, server string, identityKey domainedge.IdentityKey,
+) *http.Request {
+	release := func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		defer cancel()
+		if err := f.registry.Release(ctx, server, identityKey); err != nil {
+			slog.WarnContext(ctx, "failed to release stdio agent ownership",
+				slog.String("server", server), slog.String("error", err.Error()))
+		}
+	}
+	return r.WithContext(WithOwnershipRelease(r.Context(), release))
+}
+
+const releaseTimeout = 2 * time.Second
+
+type releaseKey struct{}
+
+// WithOwnershipRelease returns ctx carrying release, which ReleaseOwnership
+// calls. Forwarder sets it for requests this pod serves as the agent's owner.
+func WithOwnershipRelease(ctx context.Context, release func(context.Context)) context.Context {
+	return context.WithValue(ctx, releaseKey{}, release)
+}
+
+// ReleaseOwnership gives up this pod's ownership of the agent the request is
+// for, when this pod cannot start the agent's process (its process limit was
+// reached). The agent's next request is then claimed by whichever pod
+// receives it, instead of being forwarded to this full pod until the lease
+// expires. A no-op for requests that Forwarder did not route (a single
+// replica, the shared scope).
+func ReleaseOwnership(ctx context.Context) {
+	if release, ok := ctx.Value(releaseKey{}).(func(context.Context)); ok {
+		release(ctx)
+	}
 }
 
 // LeaseFor returns the owner-record lease for a server whose agent processes

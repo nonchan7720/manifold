@@ -151,3 +151,101 @@ func TestRegistry_StopIsIdempotent(t *testing.T) {
 	r.Stop(t.Context())
 	require.NotPanics(t, func() { r.Stop(t.Context()) })
 }
+
+// countingStore は store.Client への呼び出しを数える。
+type countingStore struct {
+	store.Client
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *countingStore) count() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+}
+
+func (s *countingStore) Calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func (s *countingStore) Get(ctx context.Context, key string) (string, error) {
+	s.count()
+	return s.Client.Get(ctx, key)
+}
+
+func (s *countingStore) SetNX(
+	ctx context.Context, key, value string, expiration time.Duration,
+) (bool, error) {
+	s.count()
+	return s.Client.SetNX(ctx, key, value, expiration)
+}
+
+func (s *countingStore) Expire(ctx context.Context, key string, expiration time.Duration) error {
+	s.count()
+	return s.Client.Expire(ctx, key, expiration)
+}
+
+func TestRegistry_OwnerCachesItsOwnership(t *testing.T) {
+	s := &countingStore{Client: newTestStore(t)}
+	a := newStartedRegistry(t, s, "pod-a", "http://10.0.0.1:8081")
+	b := newStartedRegistry(t, s, "pod-b", "http://10.0.0.2:8081")
+	agent := domainedge.IdentityKey("agents:alice")
+
+	_, self, err := a.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.True(t, self)
+	before := s.Calls()
+	for range 10 {
+		_, self, err = a.Resolve(t.Context(), testServer, agent, testLease)
+		require.NoError(t, err)
+		require.True(t, self)
+	}
+	require.Equal(t, before, s.Calls(), "the owner must not ask the store on every request")
+
+	// 持ち主でない Pod はキャッシュしない（持ち主の交代にすぐ追従するため）
+	_, self, err = b.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.False(t, self)
+	before = s.Calls()
+	_, _, err = b.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.Greater(t, s.Calls(), before)
+
+	// シャットダウンが始まったら、キャッシュを捨てて他の Pod に譲る
+	a.Stop(t.Context())
+	_, self, err = b.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.True(t, self)
+	owner, self, err := a.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.False(t, self)
+	require.Equal(t, b.Self(), owner)
+}
+
+func TestRegistry_ReleaseLetsAnotherPodClaim(t *testing.T) {
+	s := newTestStore(t)
+	a := newStartedRegistry(t, s, "pod-a", "http://10.0.0.1:8081")
+	b := newStartedRegistry(t, s, "pod-b", "http://10.0.0.2:8081")
+	agent := domainedge.IdentityKey("agents:alice")
+
+	_, self, err := a.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.True(t, self)
+
+	require.NoError(t, a.Release(t.Context(), testServer, agent))
+	_, self, err = b.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.True(t, self, "a released agent is claimed by the next pod that sees it")
+
+	// 他の Pod の記録は消さない
+	require.NoError(t, a.Release(t.Context(), testServer, agent))
+	_, self, err = b.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.True(t, self)
+	_, self, err = a.Resolve(t.Context(), testServer, agent, testLease)
+	require.NoError(t, err)
+	require.False(t, self)
+}

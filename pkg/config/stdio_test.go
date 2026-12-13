@@ -55,6 +55,8 @@ func TestStdioSession_Defaults(t *testing.T) {
 	var unset *StdioSession
 	require.Equal(t, StdioSessionScopeShared, unset.ScopeOrDefault())
 	require.Equal(t, DefaultStdioIdleTimeout, unset.IdleTimeoutOrDefault())
+	require.True(t, unset.NotifyRestartOrDefault())
+	require.False(t, (&StdioSession{NotifyRestart: new(false)}).NotifyRestartOrDefault())
 	require.False(t, newStdioServer(nil).IsAgentScopedStdio(),
 		"stdio without session must keep the shared single process")
 	require.False(t, newStdioServer(&StdioSession{}).IsAgentScopedStdio())
@@ -108,6 +110,13 @@ func TestConfig_ValidateWithContext_StdioSession(t *testing.T) {
 			name:    "maxProcesses needs agent scope",
 			session: &StdioSession{MaxProcesses: 3},
 			wantErr: "maxProcesses is only supported with scope: agent",
+		},
+		{
+			name: "notifyRestart needs agent scope",
+			session: &StdioSession{
+				Scope: StdioSessionScopeShared, NotifyRestart: new(false),
+			},
+			wantErr: "notifyRestart is only supported with scope: agent",
 		},
 		{
 			name:    "idleTimeout needs agent scope",

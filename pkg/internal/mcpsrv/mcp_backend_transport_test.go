@@ -142,7 +142,7 @@ func TestMCPBackendClient_Stdio_ProcessDetachedFromRequestCtx(t *testing.T) {
 	require.NoError(t, err)
 	cancel()
 
-	cmd := tr.(*mcp.CommandTransport).Command //nolint: forcetypeassert
+	cmd := tr.(*stdioProcessTransport).transport.Command //nolint: forcetypeassert
 	require.NoError(t, cmd.Start())
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()

@@ -62,6 +62,9 @@ Go ランタイムのメトリクスと `otelhttp` のリクエストメトリ�
 | `manifold_tool_calls_total` | counter | `tools/call` の回数。ラベルは `server`・`tool`・`status`（`ok` / `error`） |
 | `manifold_tool_call_duration_seconds` | histogram | `tools/call` の所要時間。ラベルは同じ |
 | `manifold_stdio_processes` | gauge | 動いている（起動中を含む）stdio バックエンドのプロセス数。ラベルは `server` |
+| `manifold_stdio_process_starts_total` | counter | stdio バックエンドのプロセスの起動（起動と `initialize`）。ラベルは `server`・`result`（`ok` / `error`） |
+| `manifold_stdio_process_start_duration_seconds` | histogram | stdio バックエンドのプロセスの起動と `initialize` にかかった時間。ラベルは `server`・`result` |
+| `manifold_stdio_process_stops_total` | counter | 止まった stdio バックエンドのプロセス。ラベルは `server`・`reason`（`idle`: `idleTimeout` / `exited`: 自分で終了 / `shutdown`: ゲートウェイの停止） |
 | `manifold_stdio_forwards_total` | counter | エージェントの stdio プロセスを動かす Pod へ転送したリクエスト数。ラベルは `server`・`result`（`ok` / `error`）（[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照） |
 | `manifold_stdio_process_rejections_total` | counter | プロセス数の上限でプロセスの起動を断った回数。ラベルは `server`・`limit`（`server`: `session.maxProcesses` / `gateway`: `gateway.stdio.maxProcesses`） |
 
@@ -158,4 +161,5 @@ spec:
 
 - スケールアウトしても、既存のエージェントのプロセスは新しい Pod へ移りません。新しい Pod には、最初のリクエストがそこへ届いた新しいエージェントのプロセスが起動します。
 - `manifold_stdio_process_rejections_total` が増えている場合は、スケールアウトが間に合っていません。目標値を下げるか `maxReplicaCount` を見直してください。アラートの例: `sum(rate(manifold_stdio_process_rejections_total[5m])) > 0`。
+- 異常終了するプロセスと遅い起動も監視します。`sum by (server) (rate(manifold_stdio_process_stops_total{reason="exited"}[5m])) > 0`（異常終了のたびにエージェントの状態が失われます）と、`histogram_quantile(0.95, sum by (le, server) (rate(manifold_stdio_process_start_duration_seconds_bucket[5m])))`（最初の呼び出しは起動を待ちます。起動のたびにパッケージをダウンロードする `npx` のサーバーはここに表れます）。
 - 複数レプリカでは `gateway.stdio.advertiseURL` を設定し、エージェントのリクエストを持ち主の Pod に届けてください（[stdio のエージェントを持ち主の Pod に届ける](kubernetes_ja.md#stdio-のエージェントを持ち主の-pod-に届ける) 参照）。

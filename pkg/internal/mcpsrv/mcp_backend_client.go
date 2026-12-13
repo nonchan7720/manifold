@@ -60,6 +60,9 @@ type MCPBackendClient struct {
 	serverLimit  *processLimiter
 	gatewayLimit *processLimiter
 	metrics      *stdioMetrics
+	// history はエージェントのプロセスの履歴（agent スコープのみ。nil なら
+	// プロセスの作り直しを知らせない）。
+	history StdioAgentHistory
 	// reapInterval はアイドル回収の間隔の上書き（テスト用）。0 は idleTimeout から決める。
 	reapInterval time.Duration
 
@@ -254,11 +257,30 @@ func (c *MCPBackendClient) CallTool(
 	}
 
 	var res *mcp.CallToolResult
-	err := c.withPersistentSession(ctx, false, func(session *mcp.ClientSession) (err error) {
-		res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		return err
-	})
+	err := c.withPersistentSessionNotice(ctx, false, true,
+		func(session *mcp.ClientSession) (err error) {
+			res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+			return err
+		})
+	if errors.Is(err, errAgentProcessRestarted) {
+		return restartedToolResult(), nil
+	}
 	return res, err
+}
+
+// agentProcessRestartedMessage は、プロセスの作り直しで前の状態が失われたことを
+// エージェント（LLM）に伝える文言。呼び出しは実行していないので、必要なら状態を
+// 作り直してから再試行するよう促す。
+const agentProcessRestartedMessage = "The backend process for this agent was restarted " +
+	"(after being idle, after the process exited, or after the gateway was replaced), " +
+	"so its previous state (open pages, logins, variables and so on) is lost. " +
+	"This call was not executed. Set up the state again if needed, then retry."
+
+func restartedToolResult() *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: agentProcessRestartedMessage}},
+	}
 }
 
 // ListToolInfos はバックエンドの tools/list を全ページ問い合わせ、
@@ -423,7 +445,7 @@ func (c *MCPBackendClient) Close() {
 	c.mu.Lock()
 	c.closed = true
 	c.mu.Unlock()
-	c.shared.retire()()
+	c.shared.retire(stopReasonShutdown)()
 	c.closeAgents()
 	c.closeIdleConnections()
 }
@@ -541,10 +563,21 @@ func (c *MCPBackendClient) buildTransport(ctx context.Context) (_ mcp.Transport,
 		procCtx := context.WithoutCancel(ctx)
 		cmd := exec.CommandContext(procCtx, c.cfg.Command, c.cfg.Args...) //nolint: gosec
 		cmd.Env = os.Environ()
+		// agent スコープでは、プロセスごとに一時ディレクトリを分ける（エージェント
+		// 間で一時ファイルを共有させず、停止時に消す）。設定の env で TMPDIR を
+		// 指定していればそちらを優先する（重複したキーは後の値が使われる）。
+		var tmpDir string
+		if c.agentScoped() {
+			var err error
+			if tmpDir, err = newProcessTmpDir(); err != nil {
+				return nil, fmt.Errorf("backend %s: create temp dir: %w", c.name, err)
+			}
+			cmd.Env = append(cmd.Env, "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
+		}
 		for k, v := range c.cfg.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
-		return &mcp.CommandTransport{Command: cmd}, nil
+		return newStdioProcessTransport(cmd, tmpDir), nil
 
 	case config.MCPTransportReverse:
 		return nil, fmt.Errorf(

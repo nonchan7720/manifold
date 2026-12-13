@@ -530,6 +530,9 @@ func runGatewayServer(ctx context.Context) error {
 		globalConfig.Gateway,
 		policyMiddleware,
 		mcpsrv.WithAuditLogger(auditLogger),
+		// エージェントのプロセスの履歴。作り直し（アイドル回収・Pod の入れ替わり）で
+		// 状態が失われたことを、戻ってきたエージェントに知らせるために使う。
+		mcpsrv.WithStdioAgentHistory(agentaffinity.NewHistory(storeClient)),
 	)
 	if err != nil {
 		return err
