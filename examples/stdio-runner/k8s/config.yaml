@@ -1,0 +1,75 @@
+# Design sample: see ../config.yaml and docs/design/stdio-agent-sessions.md (not implemented yet).
+gateway:
+  port: 9999
+  encryptKey: ${ENCRYPT_KEY}
+  shutdown:
+    drainDelay: -1s # the pods use a preStop sleep instead
+  stdio:
+    runnerKey: ${RUNNER_KEY}
+    runners:
+      node:
+        # headless Services: their A records list the runner pods of each pool
+        address: manifold-runner-node.manifold.svc.cluster.local:8091
+      python:
+        address: manifold-runner-python.manifold.svc.cluster.local:8091
+
+identities:
+  agents:
+    source: jwt
+    claim: sub
+    issuer: https://idp.example.com
+    jwksURL: https://idp.example.com/.well-known/jwks.json
+
+runner:
+  pool: ${RUNNER_POOL}
+  port: 8091
+  maxProcesses: 20
+  workspace:
+    root: /var/lib/manifold/workspaces
+    maxDiskSize: 10737418240 # 10 GiB; keep in step with the workspace volume size
+    s3:
+      bucket: manifold-workspaces
+      keyPrefix: workspaces
+      # Credentials: IRSA / EKS Pod Identity / GKE Workload Identity, or AWS_* variables.
+      # For S3-compatible stores, set AWS_ENDPOINT_URL_S3 and forcePathStyle: true.
+
+mcpServers:
+  files:
+    description: File operations in the agent's own workspace
+    transport: stdio
+    command: mcp-server-filesystem
+    args: ["."]
+    session:
+      scope: agent
+      identity: agents
+      runner: node
+      maxProcesses: 20
+      idleTimeout: 10m
+      workspace:
+        maxSize: 268435456 # 256 MiB per agent
+        exclude: ["**/node_modules/**"]
+
+  git:
+    description: Git operations on repositories in the agent's workspace
+    transport: stdio
+    command: mcp-server-git
+    session:
+      scope: agent
+      identity: agents
+      runner: python
+      maxProcesses: 20
+      idleTimeout: 10m
+      workspace:
+        maxSize: 536870912 # 512 MiB per agent
+
+# Gateways only: auth sessions and tokens shared across gateway pods.
+# Runners do not use Redis, and do not get REDIS_PASSWORD.
+redis:
+  addrs: ["redis:6379"]
+  password: ${REDIS_PASSWORD}
+
+telemetry:
+  serviceName: manifold
+  metrics:
+    enabled: true
+    exporterType: pull # /metrics on the gateway and runner ports

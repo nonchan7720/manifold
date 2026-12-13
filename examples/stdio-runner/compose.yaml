@@ -1,0 +1,89 @@
+# Design sample: `manifold runner` is not implemented yet (docs/design/stdio-agent-sessions.md).
+#
+#   export ENCRYPT_KEY=$(openssl rand -base64 32) RUNNER_KEY=$(openssl rand -base64 32)
+#   docker compose up --build
+#
+# The gateway uses the official distroless image. Runtimes (Node.js, Python) live only
+# in the runner images, and runners never receive ENCRYPT_KEY.
+
+x-runner-env: &runner-env
+  RUNNER_KEY: ${RUNNER_KEY:?set RUNNER_KEY}
+  AWS_ENDPOINT_URL_S3: http://rustfs:9000
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-manifold}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-manifold-secret}
+
+services:
+  gateway:
+    image: ghcr.io/nonchan7720/manifold:v1.28.1
+    command: ["manifold", "gateway", "--config", "/etc/manifold/config.yaml"]
+    environment:
+      ENCRYPT_KEY: ${ENCRYPT_KEY:?set ENCRYPT_KEY}
+      RUNNER_KEY: ${RUNNER_KEY:?set RUNNER_KEY}
+    volumes:
+      - ./config.yaml:/etc/manifold/config.yaml:ro
+      - ./git-tools.json:/home/nonroot/git-tools.json:ro
+      - ./tmp:/home/nonroot/tmp
+    ports:
+      - "9999:9999"
+    depends_on:
+      - runner-node
+      - runner-python
+
+  runner-node:
+    build:
+      context: .
+      dockerfile: runner-node.Dockerfile
+    init: true # reap zombie processes left by stdio servers
+    environment:
+      <<: *runner-env
+      RUNNER_POOL: node
+    volumes:
+      - ./config.yaml:/etc/manifold/config.yaml:ro
+    depends_on:
+      create-bucket:
+        condition: service_completed_successfully
+
+  runner-python:
+    build:
+      context: .
+      dockerfile: runner-python.Dockerfile
+    init: true
+    environment:
+      <<: *runner-env
+      RUNNER_POOL: python
+    volumes:
+      - ./config.yaml:/etc/manifold/config.yaml:ro
+    depends_on:
+      create-bucket:
+        condition: service_completed_successfully
+
+  # S3-compatible object storage. Any store works if it supports conditional writes
+  # (If-None-Match: * and If-Match on PutObject); RustFS 1.0.7 was checked for this sample.
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-manifold}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-manifold-secret}
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - "9000:9000"
+
+  create-bucket:
+    image: amazon/aws-cli:2.43.7
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        until aws s3api head-bucket --bucket manifold-workspaces 2>/dev/null
+        || aws s3api create-bucket --bucket manifold-workspaces; do sleep 1; done
+    environment:
+      AWS_ENDPOINT_URL_S3: http://rustfs:9000
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-manifold}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-manifold-secret}
+    depends_on:
+      - rustfs
+
+volumes:
+  rustfs-data:

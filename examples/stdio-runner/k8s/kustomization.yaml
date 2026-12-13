@@ -1,0 +1,25 @@
+# Design sample: `manifold runner` is not implemented yet (docs/design/stdio-agent-sessions.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: manifold
+resources:
+  - gateway.yaml
+  - runner-node.yaml
+  - runner-python.yaml
+  - networkpolicy.yaml
+  - keda.yaml
+configMapGenerator:
+  - name: manifold-config
+    files:
+      - config.yaml
+# Secrets are not generated here. Create them out of band, e.g.:
+#   kubectl -n manifold create secret generic manifold-gateway \
+#     --from-literal=ENCRYPT_KEY=... --from-literal=RUNNER_KEY=... --from-literal=REDIS_PASSWORD=...
+#   kubectl -n manifold create secret generic manifold-runner --from-literal=RUNNER_KEY=...
+images:
+  - name: manifold-runner-node
+    newName: registry.example.com/manifold-runner-node
+    newTag: "1.0.0"
+  - name: manifold-runner-python
+    newName: registry.example.com/manifold-runner-python
+    newTag: "1.0.0"

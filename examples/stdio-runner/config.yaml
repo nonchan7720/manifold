@@ -1,0 +1,89 @@
+# Design sample for per-agent stdio sessions with runners.
+# The `runner` section, `gateway.stdio.runners` and `session.workspace` / `catalog` / `runner`
+# follow docs/design/stdio-agent-sessions.md and are NOT implemented yet.
+#
+# The gateway and every runner read this same file. Secrets are passed through
+# environment variables (${VAR}), so each component only gets what it needs.
+
+gateway:
+  port: 9999
+  # Generate with: openssl rand -base64 32
+  encryptKey: ${ENCRYPT_KEY}
+  stdio:
+    # Shared key that signs gateway-to-runner requests. Same value on the gateway and runners.
+    runnerKey: ${RUNNER_KEY}
+    # Runner pools, one per runtime image. Each address is a DNS name whose A records
+    # list the runners of that pool (a compose service name, or a headless Service in k8s).
+    runners:
+      node:
+        address: runner-node:8091
+      python:
+        address: runner-python:8091
+
+# For this local sample, the agent is identified by a request header.
+# Anyone who can reach the gateway can claim any agent with it: use `source: jwt`
+# in production (see k8s/config.yaml).
+identities:
+  agents:
+    source: header
+    header: X-Agent-ID
+    hash: true
+
+# Read only by `manifold runner`; the gateway ignores this section.
+runner:
+  pool: ${RUNNER_POOL}
+  port: 8091
+  maxProcesses: 20
+  workspace:
+    root: /var/lib/manifold/workspaces
+    maxDiskSize: 5368709120 # 5 GiB in total on one runner
+    s3:
+      bucket: manifold-workspaces
+      keyPrefix: workspaces
+      forcePathStyle: true
+      # Endpoint and credentials come from the standard AWS SDK variables:
+      # AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
+
+mcpServers:
+  files:
+    description: File operations in the agent's own workspace
+    transport: stdio
+    command: mcp-server-filesystem
+    args: ["."] # the working directory is the agent's workspace
+    session:
+      scope: agent
+      identity: agents
+      runner: node
+      maxProcesses: 20
+      idleTimeout: 10m
+      workspace:
+        maxSize: 268435456 # 256 MiB per agent
+      catalog:
+        source: process
+
+  git:
+    description: Git operations on repositories in the agent's workspace
+    transport: stdio
+    command: mcp-server-git
+    env:
+      # Keys are passed with the case written here
+      GIT_AUTHOR_NAME: manifold-agent
+      GIT_AUTHOR_EMAIL: agent@example.invalid
+      GIT_COMMITTER_NAME: manifold-agent
+      GIT_COMMITTER_EMAIL: agent@example.invalid
+    session:
+      scope: agent
+      identity: agents
+      runner: python
+      maxProcesses: 20
+      idleTimeout: 10m
+      workspace:
+        maxSize: 536870912 # 512 MiB per agent
+      catalog:
+        # Serve tools/list from a file: no process is started for listing.
+        # Dump it from a running server with: manifold stdio dump-catalog git > git-tools.json
+        source: static
+        file: ./git-tools.json
+
+sqlite:
+  path: ./tmp/manifold.db

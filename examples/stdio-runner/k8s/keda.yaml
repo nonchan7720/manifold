@@ -1,0 +1,61 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: manifold-runner-node
+spec:
+  scaleTargetRef:
+    name: manifold-runner-node
+  # Two or more, so losing a pod never leaves the pool empty.
+  minReplicaCount: 2
+  maxReplicaCount: 30
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          # Scale-in is safe (files are in object storage), but it restarts the moved
+          # agents' processes. Wait for idle reaping to empty pods first.
+          stabilizationWindowSeconds: 900
+  triggers:
+    # Running processes per pod: runner.maxProcesses is 20, so add pods at 14 (70%).
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(manifold_stdio_processes{namespace="manifold", pod=~"manifold-runner-node-.*"})
+        threshold: "14"
+    # Reserved workspace disk per pod: runner.workspace.maxDiskSize is 10 GiB, add pods at 7 GiB.
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(manifold_stdio_workspace_disk_bytes{namespace="manifold", pod=~"manifold-runner-node-.*"})
+        threshold: "7516192768"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: manifold-runner-python
+spec:
+  scaleTargetRef:
+    name: manifold-runner-python
+  # Two or more, so losing a pod never leaves the pool empty.
+  minReplicaCount: 2
+  maxReplicaCount: 30
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          # Scale-in is safe (files are in object storage), but it restarts the moved
+          # agents' processes. Wait for idle reaping to empty pods first.
+          stabilizationWindowSeconds: 900
+  triggers:
+    # Running processes per pod: runner.maxProcesses is 20, so add pods at 14 (70%).
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(manifold_stdio_processes{namespace="manifold", pod=~"manifold-runner-python-.*"})
+        threshold: "14"
+    # Reserved workspace disk per pod: runner.workspace.maxDiskSize is 10 GiB, add pods at 7 GiB.
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(manifold_stdio_workspace_disk_bytes{namespace="manifold", pod=~"manifold-runner-python-.*"})
+        threshold: "7516192768"

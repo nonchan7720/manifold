@@ -11,6 +11,7 @@ Manifold をすぐ試せる設定サンプル集です。各ディレクトリ�
 | [`a2a-agent/`](a2a-agent/) | A2A（Agent2Agent）エージェントのスキルを MCP ツールとして公開する |
 | [`oauth2-backend/`](oauth2-backend/) | OAuth 保護された REST API（Google Calendar）を MCP ツールとして公開する |
 | [`opa/`](opa/) | OPA サイドカーで `tools/call` / `tools/list` を呼び出し元のグループ単位で認可する |
+| [`stdio-runner/`](stdio-runner/) | **設計段階（まだ動かない）。** stdio の MCP サーバーをエージェントごとのプロセスで動かす。ランナーのイメージ、Compose、Kubernetes（KEDA）の例 |
 
 ## 前提条件
 

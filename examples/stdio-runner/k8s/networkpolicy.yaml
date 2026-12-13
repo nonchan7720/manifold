@@ -1,0 +1,18 @@
+# Only gateways (and Prometheus, for /metrics) reach the runners. Runners also verify
+# the HMAC signature on every request, so this is defense in depth.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: manifold-runner
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: gateway }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports:
+        - { port: 8091, protocol: TCP }

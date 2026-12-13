@@ -1,0 +1,71 @@
+# Runner pool "python": a user-built image with the runtime and the manifold binary
+# (../runner-python.Dockerfile). Pods are interchangeable: an agent's files live in object
+# storage, and the local workspace volume is only a cache.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: manifold-runner-python
+  labels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
+    spec:
+      # Wait for in-flight calls to finish and commit, then stop the processes.
+      terminationGracePeriodSeconds: 90
+      # The pause container becomes PID 1 and reaps zombies left by stdio servers.
+      shareProcessNamespace: true
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+      containers:
+        - name: runner
+          image: manifold-runner-python
+          args: ["manifold", "runner", "--config", "/etc/manifold/config.yaml"]
+          ports:
+            - { name: runner, containerPort: 8091 }
+          env:
+            - { name: RUNNER_POOL, value: python }
+          envFrom:
+            - secretRef: { name: manifold-runner }
+          readinessProbe:
+            httpGet: { path: /readyz, port: runner }
+          livenessProbe:
+            httpGet: { path: /healthz, port: runner }
+          lifecycle:
+            preStop:
+              sleep: { seconds: 10 }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 4Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/manifold, readOnly: true }
+            - { name: workspaces, mountPath: /var/lib/manifold/workspaces }
+      volumes:
+        - name: config
+          configMap: { name: manifold-config }
+        # A per-pod volume, deleted with the pod. Use it when node disk is not enough for
+        # runner.workspace.maxDiskSize; otherwise an emptyDir with a sizeLimit works too.
+        - name: workspaces
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests: { storage: 12Gi } # maxDiskSize (10 GiB) plus headroom
+---
+# Headless: the gateway resolves this name to every ready runner pod and picks one
+# per agent (rendezvous hashing), instead of letting kube-proxy pick at random.
+apiVersion: v1
+kind: Service
+metadata:
+  name: manifold-runner-python
+  labels: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: manifold, app.kubernetes.io/component: runner, manifold.io/runner-pool: python }
+  ports:
+    - { name: runner, port: 8091, targetPort: runner }
