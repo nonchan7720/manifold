@@ -218,6 +218,11 @@ type formParameter struct {
 	discriminatorProperty string
 	// discriminatorBranches は判別子の値（文字列化したもの） -> そのブランチの formParameters。
 	discriminatorBranches map[string]formParameters
+	// discriminatorAmbiguous は、判別子で選べない formParameter を併合した（判別子のプロパティが
+	// 違うブランチや、判別子の無いオブジェクトのブランチを併合した）かどうか。true なら判別子は
+	// 持たず、後から判別子つきのものを併合しても判別子では選ばない（この位置で併合した
+	// プロパティで扱う）。
+	discriminatorAmbiguous bool
 }
 
 type formParameters map[string]formParameter
@@ -550,14 +555,19 @@ func mergeFormParameter(
 	if merged.originalName == "" {
 		merged.originalName = b.originalName
 	}
-	// 判別子: 片方にしか無ければそれを使う。同じプロパティなら、判別子の値ごとにブランチの
-	// プロパティを併合する。違うプロパティなら、値からどちらの判別子で選ぶか決められないので
-	// 使わない（併合したプロパティで扱う）。
+	// 判別子: 同じプロパティなら、判別子の値ごとにブランチのプロパティを併合する。片方にしか
+	// 無ければ、もう片方がプロパティを持たないとき（判別子で選んでも失う情報が無いとき）だけ
+	// それを使う。それ以外（違うプロパティ、判別子の無いオブジェクト、既に選べないもの）は、
+	// 値からどのブランチで扱うか決められないので、判別子では選ばない（discriminatorAmbiguous。
+	// 併合したプロパティで扱う）。
+	merged.discriminatorAmbiguous = a.discriminatorAmbiguous || b.discriminatorAmbiguous
 	switch {
-	case b.discriminatorProperty == "":
+	case merged.discriminatorAmbiguous:
+	case a.discriminatorProperty == "" && b.discriminatorProperty == "":
+	case b.discriminatorProperty == "" && len(b.parameters) == 0:
 		merged.discriminatorProperty = a.discriminatorProperty
 		merged.discriminatorBranches = a.discriminatorBranches
-	case a.discriminatorProperty == "":
+	case a.discriminatorProperty == "" && len(a.parameters) == 0:
 		merged.discriminatorProperty = b.discriminatorProperty
 		merged.discriminatorBranches = b.discriminatorBranches
 	case a.discriminatorProperty == b.discriminatorProperty:
@@ -573,6 +583,8 @@ func mergeFormParameter(
 			}
 			merged.discriminatorBranches[key] = params
 		}
+	default:
+		merged.discriminatorAmbiguous = true
 	}
 	return merged
 }
@@ -684,7 +696,12 @@ func newFormParameterVisited(
 		// 配列の要素は要素のスキーマの formParameter で扱う（打ち切られていれば cut のまま
 		// 記録し、nonFileItem では使わない）。
 		fp.elem = &items
-		if items.discriminatorProperty != "" {
+		switch {
+		case items.discriminatorAmbiguous:
+			fp.discriminatorProperty = ""
+			fp.discriminatorBranches = nil
+			fp.discriminatorAmbiguous = true
+		case items.discriminatorProperty != "":
 			fp.discriminatorProperty = items.discriminatorProperty
 			fp.discriminatorBranches = items.discriminatorBranches
 		}

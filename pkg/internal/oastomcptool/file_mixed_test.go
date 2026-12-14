@@ -760,6 +760,128 @@ func TestCreateToolFunction_JSONBody_ArrayBranchesWithSameDiscriminator(t *testi
 	}, got)
 }
 
+// discriminatedPets は、要素が判別子 disc つきの oneOf[object{disc: enum[value], prop: file}]
+// の配列を返す。
+func discriminatedPets(disc, value, prop string) *openapi3.Schema {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	return &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+			OneOf: openapi3.SchemaRefs{{Value: &openapi3.Schema{
+				Type: &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{
+					disc: {
+						Value: &openapi3.Schema{
+							Type: &openapi3.Types{"string"},
+							Enum: []any{value},
+						},
+					},
+					prop: {Value: file},
+				},
+				Required: []string{disc, prop},
+			}}},
+			Discriminator: &openapi3.Discriminator{PropertyName: disc},
+		}},
+	}
+}
+
+// 判別子つきの配列のブランチと、判別子の無いオブジェクトの配列のブランチがあれば、判別子では
+// 選ばず、この位置で併合したプロパティで扱う（判別子の無い側のプロパティのファイル判定を
+// 失わない）。ブランチの順序によらない。
+func TestCreateToolFunction_JSONBody_ArrayBranchesWithAndWithoutDiscriminator(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	plain := &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+			Type:       &openapi3.Types{"object"},
+			Properties: openapi3.Schemas{"b": {Value: file}},
+			Required:   []string{"b"},
+		}},
+	}
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	for name, branches := range map[string]openapi3.SchemaRefs{
+		"discriminated first": {{Value: file}, {Value: discriminatedPets("kind", "x", "a")}, {Value: plain}},
+		"plain first":         {{Value: file}, {Value: plain}, {Value: discriminatedPets("kind", "x", "a")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := postJSONValue(t, &openapi3.Schema{AnyOf: branches}, []any{
+				map[string]any{"kind": "x", "b": map[string]any{"text": "hello"}},
+				map[string]any{"kind": "x", "a": map[string]any{"text": "hello"}},
+			})
+			require.Equal(t, []any{
+				map[string]any{"kind": "x", "b": hello},
+				map[string]any{"kind": "x", "a": hello},
+			}, got)
+		})
+	}
+}
+
+// 判別子の無い側がプロパティを持たない（文字列の配列など）なら、判別子で選んでも失う情報が
+// 無いので、判別子で選ぶ（同じ名前のプロパティが、判別子の値によってファイルかどうか違っても
+// 正しく扱う）。
+func TestCreateToolFunction_JSONBody_DiscriminatorKeptWithScalarArrayBranch(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	branch := func(value string, p *openapi3.Schema) *openapi3.SchemaRef {
+		return &openapi3.SchemaRef{Value: &openapi3.Schema{
+			Type: &openapi3.Types{"object"},
+			Properties: openapi3.Schemas{
+				"kind": {
+					Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: []any{value}},
+				},
+				"p": {Value: p},
+			},
+		}}
+	}
+	text := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"text": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+	}
+	pets := &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+			OneOf:         openapi3.SchemaRefs{branch("x", file), branch("y", text)},
+			Discriminator: &openapi3.Discriminator{PropertyName: "kind"},
+		}},
+	}
+	strs := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+	}
+	schema := &openapi3.Schema{
+		AnyOf: openapi3.SchemaRefs{{Value: file}, {Value: pets}, {Value: strs}},
+	}
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	got := postJSONValue(t, schema, []any{
+		map[string]any{"kind": "x", "p": map[string]any{"text": "hello"}},
+		map[string]any{"kind": "y", "p": map[string]any{"text": "hello"}},
+	})
+	require.Equal(t, []any{
+		map[string]any{"kind": "x", "p": hello},
+		map[string]any{"kind": "y", "p": map[string]any{"text": "hello"}},
+	}, got)
+}
+
+// 判別子のプロパティが違う配列のブランチを併合して判別子で選べなくなったら、後から同じ
+// 判別子のブランチを併合しても、その判別子で選ばない（併合したプロパティで扱う）。
+func TestCreateToolFunction_JSONBody_ConflictingDiscriminatorsStayAmbiguous(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	schema := &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file},
+		{Value: discriminatedPets("kind", "x", "a")},
+		{Value: discriminatedPets("type", "y", "b")},
+		{Value: discriminatedPets("kind", "x", "c")},
+	}}
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	got := postJSONValue(t, schema, []any{
+		map[string]any{"kind": "x", "type": "y", "a": map[string]any{"text": "hello"}},
+	})
+	require.Equal(t, []any{
+		map[string]any{"kind": "x", "type": "y", "a": hello},
+	}, got)
+}
+
 // 配列の要素が循環参照で打ち切られたブランチを持つ oneOf / anyOf を、さらにブランチに持つ
 // 位置では、別の配列のブランチの要素だけで扱わず、この位置で併合したプロパティで扱う。
 func TestCreateToolFunction_JSONBody_UnknownElemPropagatesToParent(t *testing.T) {
