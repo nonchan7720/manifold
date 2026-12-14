@@ -23,6 +23,10 @@ manifold openapi generate -c config --check
 # コミット済みファイルと最新の spec の間の破壊的変更を表示する（oasdiff）
 manifold openapi diff -c config
 
+# CI: ゲートウェイがログに出すだけの設定の問題（どの operation にも当たらない
+# tools.operationOverrides のエントリなど）で失敗させる
+manifold openapi validate -c config
+
 # OpenAPI / Swagger のファイル 1 つが読み込めるか検証する（設定ファイル不要）
 manifold openapi dry-run ./specs/petstore.openapi.yaml
 ```
@@ -120,6 +124,29 @@ server "petstore": drift detected (generated/petstore.yaml)
   - removed: uploadfile (POST /pet/{petId}/uploadImage)
   ~ changed: getpetbyid (inputSchema)
   run "manifold openapi generate" to update
+```
+
+## CI での設定の検査（`openapi validate`）
+
+`manifold openapi validate` は、ゲートウェイを起動せずに設定の全 OpenAPI モードサーバーを検査し、問題があれば 0 以外の終了コードで終わります。設定の誤りを、本番のログの 1 行ではなく、それを持ち込んだ PR の失敗として検出できます。設定を読み込む時点で、設定自体の検証が行われます（スキーマの誤り、`tools.operationOverridesFile` の壊れた内容や未知のキー、同じ `operationId` の重複）。そのうえで、各サーバーのカタログをゲートウェイの起動時と同じ手順で作り、次のものを問題として報告します。
+
+- 読み込めない spec（または `tools.file`）や、埋め込まれた spec に対して古くなった `tools.file`。
+- spec のどの operation にも当たらない `tools.operationOverrides` のエントリ。ゲートウェイはこれを警告ログに出すだけです。上流で operation が消えただけで、起動や [spec の再取得](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh)が止まらないようにするためです。`operationId` は大文字小文字を区別するので、spec の operationId と大文字小文字だけが違うエントリには、正しい表記の候補を添えます。
+
+```text
+$ manifold openapi validate -c config
+other: ok
+petstore: 2 problem(s)
+  - tools.operationOverrides: operationId "getpetbyid" matches no operation in the spec (did you mean "getPetById"? operationId is case-sensitive)
+  - tools.operationOverrides: operationId "deletePet" matches no operation in the spec
+error: openapi validate: 1 of 2 server(s) have problems
+```
+
+`tools.file` を持つサーバーは、ゲートウェイが実際に使う、そのファイルに埋め込まれた spec で検査します。`--from-spec` を付けると代わりにライブの `spec` で検査します（`spec` の設定が必要です）。`--server` で 1 台に絞り込めます。`tools.file` とライブの spec のずれは、[`generate --check`](#ci-でのチェックgenerate---check) もあわせて使って検出してください。
+
+```yaml
+- name: Validate the manifold config
+  run: manifold openapi validate -c config
 ```
 
 ## 単一の spec ファイルの検証（`openapi dry-run`）

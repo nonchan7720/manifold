@@ -23,6 +23,10 @@ manifold openapi generate -c config --check
 # Show breaking changes between the committed file and the live spec (oasdiff)
 manifold openapi diff -c config
 
+# CI: fail on config problems the gateway would only log, such as a
+# tools.operationOverrides entry that matches no operation
+manifold openapi validate -c config
+
 # Check that a single OpenAPI / Swagger file loads (no config file needed)
 manifold openapi dry-run ./specs/petstore.openapi.yaml
 ```
@@ -120,6 +124,29 @@ server "petstore": drift detected (generated/petstore.yaml)
   - removed: uploadfile (POST /pet/{petId}/uploadImage)
   ~ changed: getpetbyid (inputSchema)
   run "manifold openapi generate" to update
+```
+
+## Validating the config in CI (`openapi validate`)
+
+`manifold openapi validate` checks every OpenAPI-mode server in the config without starting the gateway, and exits non-zero when it finds a problem, so a mistake fails the PR that introduces it instead of surfacing as a log line in production. Loading the config already validates it (schema errors, a broken or unknown key in `tools.operationOverridesFile`, an `operationId` listed twice). On top of that, it builds each server's catalog the way the gateway does at startup and reports:
+
+- a spec (or `tools.file`) that cannot be loaded, or a `tools.file` that is stale against the spec embedded in it;
+- a `tools.operationOverrides` entry that matches no operation in the spec. The gateway only logs a warning for these, so that an operation removed upstream does not stop it or a [spec refresh](openapi.md#refreshing-the-spec-periodically-gatewayspecrefresh). Because `operationId` is case-sensitive, an entry whose `operationId` differs from one in the spec only by case gets a suggestion.
+
+```text
+$ manifold openapi validate -c config
+other: ok
+petstore: 2 problem(s)
+  - tools.operationOverrides: operationId "getpetbyid" matches no operation in the spec (did you mean "getPetById"? operationId is case-sensitive)
+  - tools.operationOverrides: operationId "deletePet" matches no operation in the spec
+error: openapi validate: 1 of 2 server(s) have problems
+```
+
+A server with `tools.file` is checked against the spec embedded in that file, which is what the gateway serves; `--from-spec` checks against the live `spec` instead (it needs `spec` to be configured), and `--server` restricts the check to one server. To catch drift between `tools.file` and the live spec, use [`generate --check`](#checking-in-ci-generate---check) as well.
+
+```yaml
+- name: Validate the manifold config
+  run: manifold openapi validate -c config
 ```
 
 ## Checking a single spec file (`openapi dry-run`)

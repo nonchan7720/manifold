@@ -126,7 +126,7 @@ The details live under [`docs/`](docs/), one page per topic.
 | [Examples](examples/) | Ready-to-run configurations |
 | **Backends** | |
 | [OpenAPI / Swagger backends](docs/openapi.md) | Connecting a REST API, how operations become tools, prompts, periodic spec refresh |
-| [Static tool catalog](docs/openapi-cli.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`, starting from a committed file (`tools.file`), CI checks |
+| [Static tool catalog](docs/openapi-cli.md) | `manifold openapi tools` / `generate` / `validate` / `dry-run` / `diff`, starting from a committed file (`tools.file`), CI checks |
 | [MCP backends](docs/mcp-backends.md) | Proxying `http` / `stdio` MCP servers, prompts, MCP Apps |
 | [A2A agents](docs/a2a-agents.md) | Exposing Agent Card skills as tools, attaching agents to a service |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway.md) | Calling WebMCP tools that live in a browser tab (design document; see also the [browser extension](tools/extension/README.md)) |

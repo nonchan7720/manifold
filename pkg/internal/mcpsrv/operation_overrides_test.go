@@ -105,6 +105,34 @@ func TestRegisterOpenAPI_OperationOverrides_MatchesOperationIDCaseSensitively(t 
 	// どの operation にも当たらない上書きは、書き間違いに気づけるよう警告する。
 	require.Contains(t, logs.String(), "tools.operationOverrides entry matches no operation")
 	require.Contains(t, logs.String(), "operationId=getpetbyid")
+	require.Contains(t, logs.String(), "didYouMean=getPetById")
+
+	// 当たらなかったものはレジストリからも取り出せる（manifold openapi validate が使う）。
+	require.Equal(t, []UnmatchedOperationOverride{
+		{OperationID: "getpetbyid", Suggestion: "getPetById"},
+	}, r.UnmatchedOperationOverrides())
+}
+
+func TestRegisterOpenAPI_OperationOverrides_Unmatched(t *testing.T) {
+	r, err := RegisterOpenAPI(t.Context(), "fixtures/petstore_swagger.json", "", nil,
+		operationOverrides(
+			config.OperationOverride{OperationID: "getPetById", Summary: new("hit")},
+			config.OperationOverride{OperationID: "removedOperation", Summary: new("miss")},
+			config.OperationOverride{OperationID: "ADDPET", Summary: new("case")},
+		),
+	)
+	require.NoError(t, err)
+	// 設定に書いた順に、当たったものを除いて返す。大文字小文字だけが違う operationId が
+	// 無ければ候補は空。
+	require.Equal(t, []UnmatchedOperationOverride{
+		{OperationID: "removedOperation"},
+		{OperationID: "ADDPET", Suggestion: "addPet"},
+	}, r.UnmatchedOperationOverrides())
+
+	// 上書きを設定しなければ空。
+	r, err = RegisterOpenAPI(t.Context(), "fixtures/petstore_swagger.json", "", nil)
+	require.NoError(t, err)
+	require.Empty(t, r.UnmatchedOperationOverrides())
 }
 
 func TestRegisterOpenAPI_OperationOverrides_ExcludedOperationIsNotWarned(t *testing.T) {

@@ -210,7 +210,9 @@ func BuildCatalog(
 	for op := range operations {
 		b.register(ctx, register, op)
 	}
-	b.docs.warnUnmatched(ctx)
+	unmatched := b.docs.unmatched()
+	warnUnmatchedOperationOverrides(ctx, unmatched)
+	register.setUnmatchedOperationOverrides(unmatched)
 	return register, nil
 }
 
@@ -462,67 +464,6 @@ func newOperationExcluder(ctx context.Context, patterns []string) operationExclu
 			slog.String("operation", fmt.Sprintf("%s %s", strings.ToUpper(method), path)),
 		)
 		return true
-	}
-}
-
-// operationDocsOverrider は tools.operationOverrides を operationId で引けるようにした
-// もの。どの上書きが spec の operation に当たったかを記録し、当たらなかったもの
-// （operationId の書き間違いや、spec から消えた operation）を警告できるようにする。
-// nil は何も上書きしない。
-type operationDocsOverrider struct {
-	byID    map[string]config.OperationOverride
-	order   []string
-	matched map[string]bool
-}
-
-func newOperationDocsOverrider(overrides []config.OperationOverride) *operationDocsOverrider {
-	if len(overrides) == 0 {
-		return nil
-	}
-	o := &operationDocsOverrider{
-		byID:    make(map[string]config.OperationOverride, len(overrides)),
-		order:   make([]string, 0, len(overrides)),
-		matched: make(map[string]bool, len(overrides)),
-	}
-	for _, override := range overrides {
-		if _, dup := o.byID[override.OperationID]; !dup {
-			o.order = append(o.order, override.OperationID)
-		}
-		o.byID[override.OperationID] = override
-	}
-	return o
-}
-
-// apply は operationID（operationId、無ければ "<method>_<path>"）の operation の
-// summary / description に上書きを当てた値を返す。
-func (o *operationDocsOverrider) apply(
-	operationID, summary, description string,
-) (string, string) {
-	if o == nil {
-		return summary, description
-	}
-	override, ok := o.byID[operationID]
-	if !ok {
-		return summary, description
-	}
-	o.matched[operationID] = true
-	return override.Apply(summary, description)
-}
-
-// warnUnmatched は spec のどの operation にも当たらなかった上書きを警告する。
-// tools.exclude で除外した operation に当たったものは、当たったものとして扱う。
-func (o *operationDocsOverrider) warnUnmatched(ctx context.Context) {
-	if o == nil {
-		return
-	}
-	for _, id := range o.order {
-		if o.matched[id] {
-			continue
-		}
-		slog.WarnContext(ctx,
-			"tools.operationOverrides entry matches no operation in the spec; ignored",
-			slog.String("operationId", id),
-		)
 	}
 }
 

@@ -86,7 +86,7 @@ mcpServers:
             Use status=available to list pets that can be adopted.
 ```
 
-- **照合**: `operationId` は spec の表記と大文字小文字まで完全一致で照合します（ツール名の `getpetbyid` ではなく `getPetById` と書きます）。`operationId` の無い operation は、ツール名の元になる `<method>_<path>` の ID（例: `get__pets_{id}`）で指定します。spec のどの operation にも当たらないエントリは、その ID 入りの警告ログを出して無視します。書き間違いや、上流で消えた operation はログで分かります。
+- **照合**: `operationId` は spec の表記と大文字小文字まで完全一致で照合します（ツール名の `getpetbyid` ではなく `getPetById` と書きます）。`operationId` の無い operation は、ツール名の元になる `<method>_<path>` の ID（例: `get__pets_{id}`）で指定します。spec のどの operation にも当たらないエントリは、その ID 入りの警告ログを出して無視します。書き間違いや、上流で消えた operation はログで分かります。CI で失敗させたい場合は [`manifold openapi validate`](openapi-cli_ja.md#ci-での設定の検査openapi-validate) を使ってください。正しい大文字小文字の候補も表示します。
 - **値**: 書かなかったフィールドは spec の値のままです。空文字列（`""`）を書くと spec の値を消します。各エントリには `summary` と `description` の少なくとも一方が要り、同じ `operationId` は 1 回しか書けません。
 - **ツールの説明**: MCP のツールの説明は、上書きを当てた後の `summary` があればそれ、無ければ `description`、どちらも無ければ `METHOD /path` です。そのため `summary` のある operation で `description` だけを上書きしても、ツールの説明は変わりません。description を使わせたいときは、上の例のように `summary: ""` も書きます。
 - **反映される場所**: 上書きはカタログを構築するときに当てるので、spec にそう書いてあったのと同じ扱いになります。`tools/list`、[`/mcp/list?tools=true`](authorization_ja.md#ポリシー作成用のツール一覧) の `summary` / `description`、`manifold openapi tools`、生成した `tools.file` のすべてに反映されます。[`specRefresh`](#spec-の定期的な再取得gatewayspecrefresh) で spec を取り直した後も当て直します。破壊的変更の検出（`openapi diff`、`specRefresh`）は spec そのものを比べるので、影響を受けません。
