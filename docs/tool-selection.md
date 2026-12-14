@@ -23,6 +23,8 @@ mcpServers:
 
 Names are compared case-sensitively. On an OpenAPI / Swagger server the original name is the `operationId` in lower case with spaces replaced by `_` (`findPetsByStatus` becomes `findpetsbystatus`), so write `include` and `overrides` in lower case there. Other kinds of server keep the name exactly as the backend reports it.
 
+To change an OpenAPI operation's `summary` / `description` by its `operationId` (as written in the spec, case-sensitive) rather than a tool's description by its tool name, see [`tools.operationOverrides`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides).
+
 The fields are listed under [`mcpServers.<name>`](configuration.md#mcpserversname). To trim what a tool returns rather than which tools exist, see [Filtering tool results](result-filter.md).
 
 ## How filtering behaves

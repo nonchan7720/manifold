@@ -66,6 +66,76 @@ paths:
 
 未知の `kind` やキー、型の合わない値があると、その operation の `x-mcp.annotations` 全体を無視し、operation 名入りの警告ログを出します。ツールにはメソッドから決まる annotations が付きます。
 
+### operation の summary と description の上書き（`tools.operationOverrides`）
+
+spec の文言ではエージェントが適切なツールを選べず、spec 自体も直せない場合は、`tools.operationOverrides` で operation ごとに `summary` と `description` を差し替えられます。対象は `operationId` で指定します。`spec` を直接読む構成のまま使え、`tools.file` は要りません。
+
+```yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a single pet by its numeric ID.
+        - operationId: findPetsByStatus
+          summary: ""               # spec の summary を消して、下の description を使わせる
+          description: |
+            Search pets by adoption status.
+            Use status=available to list pets that can be adopted.
+```
+
+- **照合**: `operationId` は spec の表記と大文字小文字まで完全一致で照合します（ツール名の `getpetbyid` ではなく `getPetById` と書きます）。`operationId` の無い operation は、ツール名の元になる `<method>_<path>` の ID（例: `get__pets_{id}`）で指定します。spec のどの operation にも当たらないエントリは、その ID 入りの警告ログを出して無視します。書き間違いや、上流で消えた operation はログで分かります。CI で失敗させたい場合は [`manifold openapi validate`](openapi-cli_ja.md#ci-での設定の検査openapi-validate) を使ってください。正しい大文字小文字の候補も表示します。ゲートウェイの起動後は、ゲージ `manifold.openapi.operation_overrides.unmatched`（属性 `server`。Prometheus では `manifold_openapi_operation_overrides_unmatched`）が、各サーバーが提供中のカタログでの、そうしたエントリの件数を示します。値は起動時と、[`specRefresh`](#spec-の定期的な再取得gatewayspecrefresh) で新しい spec を採用したときに更新されます。`0` より大きい値でアラートを出せば、デプロイ後に上流で operation が消えたことに気づけます。`operationOverrides` を設定していないサーバーは、このメトリクスを出しません。
+- **値**: 書かなかったフィールドは spec の値のままです。空文字列（`""`）を書くと spec の値を消します。各エントリには `summary` と `description` の少なくとも一方が要り、同じ `operationId` は 1 回しか書けません。
+- **ツールの説明**: MCP のツールの説明は、上書きを当てた後の `summary` があればそれ、無ければ `description`、どちらも無ければ `METHOD /path` です。そのため `summary` のある operation で `description` だけを上書きしても、ツールの説明は変わりません。description を使わせたいときは、上の例のように `summary: ""` も書きます。
+- **反映される場所**: 上書きはカタログを構築するときに当てるので、spec にそう書いてあったのと同じ扱いになります。`tools/list`、[`/mcp/list?tools=true`](authorization_ja.md#ポリシー作成用のツール一覧) の `summary` / `description`、`manifold openapi tools`、生成した `tools.file` のすべてに反映されます。[`specRefresh`](#spec-の定期的な再取得gatewayspecrefresh) で spec を取り直した後も当て直します。破壊的変更の検出（`openapi diff`、`specRefresh`）は spec そのものを比べるので、影響を受けません。
+- **`tools.file` と併用する場合**: 上書きは `manifold openapi generate` がファイルの `tools` 節に書き込み、ゲートウェイがファイルからカタログを作り直すときにも当て直します。そのため、上書きを変えるとファイルは stale になります。変えたら再生成してください（[生成物ファイル](openapi-cli_ja.md#生成物ファイルtoolsfile)を参照）。
+- **`tools.overrides` との関係**: [`tools.overrides`](tool-selection_ja.md) は operation ではなくツールに対する設定で、ツール名をキーにし、ツール一覧を返すときに当てます。`operationOverrides` の後に当たるので、同じツールに両方で説明を設定した場合は `tools.overrides` が優先されます。
+- `operationOverrides` と `operationOverridesFile` を書けるのは OpenAPI モードのサーバー（`spec` または `tools.file` あり）だけです。それ以外のサーバーに書くと設定エラーになります。
+
+#### 上書きを別ファイルに分ける（`tools.operationOverridesFile`）
+
+上書きが多いと、設定が Kubernetes の ConfigMap 1 つに収まらなくなります。ConfigMap の上限は 1 MiB です。さらにクライアント側の `kubectl apply` は、オブジェクト全体を `kubectl.kubernetes.io/last-applied-configuration` アノテーションに写すため、256 KiB を超えた時点で失敗します。`tools.operationOverridesFile` には、同じ形のエントリを書いた別の YAML（または JSON）ファイルを指定できます。これで、上書きを専用の ConfigMap に置けます。
+
+```yaml
+# config.yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: /etc/manifold/overrides/petstore.yaml
+```
+
+```yaml
+# /etc/manifold/overrides/petstore.yaml
+operationOverrides:
+  - operationId: getPetById
+    summary: Look up a single pet by its numeric ID.
+  - operationId: findPetsByStatus
+    summary: ""
+    description: Search pets by adoption status.
+```
+
+```yaml
+# ConfigMap を設定ファイルとは別にマウントする
+volumes:
+  - name: overrides
+    configMap:
+      name: manifold-operation-overrides   # data: { petstore.yaml: ... }
+containers:
+  - name: manifold
+    volumeMounts:
+      - name: overrides
+        mountPath: /etc/manifold/overrides
+        readOnly: true
+```
+
+- ファイルは設定のロード時に 1 回だけ読みます。変更は、他の設定と同じく次の再起動で反映されます。ファイルが無い、壊れている、未知のキーがある、2 つ目の YAML 文書（`---` 以降）がある場合は、サーバー名とファイル名入りのエラーで起動に失敗します。パスは書いたとおりに使います（相対パスは `tools.file` と同じく作業ディレクトリ基準）。ファイルの中の `${VAR}` は展開しません。
+- 各エントリの決まりは上と同じです。ファイルのエントリは、設定ファイルに直接書いた `operationOverrides` の後ろに足されます。同じ `operationId` は両方を通して 1 回しか書けません。どちらか一方だけでも、両方を併用しても構いません。
+- 直接書いた場合と同じく、ツールの説明が変わる変更をすると `tools.file` は stale になります。`manifold openapi generate` もこのファイルを読みます。
+
 ## OpenAPI バックエンドの prompts（`prompts`）
 
 OpenAPI の spec には MCP の prompts を表す仕組みが無いため、OpenAPI モードのサーバーは `spec` とは別の prompts 定義ドキュメントから prompts を返せます。`mcpServers.<name>.prompts` に取得元をどちらか1つ指定します。

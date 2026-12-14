@@ -638,3 +638,68 @@ func TestMCPServer_InitialFetchFailed_AdvertisesToolsAndNotifiesListChanged(t *t
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"ping"}, toolNames(listed.Tools))
 }
+
+// gaugeValues returns the int64 gauge name's values keyed by its "server"
+// attribute. A gauge that was never recorded is absent from the result.
+func gaugeValues(t *testing.T, reader *sdkmetric.ManualReader, name string) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	values := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			gauge, ok := m.Data.(metricdata.Gauge[int64])
+			require.True(t, ok, "metric %s is not an int64 gauge", name)
+			for _, dp := range gauge.DataPoints {
+				server, _ := dp.Attributes.Value("server")
+				values[server.AsString()] = dp.Value
+			}
+		}
+	}
+	return values
+}
+
+func TestMCPServer_OperationOverrides_UnmatchedMetric(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	spec := newSpecTestServer(t, specWithOperations("ping", "pong"))
+	mp, reader := newTestMeterProvider(t)
+	s := newRefreshTestMCPServerWith(t, spec, func(srv *config.Server) {
+		srv.Tools = &config.ToolsConfig{OperationOverrides: []config.OperationOverride{
+			{OperationID: "ping", Summary: new("Ping the API")},
+			{OperationID: "pong", Summary: new("Pong the API")},
+		}}
+	}, WithMeterProvider(mp))
+
+	// 起動時はすべて当たっているので 0。
+	require.Equal(t, map[string]int64{"api": 0},
+		gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+
+	// 起動後に上流が operation を消すと、採用したカタログで当たらない件数が増える。
+	spec.setBody(specWithOperations("ping"))
+	changed, err := s.refreshServer(t.Context(), "api")
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, map[string]int64{"api": 1},
+		gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+
+	// 上流が戻せば 0 に戻る。
+	spec.setBody(specWithOperations("ping", "pong"))
+	changed, err = s.refreshServer(t.Context(), "api")
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, map[string]int64{"api": 0},
+		gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+}
+
+func TestMCPServer_OperationOverrides_UnmatchedMetric_NotRecordedWithoutOverrides(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	spec := newSpecTestServer(t, specWithOperations("ping"))
+	mp, reader := newTestMeterProvider(t)
+	newRefreshTestMCPServer(t, spec, nil, WithMeterProvider(mp))
+
+	// 上書きを設定していないサーバーは系列を作らない。
+	require.Empty(t, gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+}

@@ -34,12 +34,27 @@ var toolNameRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 //
 // Tools the gateway registers itself (a reverse server's create_pairing_code)
 // are not the backend's and are left alone by all three.
+//
+// OperationOverrides (OpenAPI / Swagger servers only) replaces the summary
+// and/or description of individual operations, matched by operationId,
+// while the catalog is built — before the tool description is derived from
+// them. Like Exclude it shapes the catalog itself, so it is reflected in
+// "manifold openapi tools", tools.file and /mcp/list as well as tools/list.
 type ToolsConfig struct {
 	File string `mapstructure:"file"`
 
 	Include   []string                `mapstructure:"include"`
 	Exclude   []string                `mapstructure:"exclude"`
 	Overrides map[string]ToolOverride `mapstructure:"overrides"`
+
+	// OperationOverrides は operationId ごとに spec の summary / description を差し替える。
+	// operationId は大文字小文字を区別するので、viper がキーを小文字化するマップではなく
+	// リストで受け取る。
+	OperationOverrides []OperationOverride `mapstructure:"operationOverrides"`
+	// OperationOverridesFile は OperationOverrides と同じ形の上書きを書いた別ファイルの
+	// パス。設定のロード時に読み、OperationOverrides の後ろへ足す
+	// （loadOperationOverridesFiles）。
+	OperationOverridesFile string `mapstructure:"operationOverridesFile"`
 
 	// ResultFilter は、呼び出し元がツールの結果に JMESPath の式を適用して、必要な部分
 	// だけを受け取れるようにする設定。
@@ -139,6 +154,30 @@ type ToolOverride struct {
 	Description string `mapstructure:"description"`
 }
 
+// OperationOverride は、1 つの operation の summary / description を差し替える。
+//
+// Summary / Description は nil なら spec の値を残し、空文字列なら spec の値を消す。
+// ツールの説明は summary があれば summary、無ければ description から作るので、
+// description を説明に使わせたいときは summary を空文字列にする。
+type OperationOverride struct {
+	// OperationID は対象の operationId（大文字小文字を区別して完全一致）。operationId の
+	// 無い operation は、ツール名の元になる "<method>_<path>"（例: get__pets_{id}）で指す。
+	OperationID string  `mapstructure:"operationId"`
+	Summary     *string `mapstructure:"summary"`
+	Description *string `mapstructure:"description"`
+}
+
+// Apply は summary / description に上書きを当てた値を返す。
+func (o OperationOverride) Apply(summary, description string) (string, string) {
+	if o.Summary != nil {
+		summary = *o.Summary
+	}
+	if o.Description != nil {
+		description = *o.Description
+	}
+	return summary, description
+}
+
 // HasFilter reports whether any of Include / Exclude / Overrides is set, i.e.
 // whether the exposed tool list can differ from the backend's.
 func (c *ToolsConfig) HasFilter() bool {
@@ -195,6 +234,9 @@ func (c ToolsConfig) ValidateWithContext(ctx context.Context) error {
 			return fmt.Errorf("resultFilter: %w", err)
 		}
 	}
+	if err := validateOperationOverrides(c.OperationOverrides); err != nil {
+		return err
+	}
 	renamed := map[string]string{}
 	originals := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(c.Overrides)) {
@@ -223,6 +265,33 @@ func (c ToolsConfig) ValidateWithContext(ctx context.Context) error {
 			)
 		}
 		renamed[override.Name] = key
+	}
+	return nil
+}
+
+// validateOperationOverrides は operationOverrides の各要素に operationId と、
+// 差し替える値が少なくとも 1 つあること、operationId が重複しないことを検査する。
+func validateOperationOverrides(overrides []OperationOverride) error {
+	seen := make(map[string]struct{}, len(overrides))
+	for i, o := range overrides {
+		if o.OperationID == "" {
+			return fmt.Errorf("operationOverrides[%d]: operationId is required", i)
+		}
+		if o.Summary == nil && o.Description == nil {
+			return fmt.Errorf(
+				"operationOverrides[%d] (%q): set summary and/or description", i, o.OperationID,
+			)
+		}
+		if _, dup := seen[o.OperationID]; dup {
+			// operationOverridesFile の分も後ろに足してから検査するので、添字ではなく
+			// operationId で示す。
+			return fmt.Errorf(
+				"operationOverrides: operationId %q is overridden more than once "+
+					"(across operationOverrides and operationOverridesFile)",
+				o.OperationID,
+			)
+		}
+		seen[o.OperationID] = struct{}{}
 	}
 	return nil
 }

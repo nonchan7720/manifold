@@ -132,10 +132,11 @@ func (s *MCPServer) registerOpenAPIServer(
 		// A fetch failure above is transient (the refresh loop retries), but
 		// a catalog without a usable base URL is a configuration error: every
 		// tools/call would fail, so refuse to start rather than serve it.
-		if err := checkCatalogBaseURL(register); err != nil {
+		if err := CheckCatalogBaseURL(register); err != nil {
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(register, toolInfos)
+		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 	}
 	s.openAPIStates[name] = state
 	return nil
@@ -151,10 +152,11 @@ var errBaseURLUnresolved = errors.New(
 		"set mcpServers.<name>.baseURL",
 )
 
-// checkCatalogBaseURL returns errBaseURLUnresolved unless register's base
+// CheckCatalogBaseURL returns errBaseURLUnresolved unless register's base
 // URL is an absolute http(s) URL with a host (so "https:///api" or a bare
-// "http://" are rejected too).
-func checkCatalogBaseURL(register *MCPToolRegistry) error {
+// "http://" are rejected too). The gateway refuses to start a server whose
+// catalog fails it, and "manifold openapi validate" reports the same.
+func CheckCatalogBaseURL(register *MCPToolRegistry) error {
 	baseURL := register.BaseURL()
 	u, err := url.Parse(baseURL)
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
@@ -408,6 +410,7 @@ func registerOpenAPIOptions(server *config.Server) []RegisterOpenAPIOption {
 		WithTokenExchange(server.TokenExchange),
 		WithGoogleServiceAccount(server.GoogleServiceAccount),
 		WithToolsConfig(server.Tools),
+		WithServerName(server.Name),
 	}
 	if server.Tools != nil {
 		opts = append(opts, WithResultFilter(server.Tools.ResultFilter))

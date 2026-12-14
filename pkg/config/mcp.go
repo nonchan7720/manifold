@@ -336,7 +336,11 @@ func (s Server) ValidateWithContext(ctx context.Context) error {
 			return nil
 		})),
 		validation.Field(&s.SpecRefreshRejectOn, validation.By(validateRejectOn)),
-		validation.Field(&s.Tools, validation.By(s.validateToolsFile)),
+		validation.Field(
+			&s.Tools,
+			validation.By(s.validateToolsFile),
+			validation.By(s.validateOperationOverridesMode),
+		),
 		validation.Field(&s.AgentCardPath, validation.By(func(any) error {
 			if s.AgentCardPath != "" {
 				return fmt.Errorf("agentCardPath is only supported under agents")
@@ -549,6 +553,21 @@ func (s Server) validateAgents(ctx context.Context, _ any) error {
 // ぶら下がっているかを返す。
 func (s Server) HasAgents() bool {
 	return len(s.Agents) > 0
+}
+
+// validateOperationOverridesMode は tools.operationOverrides（と operationOverridesFile）が
+// OpenAPI モードでだけ使われているかを検査する。spec の operation を書き換える設定なので、他のモードで
+// 黙って無視すると設定の誤りに気づけない。
+func (s Server) validateOperationOverridesMode(any) error {
+	if s.Tools == nil || s.IsOpenAPI() {
+		return nil
+	}
+	if len(s.Tools.OperationOverrides) > 0 || s.Tools.OperationOverridesFile != "" {
+		return fmt.Errorf(
+			"operationOverrides / operationOverridesFile is only supported in OpenAPI mode",
+		)
+	}
+	return nil
 }
 
 // validateToolsFile validates tools.file: mutually exclusive with
