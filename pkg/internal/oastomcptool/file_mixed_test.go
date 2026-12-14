@@ -1,16 +1,24 @@
 package oastomcptool
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"maps"
+	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -225,4 +233,137 @@ func TestCreateToolFunction_FormURLEncoded_ArrayOfMixedFileItems(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"x"}, captured["list[0][kind]"])
 	require.Equal(t, []string{"hello"}, captured["list"])
+}
+
+// fileOrFileArrayItems は、要素が oneOf[file, array[file]] の配列を返す。
+func fileOrFileArrayItems() *openapi3.Schema {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	files := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: file},
+	}
+	return &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{
+			Value: &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}, {Value: files}}},
+		},
+	}
+}
+
+// 要素が oneOf[file, array[file]] の配列では、配列のブランチの要素も、その中のファイルとして
+// 解決する（配列のブランチでファイルの判定を失わない）。
+func TestCreateToolFunction_JSONBody_ArrayOfFileOrFileArrayItems(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: fileOrFileArrayItems()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{
+			"list": []any{[]any{map[string]any{"text": "hello"}}, hello},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []any{[]any{hello}, hello}, captured["list"])
+
+	// 要素がファイルでも配列でもなければ、従来どおりファイルとして解決できずにエラーになる。
+	_, _, err = fn(context.Background(), map[string]any{
+		"body": map[string]any{"list": []any{map[string]any{"kind": "x"}}},
+	})
+	require.Error(t, err)
+}
+
+func TestCreateToolFunction_Multipart_ArrayOfFileOrFileArrayItems(t *testing.T) {
+	files := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseMultipartForm(1<<20))
+		for name, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				f, err := fh.Open()
+				require.NoError(t, err)
+				b, err := io.ReadAll(f)
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				files[name] = append(files[name], string(b))
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := multipartOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: fileOrFileArrayItems()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"list": []any{
+			[]any{map[string]any{"text": "inner"}},
+			base64.StdEncoding.EncodeToString([]byte("outer")),
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{"list[0]": {"inner"}, "list": {"outer"}}, files)
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+// パートの作成に失敗しても、URL から取得した応答のボディを閉じる（接続を解放する）。
+func TestWriteMultipartFile_ClosesFetchedBodyWhenPartFails(t *testing.T) {
+	t.Setenv("TEST", "true")
+	setFileFetchConfigForTest(t, config.FileFetchConfig{AllowLocal: true})
+
+	for name, extra := range map[string]map[string]any{
+		"CreateFormFile": {},
+		"CreatePart":     {"contentType": "text/plain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			closed := make(chan struct{})
+			var once sync.Once
+			fileSrv := httptest.NewUnstartedServer(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/octet-stream")
+					// 読まれないまま閉じられたことが接続の切断で分かるよう、バッファに収まらない
+					// 量を返す。
+					chunk := bytes.Repeat([]byte("x"), 64<<10)
+					for range 256 {
+						if _, err := w.Write(chunk); err != nil {
+							return
+						}
+					}
+				},
+			))
+			fileSrv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					once.Do(func() { close(closed) })
+				}
+			}
+			fileSrv.Start()
+			defer fileSrv.Close()
+
+			value := map[string]any{"url": fileSrv.URL + "/a"}
+			maps.Copy(value, extra)
+			err := writeMultipartFile(
+				t.Context(), multipart.NewWriter(failingWriter{}), "file", value,
+			)
+			require.Error(t, err)
+			select {
+			case <-closed:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the fetched response body was not closed")
+			}
+		})
+	}
 }

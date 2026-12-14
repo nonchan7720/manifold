@@ -198,7 +198,11 @@ type formParameter struct {
 	// fileMixed は、isFile のうえで oneOf / anyOf にファイル以外のブランチもある位置（例: 要素が
 	// oneOf[object, file] の配列）かどうか。true なら、値をファイルとして扱うかは値ごとに
 	// looksLikeFileValue で決める（fileAt を参照）。
-	fileMixed    bool
+	fileMixed bool
+	// elem は、fileMixed の配列で要素のスキーマから作った formParameter（それ以外は nil）。
+	// ファイルの形でない要素は、配列の formParameter ではなくこれで扱う（要素が
+	// oneOf[file, array[file]] の配列のブランチでも、その中のファイル判定を保つため）。
+	elem         *formParameter
 	originalName string
 	parameters   map[string]formParameter
 	// discriminatorProperty は oneOf/anyOf に discriminator がある場合の判別子プロパティ名
@@ -221,7 +225,18 @@ func (p formParameter) fileAt(value any) bool {
 func (p formParameter) withoutFile() formParameter {
 	p.isFile = false
 	p.fileMixed = false
+	p.elem = nil
 	return p
+}
+
+// nonFileItem は、isFile の配列で、ファイルの形でない要素（fileAt が false）を扱う
+// formParameter を返す。要素のスキーマの formParameter（elem）があればそれを使い、無ければ
+// ファイル以外のブランチとして扱う。
+func (p formParameter) nonFileItem() formParameter {
+	if p.elem != nil {
+		return *p.elem
+	}
+	return p.withoutFile()
 }
 
 // fileSourceKeys は、ファイル入力のオブジェクト形（binaryFieldMCPSchema）で取得元を表すキー。
@@ -499,6 +514,9 @@ func newFormParameterVisited(
 			// 値の形でファイルか決める。
 			fp.fileMixed = kind.mixed && (!fp.isFile || fp.fileMixed)
 			fp.isFile = true
+			if fp.fileMixed {
+				fp.elem = &items
+			}
 		}
 		if items.discriminatorProperty != "" {
 			fp.discriminatorProperty = items.discriminatorProperty
@@ -1790,6 +1808,10 @@ func writeMultipartFile(
 	if err != nil {
 		return err
 	}
+	if body != nil {
+		// パートの作成に失敗して返るときも、取得済みの内容（URL の応答など）を閉じる。
+		defer body.Close() //nolint: errcheck
+	}
 
 	var part io.Writer
 	if contentType == "" {
@@ -1815,7 +1837,6 @@ func writeMultipartFile(
 	}
 
 	if body != nil {
-		defer body.Close() //nolint: errcheck
 		_, err = io.Copy(part, body)
 		return err
 	}
@@ -1935,7 +1956,7 @@ func writeMultipartValue(
 					continue
 				}
 				if err := writeMultipartValue(
-					ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+					ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
 				); err != nil {
 					return err
 				}
@@ -2008,7 +2029,7 @@ func writeURLEncodedValue(
 						continue
 					}
 					if err := writeURLEncodedValue(
-						ctx, formValues, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+						ctx, formValues, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
 					); err != nil {
 						return err
 					}
@@ -2072,7 +2093,7 @@ func normalizeJSONBodyFileArray(
 		}
 		if !param.fileAt(item) {
 			rv, err := normalizeJSONBody(
-				ctx, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+				ctx, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
 			)
 			if err != nil {
 				return nil, err
