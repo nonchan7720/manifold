@@ -27,8 +27,18 @@ type BinaryField struct {
 // バイナリフィールドの位置を検出する。ボディ全体が binary の場合は
 // ResponseIsBinary の担当なので、ここでは含めない。
 func ResponseBinaryFields(operation *openapi3.Operation) []BinaryField {
+	fields, _ := ResponseBinaryFieldsLimited(operation)
+	return fields
+}
+
+// ResponseBinaryFieldsLimited は ResponseBinaryFields と同じ位置と、登録数の上限
+// （maxBinaryWalkVisits）に達して探索を打ち切ったかどうかを返す。打ち切った先にある binary
+// フィールドは URL に置き換わらず、base64 のまま返る。
+func ResponseBinaryFieldsLimited(
+	operation *openapi3.Operation,
+) (fields []BinaryField, truncated bool) {
 	if operation == nil || operation.Responses == nil {
-		return nil
+		return nil, false
 	}
 	var roots []*openapi3.Schema
 	for _, status := range sortedSuccessStatuses(operation.Responses.Map()) {
@@ -50,14 +60,25 @@ func ResponseBinaryFields(operation *openapi3.Operation) []BinaryField {
 			roots = append(roots, media.Schema.Value)
 		}
 	}
-	return dedupeBinaryFields(walkBinary(roots, binaryNode3))
+	fields, truncated = walkBinary(roots, binaryNode3)
+	return dedupeBinaryFields(fields), truncated
 }
 
 // ResponseBinaryFieldsSwagger は Swagger 2 オペレーションの 2xx レスポンスから、
 // バイナリフィールドの位置を検出する。$ref は spec.Definitions から解決する。
 func ResponseBinaryFieldsSwagger(operation *openapi2.Operation, spec *openapi2.T) []BinaryField {
+	fields, _ := ResponseBinaryFieldsSwaggerLimited(operation, spec)
+	return fields
+}
+
+// ResponseBinaryFieldsSwaggerLimited は ResponseBinaryFieldsSwagger と同じ位置と、登録数の
+// 上限（maxBinaryWalkVisits）に達して探索を打ち切ったかどうかを返す。
+func ResponseBinaryFieldsSwaggerLimited(
+	operation *openapi2.Operation,
+	spec *openapi2.T,
+) (fields []BinaryField, truncated bool) {
 	if operation == nil {
-		return nil
+		return nil, false
 	}
 	// produces が指定されていて JSON を含まない場合は JSON ボディではない
 	produces := operation.Produces
@@ -65,7 +86,7 @@ func ResponseBinaryFieldsSwagger(operation *openapi2.Operation, spec *openapi2.T
 		produces = spec.Produces
 	}
 	if len(produces) > 0 && !slices.ContainsFunc(produces, isJSONMediaType) {
-		return nil
+		return nil, false
 	}
 	var responses map[string]*openapi2.Response
 	if operation.Responses != nil {
@@ -85,11 +106,13 @@ func ResponseBinaryFieldsSwagger(operation *openapi2.Operation, spec *openapi2.T
 			roots = append(roots, schema)
 		}
 	}
-	return dedupeBinaryFields(
-		walkBinary(roots, func(schema *openapi2.Schema) binaryNode[*openapi2.Schema] {
+	fields, truncated = walkBinary(
+		roots,
+		func(schema *openapi2.Schema) binaryNode[*openapi2.Schema] {
 			return binaryNode2(schema, spec)
-		}),
+		},
 	)
+	return dedupeBinaryFields(fields), truncated
 }
 
 func isJSONMediaType(mt string) bool {
@@ -187,8 +210,13 @@ type binaryWalkKey[S comparable] struct {
 // 返す順は、深さ優先でたどったとき（roots の順、各スキーマでは allOf/oneOf/anyOf、items、
 // プロパティの名前順）の順にそろえる。同じ位置に contentMediaType の違う宣言があるとき、
 // dedupeBinaryFields は最初のものを残すので、ステータスの若い応答や allOf の宣言が、
-// 従来どおり後の応答や直接の宣言より優先される。
-func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryField {
+// 従来どおり後の応答や直接の宣言より優先される。truncated は、上限に達して位置を登録
+// できなかった（その先を探していない）かどうか。上限に達したあとに子を持つスキーマを取り出した
+// ときも、子が登録済みかは確かめずに打ち切りとみなす（上限に達した後の処理を増やさないため）。
+func walkBinary[S comparable](
+	roots []S,
+	node func(S) binaryNode[S],
+) (_ []BinaryField, truncated bool) {
 	var zero S
 	type found struct {
 		field BinaryField
@@ -202,12 +230,16 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 	queue := make([]binaryWalkItem[S], 0, len(roots))
 	// order は親の order、child は親の何番目の子か（1 始まり、ルートは 0 で roots の番号を order に入れる）。
 	push := func(schema S, path []string, ancestors []S, order []int, child int) {
-		if schema == zero || len(seen) >= maxBinaryWalkVisits ||
-			slices.Contains(ancestors, schema) {
+		if schema == zero || slices.Contains(ancestors, schema) {
 			return
 		}
 		key := binaryWalkKey[S]{schema: schema, path: binaryPathKey(path)}
 		if seen[key] {
+			return
+		}
+		if len(seen) >= maxBinaryWalkVisits {
+			// 登録済みの位置は打ち切りに数えない（上で返している）。
+			truncated = true
 			return
 		}
 		seen[key] = true
@@ -241,6 +273,9 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 		}
 		if len(seen) >= maxBinaryWalkVisits {
 			// もう登録できないので、子の位置は作らない（キューに残った位置だけを確かめる）。
+			if len(n.same) > 0 || n.items != nil || len(n.props) > 0 {
+				truncated = true
+			}
 			continue
 		}
 		ancestors := append(slices.Clone(item.ancestors), item.schema)
@@ -255,6 +290,7 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 		}
 		for _, p := range n.props {
 			if len(seen) >= maxBinaryWalkVisits {
+				truncated = true
 				break // 上限に達したら、残りのプロパティの位置は作らない
 			}
 			child++
@@ -266,7 +302,7 @@ func walkBinary[S comparable](roots []S, node func(S) binaryNode[S]) []BinaryFie
 	for i, f := range fields {
 		out[i] = f.field
 	}
-	return out
+	return out, truncated
 }
 
 // binaryPathKey は path を、区切りが曖昧にならない文字列にする（各セグメントの長さを前に付ける）。

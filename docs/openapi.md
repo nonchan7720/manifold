@@ -34,6 +34,12 @@ File arguments and binary responses are covered in [File inputs and binary respo
 - **Request bodies on GET / DELETE**: when the spec defines a request body (`requestBody` in OpenAPI 3.x, `in: body` / `in: formData` in Swagger 2.x), it appears in the input schema regardless of the method and is sent when the caller passes a value. On GET / DELETE, no body and no `Content-Type` are sent when no value is passed.
 - **Swagger 2.x `in: formData` arrays** are sent according to `collectionFormat`: the default `csv` joins values as `a,b`, `ssv` with a space, `tsv` with a tab, `pipes` with `|`, and `multi` repeats the field once per element.
 
+### Very large specs
+
+Building a tool's input schema expands every schema it references, nested objects included. A spec that references the same large definition from many properties can make that expansion explode, so Manifold stops after 10,000 schemas per property (and per request body field summary). Past the limit, the remaining schemas are shown in a shallow form without their nested properties: calls still work and accept those values as they are, but the client sees less detail. Searching a response for [binary fields](files.md#binary-fields-inside-a-json-response) stops the same way after 10,000 locations per operation.
+
+When this happens, Manifold logs a `WARN` per tool (with `server`, `tool` and `operation`) when it registers the tools at startup, and again whenever a [spec refresh](#refreshing-the-spec-periodically-gatewayspecrefresh) replaces them with a changed spec. Large Kubernetes-style specs such as Argo Workflows or Argo CD can hit the limit. The limit is counted per property and per operation, so excluding other operations does not help and it cannot be changed; if a tool you need is affected, simplify the schemas it references in the spec.
+
 ### Tool annotations
 
 Each OpenAPI / Swagger tool carries MCP [tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations) derived from its HTTP method:

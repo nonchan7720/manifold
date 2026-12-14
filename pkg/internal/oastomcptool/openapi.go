@@ -683,7 +683,13 @@ func binaryFieldMCPSchema(description string, metadata map[string]any) map[strin
 
 // buildFormPropertySchema はフォームプロパティを MCP input schema のプロパティへ再帰変換する。
 func buildFormPropertySchema(prop *openapi3.Schema) map[string]any {
-	return buildFormPropertySchemaVisited(prop, newSchemaWalk[*openapi3.Schema]())
+	return buildFormPropertySchemaLimit(prop, nil)
+}
+
+// buildFormPropertySchemaLimit は buildFormPropertySchema と同じで、展開数の上限に達したことを
+// limit に記録する。
+func buildFormPropertySchemaLimit(prop *openapi3.Schema, limit *walkLimit) map[string]any {
+	return buildFormPropertySchemaVisited(prop, newSchemaWalkWithLimit[*openapi3.Schema](limit))
 }
 
 // buildFormPropertySchemaVisited は buildFormPropertySchema の実体。
@@ -1014,7 +1020,16 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 // describe_schema_fields_openapi recursively builds a human-readable field summary from an
 // OpenAPI 3.x schema. Since Loader auto-resolves $refs, propRef.Value is always populated.
 func describe_schema_fields_openapi(schema *openapi3.Schema) string {
-	return describeSchemaFieldsOpenapiVisited(schema, newSchemaWalk[*openapi3.Schema]())
+	return describeSchemaFieldsOpenapiLimit(schema, nil)
+}
+
+// describeSchemaFieldsOpenapiLimit は describe_schema_fields_openapi と同じで、展開数の上限に
+// 達したことを limit に記録する。
+func describeSchemaFieldsOpenapiLimit(schema *openapi3.Schema, limit *walkLimit) string {
+	return describeSchemaFieldsOpenapiVisited(
+		schema,
+		newSchemaWalkWithLimit[*openapi3.Schema](limit),
+	)
 }
 
 // describeSchemaFieldsOpenapiVisited は describe_schema_fields_openapi の実体。visited
@@ -1187,10 +1202,20 @@ func describeSchemaField(name string, prop schemaFieldsView, required bool) stri
 
 // build_body_description_openapi constructs a detailed description for an OpenAPI 3.x requestBody.
 func build_body_description_openapi(base_desc string, schema *openapi3.Schema) string {
+	return buildBodyDescriptionOpenapiLimit(base_desc, schema, nil)
+}
+
+// buildBodyDescriptionOpenapiLimit は build_body_description_openapi と同じで、展開数の上限に
+// 達したことを limit に記録する。
+func buildBodyDescriptionOpenapiLimit(
+	base_desc string,
+	schema *openapi3.Schema,
+	limit *walkLimit,
+) string {
 	if base_desc == "" {
 		base_desc = "Request body"
 	}
-	fields := describe_schema_fields_openapi(schema)
+	fields := describeSchemaFieldsOpenapiLimit(schema, limit)
 	if fields == "" {
 		return base_desc + ". Pass a JSON object."
 	}
@@ -1198,7 +1223,17 @@ func build_body_description_openapi(base_desc string, schema *openapi3.Schema) s
 }
 
 // BuildInputSchema builds MCP input schema from an OpenAPI 3.x operation.
-func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: gocyclo
+func BuildInputSchema(operation *openapi3.Operation) map[string]any {
+	schema, _ := BuildInputSchemaLimited(operation)
+	return schema
+}
+
+// BuildInputSchemaLimited は BuildInputSchema と同じ入力スキーマと、展開数の上限
+// （maxSchemaWalkNodes）に達して深い部分を浅い表現で省いたかどうかを返す。
+func BuildInputSchemaLimited( //nolint: gocyclo
+	operation *openapi3.Operation,
+) (inputSchema map[string]any, truncated bool) {
+	limit := &walkLimit{}
 	properties := map[string]any{}
 	required := []string{}
 
@@ -1245,7 +1280,7 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 					continue
 				}
 				name := sanitizeParamName(propName)
-				bodyProps[name] = buildFormPropertySchema(propRef.Value)
+				bodyProps[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
 				if schemaRequired[propName] {
 					bodyRequired = append(bodyRequired, name)
 				}
@@ -1254,7 +1289,7 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 			slices.Sort(bodyRequired)
 			properties["body"] = map[string]any{
 				"type":        "object",
-				"description": build_body_description_openapi(baseDesc, schema),
+				"description": buildBodyDescriptionOpenapiLimit(baseDesc, schema, limit),
 				"properties":  bodyProps,
 				"required":    bodyRequired, // JSON ボディ直下の required（form 系の扱いに合わせる）
 			}
@@ -1285,7 +1320,7 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 						continue
 					}
 					name := sanitizeParamName(propName)
-					properties[name] = buildFormPropertySchema(propRef.Value)
+					properties[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
 					if schemaRequired[propName] {
 						formRequired = append(formRequired, name)
 					}
@@ -1301,7 +1336,7 @@ func BuildInputSchema(operation *openapi3.Operation) map[string]any { //nolint: 
 		"type":       "object",
 		"properties": properties,
 		"required":   required,
-	}
+	}, limit.reached
 }
 
 func ResponseIsBinary(operation *openapi3.Operation) bool {

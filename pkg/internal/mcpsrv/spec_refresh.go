@@ -134,6 +134,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		state.srv.RemoveTools(removed...)
 	}
 	state.adopt(register, toolInfos)
+	register.warnTruncatedTools(ctx, name)
 	return true, nil
 }
 

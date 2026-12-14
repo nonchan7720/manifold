@@ -34,6 +34,12 @@ operation 1 つが MCP ツール 1 つになります。ツール名は `operati
 - **GET / DELETE のリクエストボディ**: spec がリクエストボディ（OpenAPI 3.x の `requestBody`、Swagger 2.x の `in: body` / `in: formData`）を定義していれば、メソッドに関係なく input schema に載り、呼び出し側が値を渡したときに送信します。GET / DELETE で値が渡されなければ、ボディも `Content-Type` も送りません。
 - **Swagger 2.x の `in: formData` の配列**: `collectionFormat` に従って送ります。既定の `csv` は `a,b`、`ssv` は空白、`tsv` はタブ、`pipes` は `|` で連結し、`multi` は同じ名前のフィールドを要素ごとに繰り返します。
 
+### とても大きな spec
+
+ツールの input schema を組み立てるときは、参照しているスキーマをネストした object も含めてすべて展開します。同じ大きな定義を多くのプロパティから参照する spec では、展開する数が爆発的に増えることがあるため、プロパティ 1 つ（とリクエストボディのフィールドの要約 1 つ）につき 10,000 個のスキーマで展開を打ち切ります。打ち切った先のスキーマは、ネストしたプロパティを持たない浅い形で表します。呼び出しは失敗せず、その部分の値もそのまま受け付けますが、クライアントに見える情報は少なくなります。レスポンスの中の[バイナリのフィールド](files_ja.md#json-レスポンスの中のバイナリのフィールド)の探索も、operation 1 つにつき 10,000 か所で同じように打ち切ります。
+
+打ち切ったときは、起動時にツールを登録したとき、および [spec の定期的な再取得](#spec-の定期的な再取得gatewayspecrefresh) で変わった spec に入れ替えたときに、ツールごとに `WARN` ログ（`server`・`tool`・`operation` 付き）を出します。Argo Workflows や Argo CD のような Kubernetes 系の大きな spec では、上限に達することがあります。上限はプロパティごと・operation ごとに数えるので、ほかの operation を外しても変わらず、上限を変える設定もありません。必要なツールが影響を受ける場合は、spec でそのツールが参照するスキーマを簡単にしてください。
+
 ### ツールのアノテーション
 
 OpenAPI / Swagger のツールには、HTTP メソッドから決まる MCP の [tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations) が付きます。
