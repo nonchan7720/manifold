@@ -105,7 +105,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	// the current tools instead of adopting it. Remember the revision like a
 	// rejected breaking change, so the WARN is logged once per revision
 	// rather than on every tick until the spec is fixed.
-	if err := checkCatalogBaseURL(register); err != nil {
+	if err := CheckCatalogBaseURL(register); err != nil {
 		s.mu.Lock()
 		state.rejectedHash = newHash
 		s.mu.Unlock()

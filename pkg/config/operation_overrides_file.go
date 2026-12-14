@@ -1,7 +1,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -56,8 +59,8 @@ func readOperationOverridesFile(path string) ([]OperationOverride, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	doc, err := decodeSingleYAMLDocument(raw)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	var out operationOverridesDocument
@@ -75,4 +78,27 @@ func readOperationOverridesFile(path string) ([]OperationOverride, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return out.OperationOverrides, nil
+}
+
+// decodeSingleYAMLDocument は raw を 1 つの YAML（または JSON）文書として読む。
+// "---" で区切った 2 つ目以降の文書があればエラーにする。yaml.Unmarshal は最初の文書
+// だけを読んで残りを黙って捨てるので、後ろの文書に書いた上書きが消えてしまう。
+func decodeSingleYAMLDocument(raw []byte) (map[string]any, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return map[string]any{}, nil // 空のファイル
+		}
+		return nil, err
+	}
+	var next any
+	switch err := dec.Decode(&next); {
+	case errors.Is(err, io.EOF):
+		return doc, nil
+	case err != nil:
+		return nil, err
+	default:
+		return nil, fmt.Errorf("found more than one YAML document; put every entry in one document")
+	}
 }

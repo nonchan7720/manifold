@@ -126,3 +126,20 @@ func TestOpenAPIValidate_NoOpenAPIServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "no OpenAPI-mode servers in the config\n", stdout)
 }
+
+func TestOpenAPIValidate_UnresolvableBaseURL_Fails(t *testing.T) {
+	// servers の無い spec を baseURL 無しで使うと、ゲートウェイは起動を拒否する。validate も
+	// 同じ判定で失敗させる（configmap:// の spec では設定の検証を通ってしまうため）。
+	path := writeSpecFile(t, "petstore.json", petstoreSpecJSON)
+	withGlobalConfig(t, &config.Config{
+		MCPServer: config.Servers{"petstore": &config.Server{Spec: path}},
+	})
+
+	stdout, _, err := execOpenAPITools(t, "validate")
+	require.EqualError(t, err, "openapi validate: 1 of 1 server(s) have problems")
+	require.Contains(
+		t,
+		stdout,
+		"petstore: 1 problem(s)\n  - baseURL is not set and could not be derived",
+	)
+}

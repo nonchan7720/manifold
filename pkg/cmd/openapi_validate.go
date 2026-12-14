@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	"github.com/spf13/cobra"
 )
 
@@ -18,7 +19,8 @@ const openAPIValidateLong = "Checks every OpenAPI-mode server in the config with
 	"the gateway, and exits non-zero when a problem is found, for CI. Loading the config " +
 	"already validates it (including tools.operationOverridesFile); on top of that each " +
 	"server's catalog is built the way the gateway builds it at startup, and it is a " +
-	"problem when the spec (or tools.file) cannot be loaded, or a " +
+	"problem when the spec (or tools.file) cannot be loaded, the base URL cannot be " +
+	"resolved (the gateway refuses to start then), or a " +
 	"tools.operationOverrides entry matches no operation in the spec. The gateway itself " +
 	"only logs a warning for such an entry. A server with tools.file configured is checked " +
 	"against that file; pass --from-spec to check against the live spec instead."
@@ -76,6 +78,10 @@ func validateOpenAPIServer(ctx context.Context, srv *config.Server, fromSpec boo
 		return []string{err.Error()}
 	}
 	var problems []string
+	// ゲートウェイは baseURL を解決できないカタログでは起動しないので、同じ判定で検査する。
+	if err := mcpsrv.CheckCatalogBaseURL(registry); err != nil {
+		problems = append(problems, err.Error())
+	}
 	for _, u := range registry.UnmatchedOperationOverrides() {
 		problem := fmt.Sprintf(
 			"tools.operationOverrides: operationId %q matches no operation in the spec",

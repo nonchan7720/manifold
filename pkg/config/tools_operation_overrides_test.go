@@ -303,3 +303,58 @@ mcpServers:
 		require.ErrorContains(t, err, "is only supported in OpenAPI mode")
 	})
 }
+
+func TestReadOperationOverridesFile_YAMLDocuments(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:    "single document",
+			content: "operationOverrides: [{operationId: a, summary: A}]\n",
+			want:    []string{"a"},
+		},
+		{
+			name:    "leading document marker",
+			content: "---\noperationOverrides: [{operationId: a, summary: A}]\n",
+			want:    []string{"a"},
+		},
+		{
+			name:    "trailing document marker",
+			content: "operationOverrides: [{operationId: a, summary: A}]\n---\n",
+			want:    []string{"a"},
+		},
+		{
+			name:    "empty file",
+			content: "",
+		},
+		{
+			// 2 つ目の文書を黙って捨てると、そこに書いた上書きが消えるのでエラーにする。
+			name: "second document",
+			content: "operationOverrides: [{operationId: a, summary: A}]\n---\n" +
+				"operationOverrides: [{operationId: b, summary: B}]\n",
+			wantErr: "found more than one YAML document",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readOperationOverridesFile(writeOperationOverridesFile(t, tt.content))
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			ids := make([]string, 0, len(got))
+			for _, o := range got {
+				ids = append(ids, o.OperationID)
+			}
+			if len(tt.want) == 0 {
+				require.Empty(t, ids)
+				return
+			}
+			require.Equal(t, tt.want, ids)
+		})
+	}
+}

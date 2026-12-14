@@ -976,7 +976,7 @@ func TestCheckCatalogBaseURL(t *testing.T) {
 	} {
 		r := NewMCPToolRegistry()
 		r.setBaseURL(baseURL)
-		err := checkCatalogBaseURL(r)
+		err := CheckCatalogBaseURL(r)
 		if wantErr {
 			require.ErrorIs(t, err, errBaseURLUnresolved, baseURL)
 		} else {

@@ -131,6 +131,7 @@ server "petstore": drift detected (generated/petstore.yaml)
 `manifold openapi validate` は、ゲートウェイを起動せずに設定の全 OpenAPI モードサーバーを検査し、問題があれば 0 以外の終了コードで終わります。設定の誤りを、本番のログの 1 行ではなく、それを持ち込んだ PR の失敗として検出できます。設定を読み込む時点で、設定自体の検証が行われます（スキーマの誤り、`tools.operationOverridesFile` の壊れた内容や未知のキー、同じ `operationId` の重複）。そのうえで、各サーバーのカタログをゲートウェイの起動時と同じ手順で作り、次のものを問題として報告します。
 
 - 読み込めない spec（または `tools.file`）や、埋め込まれた spec に対して古くなった `tools.file`。
+- 解決できない base URL（`baseURL` が無く、spec にも絶対 URL の `servers` が無い）。ゲートウェイはこの場合、起動を拒否します。
 - spec のどの operation にも当たらない `tools.operationOverrides` のエントリ。ゲートウェイはこれを警告ログに出すだけです。上流で operation が消えただけで、起動や [spec の再取得](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh)が止まらないようにするためです。`operationId` は大文字小文字を区別するので、spec の operationId と大文字小文字だけが違うエントリには、正しい表記の候補を添えます。
 
 ```text

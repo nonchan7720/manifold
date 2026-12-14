@@ -131,6 +131,7 @@ server "petstore": drift detected (generated/petstore.yaml)
 `manifold openapi validate` checks every OpenAPI-mode server in the config without starting the gateway, and exits non-zero when it finds a problem, so a mistake fails the PR that introduces it instead of surfacing as a log line in production. Loading the config already validates it (schema errors, a broken or unknown key in `tools.operationOverridesFile`, an `operationId` listed twice). On top of that, it builds each server's catalog the way the gateway does at startup and reports:
 
 - a spec (or `tools.file`) that cannot be loaded, or a `tools.file` that is stale against the spec embedded in it;
+- a base URL that cannot be resolved (no `baseURL` and no absolute `servers` entry in the spec), which the gateway refuses to start with;
 - a `tools.operationOverrides` entry that matches no operation in the spec. The gateway only logs a warning for these, so that an operation removed upstream does not stop it or a [spec refresh](openapi.md#refreshing-the-spec-periodically-gatewayspecrefresh). Because `operationId` is case-sensitive, an entry whose `operationId` differs from one in the spec only by case gets a suggestion.
 
 ```text

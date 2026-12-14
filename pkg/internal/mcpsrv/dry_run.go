@@ -73,6 +73,6 @@ func dryRunRegistry(registry *MCPToolRegistry) *DryRunReport {
 			report.Tools = append(report.Tools, d)
 		}
 	}
-	report.BaseURLErr = checkCatalogBaseURL(registry)
+	report.BaseURLErr = CheckCatalogBaseURL(registry)
 	return report
 }

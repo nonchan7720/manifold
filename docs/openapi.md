@@ -132,7 +132,7 @@ containers:
         readOnly: true
 ```
 
-- The file is read once when the config is loaded, so a change takes effect on the next restart, like any other config change. A missing or invalid file, or an unknown key in it, fails startup with an error naming the server and the file. The path is used as written (a relative path is resolved against the working directory, as for `tools.file`), and `${VAR}` is not expanded inside the file.
+- The file is read once when the config is loaded, so a change takes effect on the next restart, like any other config change. A missing or invalid file, an unknown key in it, or a second YAML document (`---`) fails startup with an error naming the server and the file. The path is used as written (a relative path is resolved against the working directory, as for `tools.file`), and `${VAR}` is not expanded inside the file.
 - The entries follow the rules above. The file's entries are added after the inline `operationOverrides`, and an `operationId` may appear only once across both. A server may use either or both.
 - Like the inline list, changing the file makes a `tools.file` stale when a tool description changes, and `manifold openapi generate` reads the file as well.
 
