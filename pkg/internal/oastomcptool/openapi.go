@@ -427,7 +427,7 @@ func mergeFormParameterBranches(
 		if !branch.isFile || branch.fileMixed {
 			res.mixed = true
 		}
-		res.addElem(ref.Value, branch)
+		res.addElem(ref.Value, branch, visited)
 		if discriminator == nil || discriminator.PropertyName == "" {
 			continue
 		}
@@ -467,7 +467,11 @@ type formBranches struct {
 // （配列のスキーマと、配列をとりうる oneOf / anyOf）、配列のスキーマで elem が無ければ
 // branch 自身（要素の情報は配列の formParameter に併合してある）。配列をとらないブランチは
 // 何もしない。
-func (b *formBranches) addElem(schema *openapi3.Schema, branch formParameter) {
+func (b *formBranches) addElem(
+	schema *openapi3.Schema,
+	branch formParameter,
+	visited *schemaWalk[*openapi3.Schema],
+) {
 	var elem formParameter
 	switch {
 	case branch.cut:
@@ -487,50 +491,105 @@ func (b *formBranches) addElem(schema *openapi3.Schema, branch formParameter) {
 		b.elemUnknown = true
 		return
 	}
-	b.elem = mergeElem(b.elem, &elem)
+	b.elem = mergeElem(b.elem, &elem, visited)
+	if b.elem.cut {
+		b.elemUnknown = true
+	}
 }
 
-// mergeElem は、配列の要素の formParameter（nil は無し）を併合する。
-func mergeElem(a, b *formParameter) *formParameter {
+// unknownElem は、配列の要素の formParameter が分からない（循環参照などで打ち切られた）ことを
+// 表す elem を返す。nil（配列をとらない）と区別して親の oneOf / anyOf へ伝え、nonFileItem
+// では使わない（その位置で併合したプロパティで扱う）。
+func unknownElem() *formParameter {
+	return &formParameter{cut: true}
+}
+
+// mergeElem は、配列の要素の formParameter（nil は無し）を併合する。併合の回数の上限
+// （visited.spendMerge）に達したら、結果を cut にする（要素は分からないものとして扱う）。
+func mergeElem(a, b *formParameter, visited *schemaWalk[*openapi3.Schema]) *formParameter {
 	switch {
 	case a == nil:
 		return b
 	case b == nil:
 		return a
+	case a.cut || b.cut:
+		return unknownElem()
 	}
-	merged := mergeFormParameter(*a, *b)
+	merged := mergeFormParameter(*a, *b, visited)
+	if visited.mergeExhausted() {
+		return unknownElem()
+	}
 	return &merged
 }
 
 // mergeFormParameter は、同じ位置に来うる 2 つの formParameter を併合する。どちらかが
 // ファイルならファイル入力とし、ファイル以外もとりうれば（片方がファイルでないか、fileMixed
 // なら）fileMixed にする。プロパティは和をとり、同じ名前は再帰的に併合する。配列の要素
-// （elem）も同じく併合する。判別子は a を優先する。a と b の map は書き換えない。
-func mergeFormParameter(a, b formParameter) formParameter {
+// （elem）も同じく併合する。a と b の map は書き換えない。
+//
+// 配列の formParameter は、要素の情報を parameters と elem の両方に持つので、素朴に再帰すると
+// 入れ子の配列の深さごとに仕事量が倍になる。外部から来る spec でツールの登録が終わらなく
+// ならないよう、併合の回数を visited.spendMerge で数え、上限に達したら打ち切る（呼び出し元の
+// mergeElem が結果を cut にする）。
+func mergeFormParameter(
+	a, b formParameter,
+	visited *schemaWalk[*openapi3.Schema],
+) formParameter {
+	if !visited.spendMerge() {
+		return *unknownElem()
+	}
 	merged := formParameter{
-		isFile:                a.isFile || b.isFile,
-		cut:                   a.cut || b.cut,
-		originalName:          a.originalName,
-		parameters:            make(formParameters, len(a.parameters)+len(b.parameters)),
-		discriminatorProperty: a.discriminatorProperty,
-		discriminatorBranches: a.discriminatorBranches,
-		elem:                  mergeElem(a.elem, b.elem),
+		isFile:       a.isFile || b.isFile,
+		cut:          a.cut || b.cut,
+		originalName: a.originalName,
+		parameters:   mergeFormParameterMaps(a.parameters, b.parameters, visited),
+		elem:         mergeElem(a.elem, b.elem, visited),
 	}
 	merged.fileMixed = merged.isFile &&
 		(!a.isFile || !b.isFile || a.fileMixed || b.fileMixed)
 	if merged.originalName == "" {
 		merged.originalName = b.originalName
 	}
-	if merged.discriminatorProperty == "" {
+	// 判別子: 片方にしか無ければそれを使う。同じプロパティなら、判別子の値ごとにブランチの
+	// プロパティを併合する。違うプロパティなら、値からどちらの判別子で選ぶか決められないので
+	// 使わない（併合したプロパティで扱う）。
+	switch {
+	case b.discriminatorProperty == "":
+		merged.discriminatorProperty = a.discriminatorProperty
+		merged.discriminatorBranches = a.discriminatorBranches
+	case a.discriminatorProperty == "":
 		merged.discriminatorProperty = b.discriminatorProperty
 		merged.discriminatorBranches = b.discriminatorBranches
-	}
-	maps.Copy(merged.parameters, a.parameters)
-	for name, param := range b.parameters {
-		if prev, ok := merged.parameters[name]; ok {
-			param = mergeFormParameter(prev, param)
+	case a.discriminatorProperty == b.discriminatorProperty:
+		merged.discriminatorProperty = a.discriminatorProperty
+		merged.discriminatorBranches = make(
+			map[string]formParameters,
+			len(a.discriminatorBranches)+len(b.discriminatorBranches),
+		)
+		maps.Copy(merged.discriminatorBranches, a.discriminatorBranches)
+		for key, params := range b.discriminatorBranches {
+			if prev, ok := merged.discriminatorBranches[key]; ok {
+				params = mergeFormParameterMaps(prev, params, visited)
+			}
+			merged.discriminatorBranches[key] = params
 		}
-		merged.parameters[name] = param
+	}
+	return merged
+}
+
+// mergeFormParameterMaps は、プロパティの formParameters の和をとる。同じ名前は
+// mergeFormParameter で併合する。a と b は書き換えない。
+func mergeFormParameterMaps(
+	a, b formParameters,
+	visited *schemaWalk[*openapi3.Schema],
+) formParameters {
+	merged := make(formParameters, len(a)+len(b))
+	maps.Copy(merged, a)
+	for name, param := range b {
+		if prev, ok := merged[name]; ok {
+			param = mergeFormParameter(prev, param, visited)
+		}
+		merged[name] = param
 	}
 	return merged
 }
@@ -588,8 +647,10 @@ func newFormParameterVisited(
 	// 中のファイルの判定と、各ブランチの要素のプロパティを両方保つ）。ファイル入力でない位置でも
 	// 記録しておき、この位置をブランチに持つ oneOf / anyOf へ引き継ぐ。要素のどこかが打ち切られて
 	// いれば使わない（nonFileItem で、この位置で併合したプロパティで扱う）。
-	if !oneOf.elemUnknown && !anyOf.elemUnknown {
-		fp.elem = mergeElem(oneOf.elem, anyOf.elem)
+	if oneOf.elemUnknown || anyOf.elemUnknown {
+		fp.elem = unknownElem()
+	} else {
+		fp.elem = mergeElem(oneOf.elem, anyOf.elem, visited)
 	}
 	switch {
 	case oneOf.discBranches != nil:

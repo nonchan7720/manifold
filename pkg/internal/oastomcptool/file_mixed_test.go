@@ -699,6 +699,162 @@ func TestCreateToolFunction_FormURLEncoded_IndirectAndMultipleArrayBranches(t *t
 	}
 }
 
+// postJSONValue は、body.value に value を渡して JSON ボディの value を返す。
+func postJSONValue(t *testing.T, schema *openapi3.Schema, value any) any {
+	t.Helper()
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"value": {Value: schema}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{"value": value},
+	})
+	require.NoError(t, err)
+	return captured["value"]
+}
+
+// 配列の要素が判別子つきの oneOf のブランチが複数あれば、同じ判別子の値のブランチの
+// プロパティも併合して扱う（先頭のブランチの判別子だけで扱わない）。
+func TestCreateToolFunction_JSONBody_ArrayBranchesWithSameDiscriminator(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	cat := func(prop string) *openapi3.Schema {
+		return &openapi3.Schema{
+			Type: &openapi3.Types{"object"},
+			Properties: openapi3.Schemas{
+				"kind": {
+					Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Enum: []any{"cat"}},
+				},
+				prop: {Value: file},
+			},
+		}
+	}
+	pets := func(prop string) *openapi3.Schema {
+		return &openapi3.Schema{
+			Type: &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+				OneOf:         openapi3.SchemaRefs{{Value: cat(prop)}},
+				Discriminator: &openapi3.Discriminator{PropertyName: "kind"},
+			}},
+		}
+	}
+	schema := &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file}, {Value: pets("a")}, {Value: pets("c")},
+	}}
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	got := postJSONValue(t, schema, []any{
+		map[string]any{"kind": "cat", "a": map[string]any{"text": "hello"}},
+		map[string]any{"kind": "cat", "c": map[string]any{"text": "hello"}},
+	})
+	require.Equal(t, []any{
+		map[string]any{"kind": "cat", "a": hello},
+		map[string]any{"kind": "cat", "c": hello},
+	}, got)
+}
+
+// 配列の要素が循環参照で打ち切られたブランチを持つ oneOf / anyOf を、さらにブランチに持つ
+// 位置では、別の配列のブランチの要素だけで扱わず、この位置で併合したプロパティで扱う。
+func TestCreateToolFunction_JSONBody_UnknownElemPropagatesToParent(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	withDoc := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"doc": {Value: file}},
+	}
+	withB := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"b": {Value: file}},
+	}
+	recursive := &openapi3.Schema{}
+	recursive.AnyOf = openapi3.SchemaRefs{
+		{Value: file},
+		{Value: withDoc},
+		{Value: &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: recursive},
+		}},
+	}
+	schema := &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file},
+		{Value: recursive},
+		{Value: &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: withB},
+		}},
+	}}
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	got := postJSONValue(t, schema, []any{
+		map[string]any{"doc": map[string]any{"text": "hello"}},
+		map[string]any{"b": map[string]any{"text": "hello"}},
+	})
+	require.Equal(t, []any{map[string]any{"doc": hello}, map[string]any{"b": hello}}, got)
+}
+
+// nestedChildArrays は、D0 = object{doc: file}、D(n+1) = object{child: array[D(n)]} の
+// D(depth) を返す。
+func nestedChildArrays(depth int) *openapi3.Schema {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	d := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"doc": {Value: file}},
+	}
+	for range depth {
+		d = &openapi3.Schema{
+			Type: &openapi3.Types{"object"},
+			Properties: openapi3.Schemas{"child": {Value: &openapi3.Schema{
+				Type:  &openapi3.Types{"array"},
+				Items: &openapi3.SchemaRef{Value: d},
+			}}},
+		}
+	}
+	return d
+}
+
+// 配列のブランチの要素を併合する処理は、入れ子の配列が深くても指数的に増えない
+// （要素の情報は配列の parameters と elem の両方にあり、素朴に再帰すると深さごとに倍になる）。
+func TestNewFormParameter_MergeElemIsBounded(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	arrayOf := func(s *openapi3.Schema) *openapi3.Schema {
+		return &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: s},
+		}
+	}
+	deep := nestedChildArrays(40)
+	schema := &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file}, {Value: arrayOf(deep)}, {Value: arrayOf(deep)},
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		newFormParameter(schema)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("merging the array branches' elements did not finish")
+	}
+
+	// 浅い入れ子では、併合しても入れ子の中のファイルを解決する。
+	shallow := nestedChildArrays(2)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	got := postJSONValue(t, &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file}, {Value: arrayOf(shallow)}, {Value: arrayOf(shallow)},
+	}}, []any{map[string]any{"child": []any{map[string]any{"child": []any{
+		map[string]any{"doc": map[string]any{"text": "hello"}},
+	}}}}})
+	require.Equal(t, []any{map[string]any{"child": []any{map[string]any{"child": []any{
+		map[string]any{"doc": hello},
+	}}}}}, got)
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }

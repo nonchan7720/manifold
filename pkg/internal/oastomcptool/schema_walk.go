@@ -22,6 +22,9 @@ type schemaWalk[S comparable] struct {
 	budget int
 	// limit は、上限に達したことを記録する先（nil なら記録しない）。
 	limit *walkLimit
+	// merges は、あと何回 formParameter を併合してよいか（mergeFormParameter を参照）。
+	// 展開数（budget）とは別に数え、併合が多くても、どこまで展開するかは変えない。
+	merges int
 }
 
 // walkLimit は、1 つの処理（ツール 1 つの入力スキーマの組み立てなど）が作る schemaWalk の
@@ -43,7 +46,12 @@ func newSchemaWalk[S comparable]() *schemaWalk[S] {
 
 // newSchemaWalkWithLimit は、上限に達したことを limit に記録する schemaWalk を返す。
 func newSchemaWalkWithLimit[S comparable](limit *walkLimit) *schemaWalk[S] {
-	return &schemaWalk[S]{onPath: map[S]bool{}, budget: maxSchemaWalkNodes, limit: limit}
+	return &schemaWalk[S]{
+		onPath: map[S]bool{},
+		budget: maxSchemaWalkNodes,
+		limit:  limit,
+		merges: maxSchemaWalkNodes,
+	}
 }
 
 // enter は s を展開してよいかを返す。s が経路上にある（循環参照）か、上限に達していれば false。
@@ -70,6 +78,20 @@ func (w *schemaWalk[S]) spend() bool {
 	}
 	w.budget--
 	return true
+}
+
+// spendMerge は、formParameter の併合 1 回分を上限から引く。上限に達していれば false。
+func (w *schemaWalk[S]) spendMerge() bool {
+	if w.merges <= 0 {
+		return false
+	}
+	w.merges--
+	return true
+}
+
+// mergeExhausted は、併合の回数の上限に達したかどうかを返す。
+func (w *schemaWalk[S]) mergeExhausted() bool {
+	return w.merges <= 0
 }
 
 func (w *schemaWalk[S]) leave(s S) {
