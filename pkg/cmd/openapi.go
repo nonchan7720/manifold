@@ -192,6 +192,7 @@ func buildServerRegistry(
 		return mcpsrv.RegisterOpenAPI(
 			ctx, srv.Spec, srv.BaseURL, srv.ExtraHeaders,
 			mcpsrv.WithGeneratedToolsFile(file), mcpsrv.WithToolsConfig(srv.Tools),
+			mcpsrv.WithServerName(srv.Name),
 		)
 	}
 	if srv.Spec == "" {
@@ -203,7 +204,7 @@ func buildServerRegistry(
 	}
 	return mcpsrv.BuildCatalog(
 		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
-		mcpsrv.WithToolsConfig(srv.Tools),
+		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
 	)
 }
 
@@ -433,7 +434,7 @@ func buildGeneratedCatalog(
 
 	registry, err := mcpsrv.BuildCatalog(
 		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
-		mcpsrv.WithToolsConfig(srv.Tools),
+		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
 	)
 	if err != nil {
 		return nil, err

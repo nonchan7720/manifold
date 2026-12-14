@@ -15,6 +15,8 @@ type registerOpenAPIOption struct {
 	// operationOverrides は tools.operationOverrides。operationId ごとに spec の
 	// summary / description を差し替えてからツールを作る。
 	operationOverrides []config.OperationOverride
+	// serverName はログに書くサーバー名（mcpServers のキー）。空なら書かない。
+	serverName string
 	// resultFilter は tools.resultFilter。有効なら、対象のツールに結果の JSON の
 	// フィールド一覧を持たせる（WithResultFilter）。
 	resultFilter *config.ResultFilterConfig
@@ -66,6 +68,14 @@ func WithToolsConfig(cfg *config.ToolsConfig) RegisterOpenAPIOption {
 		}
 		opt.excludeTools = cfg.Exclude
 		opt.operationOverrides = cfg.OperationOverrides
+	}
+}
+
+// WithServerName は、カタログの構築中に出すログ（どの operation にも当たらない
+// tools.operationOverrides の警告など）にサーバー名を書く。
+func WithServerName(name string) RegisterOpenAPIOption {
+	return func(opt *registerOpenAPIOption) {
+		opt.serverName = name
 	}
 }
 

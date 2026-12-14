@@ -136,6 +136,7 @@ func (s *MCPServer) registerOpenAPIServer(
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(register, toolInfos)
+		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 	}
 	s.openAPIStates[name] = state
 	return nil
@@ -408,6 +409,7 @@ func registerOpenAPIOptions(server *config.Server) []RegisterOpenAPIOption {
 		WithTokenExchange(server.TokenExchange),
 		WithGoogleServiceAccount(server.GoogleServiceAccount),
 		WithToolsConfig(server.Tools),
+		WithServerName(server.Name),
 	}
 	if server.Tools != nil {
 		opts = append(opts, WithResultFilter(server.Tools.ResultFilter))

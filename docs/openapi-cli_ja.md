@@ -149,6 +149,34 @@ error: openapi validate: 1 of 2 server(s) have problems
   run: manifold openapi validate -c config
 ```
 
+### CI から spec に届かない場合
+
+`validate` はゲートウェイと同じように `spec` を取得します。そのため、内部向けの URL で配信している spec は、その URL へ経路の無い CI のランナーからは検査できません。その場合は、URL に届く場所で実行してください。Kubernetes なら、ゲートウェイの Pod の init container で実行するのがいちばん手軽です。ゲートウェイと同じイメージ（`ENTRYPOINT` が無いので、`command` でそのまま CLI を実行できます）、同じ設定、同じネットワークで検査できます。失敗すると新しい Pod が起動しないので、ローリングアップデートはそこで止まり、古い Pod が提供を続けます。
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: validate-config
+          image: ghcr.io/nonchan7720/manifold:<version>   # ゲートウェイと同じイメージ
+          # -c はゲートウェイと同じく、作業ディレクトリから探す設定名
+          workingDir: /etc/manifold
+          command: ["manifold", "openapi", "validate", "-c", "config"]
+          envFrom:                                        # 設定の ${VAR} が参照するもの
+            - secretRef:
+                name: manifold-env
+          volumeMounts:                                   # ゲートウェイの設定、上書きのファイルなど
+            - name: config
+              mountPath: /etc/manifold
+              readOnly: true
+      containers:
+        - name: manifold
+          # ...
+```
+
+この方法で検出できるのは、PR の段階ではなくデプロイの段階です。PR の段階で検出したい場合は、URL に届く self-hosted の CI ランナーで実行するか、`tools.file` を使います（`tools.file` に埋め込まれた spec に対して、ネットワーク無しで検査できます）。どの方法でも、デプロイ後に上流で operation が消えたことは検出できません。それには、ゲージ [`manifold.openapi.operation_overrides.unmatched`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) でアラートを出してください。
+
 ## 単一の spec ファイルの検証（`openapi dry-run`）
 
 `manifold openapi dry-run <file>` は、OpenAPI 3.x / Swagger 2.x のファイル 1 つを読み込めるかどうかを、設定ファイルなし・ゲートウェイを起動せずに検証します。ゲートウェイが起動時に行うのと同じ手順（spec の解析、`$ref` の解決、MCP ツールの組み立て、各ツールの MCP サーバーへの登録）を実行しますが、API へのリクエストは送りません。

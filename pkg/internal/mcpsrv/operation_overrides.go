@@ -91,10 +91,17 @@ func (o *operationDocsOverrider) unmatched() []UnmatchedOperationOverride {
 
 // warnUnmatchedOperationOverrides は、当たらなかった上書きを警告する。ゲートウェイは
 // これで起動を止めない（上流の spec から operation が消えただけで止まらないように）。
-// CI で失敗させたいときは "manifold openapi validate" を使う。
-func warnUnmatchedOperationOverrides(ctx context.Context, unmatched []UnmatchedOperationOverride) {
+// CI で失敗させたいときは "manifold openapi validate" を使う。起動後の変化は
+// manifold.openapi.operation_overrides.unmatched（recordUnmatchedOperationOverrides）で追える。
+func warnUnmatchedOperationOverrides(
+	ctx context.Context, serverName string, unmatched []UnmatchedOperationOverride,
+) {
 	for _, u := range unmatched {
-		attrs := []any{slog.String("operationId", u.OperationID)}
+		attrs := make([]any, 0, 3)
+		if serverName != "" {
+			attrs = append(attrs, slog.String("server", serverName))
+		}
+		attrs = append(attrs, slog.String("operationId", u.OperationID))
 		if u.Suggestion != "" {
 			attrs = append(attrs, slog.String("didYouMean", u.Suggestion))
 		}

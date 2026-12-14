@@ -221,3 +221,20 @@ func TestGeneratedToolsFile_OperationOverrides_RoundTrip(t *testing.T) {
 	)
 	require.ErrorContains(t, err, `tool "getwidget" description differs`)
 }
+
+func TestRegisterOpenAPI_OperationOverrides_WarningNamesServer(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(
+		slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	)
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	_, err := RegisterOpenAPI(t.Context(), "fixtures/petstore_oas.json", "", nil,
+		WithServerName("petstore"),
+		operationOverrides(config.OperationOverride{OperationID: "missing", Summary: new("x")}),
+	)
+	require.NoError(t, err)
+	// 複数のサーバーがあってもどのサーバーの設定か分かるよう、サーバー名を書く。
+	require.Contains(t, logs.String(), "server=petstore operationId=missing")
+}

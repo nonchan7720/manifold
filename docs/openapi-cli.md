@@ -149,6 +149,34 @@ A server with `tools.file` is checked against the spec embedded in that file, wh
   run: manifold openapi validate -c config
 ```
 
+### When CI cannot reach the spec
+
+`validate` fetches `spec` like the gateway does, so a spec served from an internal URL cannot be checked from a CI runner that has no route to it. Run it where the URL is reachable instead. On Kubernetes, the simplest place is an init container of the gateway's own Pod: it uses the same image (which has no `ENTRYPOINT`, so `command` runs the CLI directly), the same config and the same network as the gateway, and a failure keeps the new Pod from starting, so a rolling update stops while the old Pods keep serving.
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: validate-config
+          image: ghcr.io/nonchan7720/manifold:<version>   # the gateway's image
+          # -c takes a config name looked up in the working directory, as for the gateway
+          workingDir: /etc/manifold
+          command: ["manifold", "openapi", "validate", "-c", "config"]
+          envFrom:                                        # whatever the config expands with ${VAR}
+            - secretRef:
+                name: manifold-env
+          volumeMounts:                                   # the gateway's config, overrides file, ...
+            - name: config
+              mountPath: /etc/manifold
+              readOnly: true
+      containers:
+        - name: manifold
+          # ...
+```
+
+This catches a mistake at deploy time rather than in the PR. A self-hosted CI runner with access to the URL, or a `tools.file` (validated offline against the spec embedded in it), catches it in the PR. Neither can see an operation removed upstream after deployment: for that, alert on the [`manifold.openapi.operation_overrides.unmatched`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides) gauge.
+
 ## Checking a single spec file (`openapi dry-run`)
 
 `manifold openapi dry-run <file>` checks whether one OpenAPI 3.x / Swagger 2.x file can be loaded, without a config file and without starting the gateway. It runs the same steps the gateway runs at startup — parse the spec, resolve `$ref`s, build the MCP tools and register each one on an MCP server — but sends no request to the API.

@@ -211,7 +211,7 @@ func BuildCatalog(
 		b.register(ctx, register, op)
 	}
 	unmatched := b.docs.unmatched()
-	warnUnmatchedOperationOverrides(ctx, unmatched)
+	warnUnmatchedOperationOverrides(ctx, opt.serverName, unmatched)
 	register.setUnmatchedOperationOverrides(unmatched)
 	return register, nil
 }
