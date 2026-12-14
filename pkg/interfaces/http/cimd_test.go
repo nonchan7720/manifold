@@ -274,6 +274,10 @@ func TestCIMDCacheTTL(t *testing.T) {
 		{"max-age zero", "max-age=0", time.Hour, 0},
 		{"unparsable", "public", time.Hour, time.Hour},
 		{"no-store", "no-store", time.Hour, 0},
+		{"no-store after max-age", "max-age=60, no-store", time.Hour, 0},
+		{"no-cache after max-age", "max-age=60, no-cache", time.Hour, 0},
+		{"no-store before max-age", "no-store, max-age=60", time.Hour, 0},
+		{"shortest max-age wins", "max-age=600, max-age=60", time.Hour, time.Minute},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

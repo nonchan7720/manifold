@@ -19,7 +19,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/internal/api"
-	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 	oasyaml "github.com/oasdiff/yaml"
 )
 
@@ -195,32 +194,6 @@ func swaggerSchemaToV3(
 		}
 	}
 	return dst
-}
-
-// schemaContainsBinary は schema 配下（properties / items / allOf、循環は打ち切り）に
-// format: binary のリーフが 1 つでもあるかを返す。
-func schemaContainsBinary(schema *openapi3.Schema, visited map[*openapi3.Schema]bool) bool {
-	if schema == nil || visited[schema] {
-		return false
-	}
-	visited[schema] = true
-	if schema.Format == "binary" {
-		return true
-	}
-	if schema.Items != nil && schemaContainsBinary(schema.Items.Value, visited) {
-		return true
-	}
-	for _, p := range schema.Properties {
-		if p != nil && schemaContainsBinary(p.Value, visited) {
-			return true
-		}
-	}
-	for _, a := range schema.AllOf {
-		if a != nil && schemaContainsBinary(a.Value, visited) {
-			return true
-		}
-	}
-	return false
 }
 
 // swaggerBodyV3Schema は in: body パラメータのスキーマを openapi3.Schema へ変換して返す。
@@ -591,12 +564,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
-		effective_headers := map[string]string{}
-		maps.Copy(effective_headers, headers)
-		override_auth := contexts.FromRequestAuthHeader(ctx)
-		if override_auth != "" {
-			effective_headers["Authorization"] = "Bearer " + override_auth
-		}
+		effective_headers := buildEffectiveHeaders(ctx, headers)
 
 		_url := base_url + path
 

@@ -81,6 +81,24 @@ func TestBedrockExtractor_DocumentUsesNeutralName(t *testing.T) {
 	require.Equal(t, "document", aws.ToString(doc.Name))
 }
 
+func TestBedrockExtractor_TemperatureOmittedForAnthropicModels(t *testing.T) {
+	cases := map[string]bool{
+		"amazon.nova-pro-v1:0":                                                  true,
+		"us.anthropic.claude-opus-5-5":                                          false,
+		"global.anthropic.claude-fable-5-2":                                     false,
+		"arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5": false,
+	}
+	for model, wantTemperature := range cases {
+		t.Run(model, func(t *testing.T) {
+			f := &fakeConverser{out: converseText(types.StopReasonEndTurn, "x")}
+			_, err := New(f, model, 100).Extract(t.Context(),
+				extract.SourceFile{MIMEType: "image/png", Data: []byte("img")})
+			require.NoError(t, err)
+			require.Equal(t, wantTemperature, f.input.InferenceConfig.Temperature != nil)
+		})
+	}
+}
+
 func TestBedrockExtractor_Failures(t *testing.T) {
 	file := extract.SourceFile{MIMEType: "image/png", Data: []byte("img")}
 	t.Run("truncated", func(t *testing.T) {

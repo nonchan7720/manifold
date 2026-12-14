@@ -69,7 +69,7 @@ guardrail:
     enabled: true
 ```
 
-`manifold-guardrail` は Manifold 本体とは別の Go モジュール（[`guardrails/`](../guardrails)）で、別のバイナリ・別のイメージです。LLM や OCR の SDK の依存を本体に持ち込まないために分けており、バージョンも本体とは独立しています（現在は実験的な 0.x）。LiteLLM のガードレールとしても単体で使えます。書き起こしの方法、フラグ、注意点は [`guardrails/README_ja.md`](../guardrails/README_ja.md) を参照してください。
+`manifold-guardrail` は Manifold 本体とは別の Go モジュール（[`guardrails/`](../guardrails)）で、別のバイナリ・別のイメージです。LLM や OCR の SDK の依存を本体に持ち込まないために分けており、バージョンも本体とは独立しています（現在は実験的。バージョンは 1.x ですが、安定版ではありません）。LiteLLM のガードレールとしても単体で使えます。書き起こしの方法、フラグ、注意点は [`guardrails/README_ja.md`](../guardrails/README_ja.md) を参照してください。
 
 ## 設定リファレンス
 

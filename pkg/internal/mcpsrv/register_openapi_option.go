@@ -15,6 +15,11 @@ type registerOpenAPIOption struct {
 	// toolsCfg is the whole tools config. Skills read include / overrides
 	// from it to render {{tool "..."}} into the exposed tool name.
 	toolsCfg *config.ToolsConfig
+	// operationOverrides は tools.operationOverrides。operationId ごとに spec の
+	// summary / description を差し替えてからツールを作る。
+	operationOverrides []config.OperationOverride
+	// serverName はログに書くサーバー名（mcpServers のキー）。空なら書かない。
+	serverName string
 	// resultFilter は tools.resultFilter。有効なら、対象のツールに結果の JSON の
 	// フィールド一覧を持たせる（WithResultFilter）。
 	resultFilter *config.ResultFilterConfig
@@ -55,10 +60,12 @@ func WithGeneratedToolsFile(path string) RegisterOpenAPIOption {
 }
 
 // WithToolsConfig applies the catalog-building part of a server's tools
-// config: tools.exclude, so excluded operations are never turned into tools.
-// include / overrides are not applied to the tools here; they run when the
-// tool list is served. Skills do read them, to render {{tool "..."}} into the
-// name the tool is exposed under. A nil cfg is a no-op.
+// config: tools.exclude, so excluded operations are never turned into tools,
+// and tools.operationOverrides, so an operation's summary / description are
+// replaced before its tool is built. include / overrides are not applied to
+// the tools here; they run when the tool list is served. Skills do read them,
+// to render {{tool "..."}} into the name the tool is exposed under. A nil cfg
+// is a no-op.
 func WithToolsConfig(cfg *config.ToolsConfig) RegisterOpenAPIOption {
 	return func(opt *registerOpenAPIOption) {
 		if cfg == nil {
@@ -66,6 +73,15 @@ func WithToolsConfig(cfg *config.ToolsConfig) RegisterOpenAPIOption {
 		}
 		opt.excludeTools = cfg.Exclude
 		opt.toolsCfg = cfg
+		opt.operationOverrides = cfg.OperationOverrides
+	}
+}
+
+// WithServerName は、カタログの構築中に出すログ（どの operation にも当たらない
+// tools.operationOverrides の警告など）にサーバー名を書く。
+func WithServerName(name string) RegisterOpenAPIOption {
+	return func(opt *registerOpenAPIOption) {
+		opt.serverName = name
 	}
 }
 

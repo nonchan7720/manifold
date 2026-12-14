@@ -30,7 +30,7 @@ func CustomTransport() *http.Transport {
 	return customTransport.Clone()
 }
 
-func OTELTransport() *otelhttp.Transport {
+func OTELTransport() http.RoundTripper {
 	return otelhttp.NewTransport(CustomTransport())
 }
 

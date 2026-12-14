@@ -490,6 +490,36 @@ func TestCreateToolFunction_AuthOverrideFromContext(t *testing.T) {
 	require.NotEmpty(t, result)
 }
 
+func TestCreateToolFunction_AuthOverrideFromContext_LowercaseConfigKey(t *testing.T) {
+	var capturedAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedAuth = append(capturedAuth, r.Header.Values("Authorization")...)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	// viper は設定のキーを小文字にして読み込むため、headers.Authorization は
+	// "authorization" として渡ってくる。
+	op := &openapi3.Operation{}
+	fn := CreateToolFunction(http.DefaultClient,
+		"/resource", "get", op, srv.URL, map[string]string{
+			"authorization": "Bearer static-token",
+		}, false)
+
+	ctx := contexts.ToRequestAuthHeader(context.Background(), "override-token")
+	// map の走査順に依存していないことを確かめるため、何度か呼ぶ。
+	const calls = 20
+	for range calls {
+		_, _, err := fn(ctx, map[string]any{})
+		require.NoError(t, err)
+	}
+	require.Len(t, capturedAuth, calls)
+	for _, got := range capturedAuth {
+		require.Equal(t, "Bearer override-token", got)
+	}
+}
+
 func TestCreateToolFunction_HTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

@@ -69,7 +69,7 @@ guardrail:
     enabled: true
 ```
 
-`manifold-guardrail` is a Go module of its own ([`guardrails/`](../guardrails)), separate from Manifold: a different binary and a different image. It is split off so that the dependencies of the LLM and OCR SDKs stay out of the gateway, and it is versioned independently (currently an experimental 0.x). It also works on its own as a LiteLLM guardrail. See [`guardrails/README.md`](../guardrails/README.md) for the transcription methods, the flags and the caveats.
+`manifold-guardrail` is a Go module of its own ([`guardrails/`](../guardrails)), separate from Manifold: a different binary and a different image. It is split off so that the dependencies of the LLM and OCR SDKs stay out of the gateway, and it is versioned independently (currently experimental: the version number is 1.x, but it is not a stable release). It also works on its own as a LiteLLM guardrail. See [`guardrails/README.md`](../guardrails/README.md) for the transcription methods, the flags and the caveats.
 
 ## Configuration reference
 

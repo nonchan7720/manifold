@@ -51,7 +51,7 @@ The address filter refuses to connect to loopback, link-local (which includes th
 - It checks an address when the gateway opens a connection to it. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since. A fetch that reuses a connection kept open from an earlier fetch (an idle connection is kept for up to 45 seconds) is sent to the address checked back then, without a new DNS lookup or check.
 - When `HTTPS_PROXY` applies to the host, the gateway connects to the proxy: only the proxy's address is checked, and the proxy decides whether the host is reachable.
 
-A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching, with one limitation: directives are read in order, so a `max-age` shorter than `cacheTTL` that precedes `no-store` / `no-cache` in the same header (`max-age=60, no-store`) is applied instead. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
+A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching wherever it appears in the header. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
 
 `private_key_jwt` and `jwks_uri` are not supported.
 

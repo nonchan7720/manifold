@@ -158,6 +158,8 @@ allow if {
 | `tools.file`    | string            | 生成物ファイルのパス（[`mcpServers.<name>.tools`](openapi-cli_ja.md#生成物ファイルtoolsfile) 参照）。設定すると、ゲートウェイは `spec` を取得せずこのファイルから起動する |
 | `tools.include` / `tools.exclude` | []string | 公開するツールを選ぶ glob パターン。OpenAPI / Swagger のサーバーでは `exclude` は `operationId` にも照合され、一致した operation はカタログ自体から外れる（[公開するツールの選択](tool-selection_ja.md) 参照） |
 | `tools.overrides` | map[string]object | ツールごと（元の名前）の `name`・`description`。`tool` で元のツール名を明示することもできる。キーは設定ファイルに書いた大文字小文字のまま扱うので、`getPetById:` はツール `getPetById` に一致する（大文字小文字だけが異なるキーはエラー） |
+| `tools.operationOverrides` | []object | OpenAPI モードのみ。operation ごとの `operationId`（大文字小文字を区別して完全一致）と、spec の値を置き換える `summary` / `description`（`""` で消す）。カタログの構築時に当てるので、`tools.file` が無くても使える。`tools.operationOverridesFile` で別ファイルに分けることもできる（[operation の summary と description の上書き](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) 参照） |
+| `tools.operationOverridesFile` | string | OpenAPI モードのみ。同じ形の `operationOverrides` のリストを書いた YAML / JSON ファイルのパス。起動時に読み、直接書いたエントリの後ろに足す。上書きが多いときに専用の ConfigMap に分けるために使う（[上書きを別ファイルに分ける](openapi_ja.md#上書きを別ファイルに分けるtoolsoperationoverridesfile) 参照） |
 | `agents`        | map[string]object | このサービスにぶら下げる A2A エージェント。スキルが `<agent>__<skill>` としてサービスのツールに加わる。`transport: reverse` では使えない（[`mcpServers.<name>.agents.<agent>`](a2a-agents_ja.md#mcpserversnameagentsagent) 参照） |
 | `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) 参照） |
 | `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi_ja.md#openapi-バックエンドの-promptsprompts) 参照） |

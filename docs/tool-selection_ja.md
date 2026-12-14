@@ -23,6 +23,8 @@ mcpServers:
 
 名前の照合は大文字と小文字を区別します。OpenAPI / Swagger サーバーでは、元のツール名は `operationId` を小文字にして空白を `_` に置き換えたものです（`findPetsByStatus` は `findpetsbystatus`）。そのため `include` と `overrides` は小文字で書きます。それ以外の種類のサーバーでは、バックエンドが返す名前がそのまま元のツール名になります。
 
+ツール名ではなく `operationId`（spec の表記のまま、大文字小文字を区別）で、OpenAPI の operation の `summary` / `description` を差し替えたい場合は、[`tools.operationOverrides`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) を参照してください。
+
 フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。公開するツールではなく、ツールが返す結果を絞りたい場合は、[ツールの結果を絞り込む](result-filter_ja.md)を参照してください。
 
 ## 絞り込みの動作

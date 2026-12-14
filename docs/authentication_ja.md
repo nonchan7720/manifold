@@ -26,13 +26,13 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 `oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します。
 
-`headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。MCP の `http` バックエンドと A2A エージェントでは優先順位が最も低く、上記の転送や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。
+`headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。優先順位は最も低く、上記の転送や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。
 
 - OAuth を使わない（検出もされず、`oauth2` も設定していない）MCP の `http` バックエンド
 - `oauth2` を設定していない A2A エージェント
 - A2A エージェントの Agent Card の取得（`authValue` が `Authorization` を付ける場合を除く）。このリクエストに適用されるのは `authValue` と `headers` だけです。そのため `oauth2` を設定したエージェントには、Agent Card の取得時は `headers` の値が、`message/send` では呼び出し元のトークンが届きます
 
-OpenAPI / Swagger バックエンドでは、`headers` に `Authorization` を書かないでください。バックエンドへの認証の設定が `Authorization` を付ける場合を除き、リクエストは呼び出し元のトークンと `headers` の値の両方から組み立てられ、どちらがバックエンドに届くかは決まっていません（リクエストごとに変わり得ます）。固定の資格情報を送るには [`authValue`](#静的ヘッダーauthvalue) を使います。
+OpenAPI / Swagger バックエンドには届きません。呼び出し元のトークンで置き換わり、`Authorization` を付けるバックエンドへの認証の設定があればそれで置き換わります。固定の資格情報を送るには [`authValue`](#静的ヘッダーauthvalue) を使います。
 
 ## バックエンドへの認証
 

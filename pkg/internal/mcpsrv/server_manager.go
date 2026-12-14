@@ -138,10 +138,11 @@ func (s *MCPServer) registerOpenAPIServer(
 		// A fetch failure above is transient (the refresh loop retries), but
 		// a catalog without a usable base URL is a configuration error: every
 		// tools/call would fail, so refuse to start rather than serve it.
-		if err := checkCatalogBaseURL(register); err != nil {
+		if err := CheckCatalogBaseURL(register); err != nil {
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(ctx, register, toolInfos)
+		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 		if fetchErr := register.SkillsFetchError(); fetchErr != nil {
 			// $ref のリモート取得の失敗は一時的だが、再試行の仕組みは specRefresh だけ。
 			// 無効（既定）のままなら、再起動するまでスキルは配信されない。
@@ -166,10 +167,11 @@ var errBaseURLUnresolved = errors.New(
 		"set mcpServers.<name>.baseURL",
 )
 
-// checkCatalogBaseURL returns errBaseURLUnresolved unless register's base
+// CheckCatalogBaseURL returns errBaseURLUnresolved unless register's base
 // URL is an absolute http(s) URL with a host (so "https:///api" or a bare
-// "http://" are rejected too).
-func checkCatalogBaseURL(register *MCPToolRegistry) error {
+// "http://" are rejected too). The gateway refuses to start a server whose
+// catalog fails it, and "manifold openapi validate" reports the same.
+func CheckCatalogBaseURL(register *MCPToolRegistry) error {
 	baseURL := register.BaseURL()
 	u, err := url.Parse(baseURL)
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
@@ -209,13 +211,15 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 				// skills/list は空の一覧を返す。
 				srvOpts.Capabilities.AddExtension(skills.Extension, map[string]any{})
 			}
-		case server.HasAgents():
-			// エージェントをぶら下げた OpenAPI モードのサーバー。Capabilities を
-			// 指定すると SDK は既定の広告（logging と、ツール登録時の
-			// tools.listChanged）を足さなくなる。spec リフレッシュが
-			// notifications/tools/list_changed を送るため、SDK の既定と同じ
-			// logging と listChanged: true を明示する。これで spec のツールが 0 個でも
-			// エージェントのツールを返せるよう tools capability も保証される。
+		default:
+			// OpenAPI モードのサーバー。Capabilities を省くと SDK はツールが
+			// 登録されているときだけ tools を広告するため、spec の取得に失敗して
+			// ツール 0 個で起動したサーバーは tools を広告しない。その状態で接続した
+			// クライアントからは tools を持たないサーバーに見え、spec リフレッシュで
+			// ツールが現れても再接続するまで使えないことがある。
+			// ツールの有無に関係なく、SDK の既定と同じ logging と
+			// tools.listChanged: true を明示する。エージェントをぶら下げた場合も、
+			// spec のツールが 0 個のままエージェントのツールを返せる。
 			srvOpts.Capabilities = &mcp.ServerCapabilities{
 				//nolint:staticcheck // SDK の既定の広告と揃えるため（logging は非推奨だが有効）
 				Logging: &mcp.LoggingCapabilities{},
@@ -224,16 +228,7 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 		}
 		if server.Prompts != nil {
 			// OpenAPI モードの prompts（mcpServers.<name>.prompts）。取得に
-			// 失敗していても prompts/list を呼べるよう常に広告する。Capabilities を
-			// 指定すると SDK は既定の広告を足さなくなるので、エージェントの場合と
-			// 同じく logging と tools も明示する。
-			if srvOpts.Capabilities == nil {
-				srvOpts.Capabilities = &mcp.ServerCapabilities{
-					//nolint:staticcheck // SDK の既定の広告と揃えるため（logging は非推奨だが有効）
-					Logging: &mcp.LoggingCapabilities{},
-					Tools:   &mcp.ToolCapabilities{ListChanged: true},
-				}
-			}
+			// 失敗していても prompts/list を呼べるよう常に広告する。
 			srvOpts.Capabilities.Prompts = &mcp.PromptCapabilities{}
 		}
 		srv := mcp.NewServer(
@@ -437,6 +432,7 @@ func registerOpenAPIOptions(server *config.Server) []RegisterOpenAPIOption {
 		WithTokenExchange(server.TokenExchange),
 		WithGoogleServiceAccount(server.GoogleServiceAccount),
 		WithToolsConfig(server.Tools),
+		WithServerName(server.Name),
 	}
 	if server.Tools != nil {
 		opts = append(opts, WithResultFilter(server.Tools.ResultFilter))

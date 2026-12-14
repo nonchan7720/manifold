@@ -492,8 +492,13 @@ func (g *ReverseGateway) registerPairingTool(
 		srv,
 		&mcp.Tool{
 			Name: createPairingCodeToolName,
-			Description: "Issue a short-lived pairing code so the user can link their browser " +
-				"extension to this session, making the app's WebMCP tools callable.",
+			Description: "Issue a one-time code that links the user's Manifold browser " +
+				"extension to this session. Once linked, the WebMCP tools of the app open " +
+				"in that browser's tab are listed and callable through this server. Call it " +
+				"when the user wants to use the app's tools and they are not listed yet. " +
+				"The result is an 8-digit code, valid for 5 minutes and usable once: show " +
+				"it to the user and ask them to enter it in the extension. Requesting " +
+				"another code within 30 seconds fails; wait and retry. Takes no arguments.",
 			InputSchema: map[string]any{"type": "object"},
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

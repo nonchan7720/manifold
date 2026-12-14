@@ -26,13 +26,13 @@ Discovery does not run on `tools/list` or `tools/call`. It runs when a client lo
 
 With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
 
-A header written under `headers` is a configured value, not the caller's token. On an MCP `http` backend and an A2A agent it has the lowest precedence: whenever the forwarding described above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one:
+A header written under `headers` is a configured value, not the caller's token, and it has the lowest precedence: whenever the forwarding described above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one:
 
 - an MCP `http` backend without OAuth (neither discovered nor configured with `oauth2`)
 - an A2A agent without `oauth2`
 - the Agent Card fetch of any A2A agent, unless `authValue` sets `Authorization`: only `authValue` and `headers` apply to that request, so an agent with `oauth2` receives the `headers` value when its card is fetched and the caller's token on `message/send`
 
-Do not write `Authorization` under `headers` on an OpenAPI / Swagger backend. Unless a backend authentication setting puts its own `Authorization` on the request, the request is built from both the caller's token and the `headers` value, and which of the two the backend receives is not defined: it can differ from one request to the next. To send a fixed credential, use [`authValue`](#static-header-authvalue).
+On an OpenAPI / Swagger backend it never does: the caller's token replaces it, and so does a backend authentication setting that sets `Authorization`. To send a fixed credential, use [`authValue`](#static-header-authvalue).
 
 ## Backend authentication
 

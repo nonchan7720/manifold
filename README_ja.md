@@ -127,7 +127,7 @@ curl http://localhost:9999/mcp/list
 | [サンプル集](examples/README_ja.md) | すぐに動かせる設定例 |
 | **バックエンド** | |
 | [OpenAPI / Swagger バックエンド](docs/openapi_ja.md) | REST API への接続、operation からツールへの変換規則、prompts、Skills over MCP（`x-mcp.skills`）、spec の定期的な再取得 |
-| [静的ツールカタログ](docs/openapi-cli_ja.md) | `manifold openapi tools` / `generate` / `dry-run` / `diff`、コミットしたファイルからの起動（`tools.file`）、CI でのチェック |
+| [静的ツールカタログ](docs/openapi-cli_ja.md) | `manifold openapi tools` / `generate` / `validate` / `dry-run` / `diff`、コミットしたファイルからの起動（`tools.file`）、CI でのチェック |
 | [MCP バックエンド](docs/mcp-backends_ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps、スキル |
 | [A2A エージェント](docs/a2a-agents_ja.md) | Agent Card のスキルをツールとして公開する、サービスにエージェントをぶら下げる |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway_ja.md) | ブラウザのタブが公開する WebMCP ツールを呼び出す（設計ドキュメント。[ブラウザ拡張](tools/extension/README_ja.md)も参照） |

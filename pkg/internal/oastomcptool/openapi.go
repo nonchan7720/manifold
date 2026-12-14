@@ -28,7 +28,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/api"
 	"github.com/nonchan7720/manifold/pkg/internal/client"
-	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 )
 
 type ToolFunc func(ctx context.Context, input map[string]any) (body []byte, contentType string, _ error)
@@ -2017,12 +2016,7 @@ func CreateToolFunction( //nolint: gocyclo
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
-		effective_headers := map[string]string{}
-		maps.Copy(effective_headers, headers)
-		override_auth := contexts.FromRequestAuthHeader(ctx)
-		if override_auth != "" {
-			effective_headers["Authorization"] = "Bearer " + override_auth
-		}
+		effective_headers := buildEffectiveHeaders(ctx, headers)
 
 		_url := base_url + path
 
