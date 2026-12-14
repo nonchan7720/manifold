@@ -175,7 +175,13 @@ spec:
           # ...
 ```
 
-This catches a mistake at deploy time rather than in the PR. A self-hosted CI runner with access to the URL, or a `tools.file` (validated offline against the spec embedded in it), catches it in the PR. Neither can see an operation removed upstream after deployment: for that, alert on the [`manifold.openapi.operation_overrides.unmatched`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides) gauge.
+This catches a mistake at deploy time rather than in the PR. To catch it in the PR, give `validate` a spec it can read without that route:
+
+- **`spec` as a local file**: point `spec` at an OpenAPI / Swagger file committed to the repository (for example when the API's spec lives in the same repository, or is copied in alongside the config). `validate` and the gateway then both read the file, with no network access.
+- **`tools.file`**: `validate` checks against the spec embedded in the generated file, offline.
+- **A self-hosted CI runner** with access to the URL.
+
+None of these can see an operation removed upstream after deployment: for that, alert on the [`manifold.openapi.operation_overrides.unmatched`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides) gauge.
 
 ## Checking a single spec file (`openapi dry-run`)
 

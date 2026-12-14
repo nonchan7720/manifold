@@ -175,7 +175,13 @@ spec:
           # ...
 ```
 
-この方法で検出できるのは、PR の段階ではなくデプロイの段階です。PR の段階で検出したい場合は、URL に届く self-hosted の CI ランナーで実行するか、`tools.file` を使います（`tools.file` に埋め込まれた spec に対して、ネットワーク無しで検査できます）。どの方法でも、デプロイ後に上流で operation が消えたことは検出できません。それには、ゲージ [`manifold.openapi.operation_overrides.unmatched`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) でアラートを出してください。
+この方法で検出できるのは、PR の段階ではなくデプロイの段階です。PR の段階で検出したい場合は、その経路が無くても読める spec を `validate` に与えます。
+
+- **`spec` にローカルのファイルを指定する**: リポジトリにコミットした OpenAPI / Swagger のファイルを `spec` に指定します（API の spec が同じリポジトリにある場合や、設定と一緒にコピーして置く場合など）。`validate` もゲートウェイもそのファイルを読むので、ネットワークは要りません。
+- **`tools.file` を使う**: `tools.file` に埋め込まれた spec に対して、ネットワーク無しで検査します。
+- **URL に届く self-hosted の CI ランナーで実行する**。
+
+どの方法でも、デプロイ後に上流で operation が消えたことは検出できません。それには、ゲージ [`manifold.openapi.operation_overrides.unmatched`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) でアラートを出してください。
 
 ## 単一の spec ファイルの検証（`openapi dry-run`）
 
