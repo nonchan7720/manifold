@@ -354,6 +354,9 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 
 	markBaseURLSet(conf.MCPServer, baseURLPresent)
 	restoreOverrideKeys(conf.MCPServer, overrideKeys)
+	if err := loadOperationOverridesFiles(conf.MCPServer); err != nil {
+		return nil, err
+	}
 
 	// Defensive fallback: guarantees a sane MaxSize even if a caller constructs
 	// Config directly (bypassing viper), or explicitly sets fileFetch.maxSize: 0.

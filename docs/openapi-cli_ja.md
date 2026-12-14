@@ -23,6 +23,10 @@ manifold openapi generate -c config --check
 # コミット済みファイルと最新の spec の間の破壊的変更を表示する（oasdiff）
 manifold openapi diff -c config
 
+# CI: ゲートウェイがログに出すだけの設定の問題（どの operation にも当たらない
+# tools.operationOverrides のエントリなど）で失敗させる
+manifold openapi validate -c config
+
 # OpenAPI / Swagger のファイル 1 つが読み込めるか検証する（設定ファイル不要）
 manifold openapi dry-run ./specs/petstore.openapi.yaml
 ```
@@ -74,6 +78,7 @@ spec: { ... }   # openapi3 ドキュメント（外部 $ref を内部化済み�
 - **`manifold openapi tools`**: `tools.file` が設定されていれば、生成物ファイルを読みます。`--from-spec` を付けると代わりにライブの spec を読みますが、`spec` が未設定だとエラーになります。
 - **起動時の検証**: Manifold は、ファイルに埋め込まれた spec からツールカタログを再構築し、ファイルの `tools` セクションと突き合わせます。一致しない場合（ファイルが埋め込まれた spec に対して古い、または手で編集された場合）、起動は失敗します。例: `server "petstore": generated tools are stale: tool "addpet" description differs (run "manifold openapi generate")`
 - **`tools.exclude`**: ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。そのため、変更するとファイルは stale になります。リストを編集したら再生成してください（[公開するツールの選択](tool-selection_ja.md)を参照）。
+- **`tools.operationOverrides`**: 同じく、ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。ツールの説明が変わる上書きを変更するとファイルは stale になるので、編集したら再生成してください（[operation の summary と description の上書き](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides)を参照）。
 - **spec の再取得とは排他**: `tools.file` と正の値の `specRefreshInterval` は同時に設定できません。`tools.file` を持つサーバーは、取り直す元の spec が無いため、`gateway.specRefresh` の対象からも外れます。
 - **ローカルパスのみ**: `tools.file` に URL は指定できません。
 - **Swagger 2.x**: OpenAPI 3.x と Swagger 2.x のどちらの spec にも対応します。Swagger 2.x の spec は OpenAPI 3.x に変換せず、そのまま埋め込みます（`format: swagger2`）。ゲートウェイは `spec` を読むときと同じ方法でここからツールを作り直すので、`tools.file` を使わない場合と同じツールになります。`spec` を直接読む場合と同様、Swagger 2.x の `$ref` は文書内（`#/definitions/...`、`#/parameters/...`）だけを解決します。`format: swagger2` のファイルを読むには 1.26.0 以降が必要です（[1.25.x 以前からのアップグレード](upgrading_ja.md#125x-以前からのアップグレード)を参照）。
@@ -120,6 +125,64 @@ server "petstore": drift detected (generated/petstore.yaml)
   ~ changed: getpetbyid (inputSchema)
   run "manifold openapi generate" to update
 ```
+
+## CI での設定の検査（`openapi validate`）
+
+`manifold openapi validate` は、ゲートウェイを起動せずに設定の全 OpenAPI モードサーバーを検査し、問題があれば 0 以外の終了コードで終わります。設定の誤りを、本番のログの 1 行ではなく、それを持ち込んだ PR の失敗として検出できます。設定を読み込む時点で、設定自体の検証が行われます（スキーマの誤り、`tools.operationOverridesFile` の壊れた内容や未知のキー、同じ `operationId` の重複）。そのうえで、各サーバーのカタログをゲートウェイの起動時と同じ手順で作り、次のものを問題として報告します。
+
+- 読み込めない spec（または `tools.file`）や、埋め込まれた spec に対して古くなった `tools.file`。
+- 解決できない base URL（`baseURL` が無く、spec にも絶対 URL の `servers` が無い）。ゲートウェイはこの場合、起動を拒否します。
+- spec のどの operation にも当たらない `tools.operationOverrides` のエントリ。ゲートウェイはこれを警告ログに出すだけです。上流で operation が消えただけで、起動や [spec の再取得](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh)が止まらないようにするためです。`operationId` は大文字小文字を区別するので、spec の operationId と大文字小文字だけが違うエントリには、正しい表記の候補を添えます。
+
+```text
+$ manifold openapi validate -c config
+other: ok
+petstore: 2 problem(s)
+  - tools.operationOverrides: operationId "getpetbyid" matches no operation in the spec (did you mean "getPetById"? operationId is case-sensitive)
+  - tools.operationOverrides: operationId "deletePet" matches no operation in the spec
+error: openapi validate: 1 of 2 server(s) have problems
+```
+
+`tools.file` を持つサーバーは、ゲートウェイが実際に使う、そのファイルに埋め込まれた spec で検査します。`--from-spec` を付けると代わりにライブの `spec` で検査します（`spec` の設定が必要です）。`--server` で 1 台に絞り込めます。`tools.file` とライブの spec のずれは、[`generate --check`](#ci-でのチェックgenerate---check) もあわせて使って検出してください。
+
+```yaml
+- name: Validate the manifold config
+  run: manifold openapi validate -c config
+```
+
+### CI から spec に届かない場合
+
+`validate` はゲートウェイと同じように `spec` を取得します。そのため、内部向けの URL で配信している spec は、その URL へ経路の無い CI のランナーからは検査できません。その場合は、URL に届く場所で実行してください。Kubernetes なら、ゲートウェイの Pod の init container で実行するのがいちばん手軽です。ゲートウェイと同じイメージ（`ENTRYPOINT` が無いので、`command` でそのまま CLI を実行できます）、同じ設定、同じネットワークで検査できます。失敗すると新しい Pod が起動しないので、ローリングアップデートはそこで止まり、古い Pod が提供を続けます。
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: validate-config
+          image: ghcr.io/nonchan7720/manifold:<version>   # ゲートウェイと同じイメージ
+          # -c はゲートウェイと同じく、作業ディレクトリから探す設定名
+          workingDir: /etc/manifold
+          command: ["manifold", "openapi", "validate", "-c", "config"]
+          envFrom:                                        # 設定の ${VAR} が参照するもの
+            - secretRef:
+                name: manifold-env
+          volumeMounts:                                   # ゲートウェイの設定、上書きのファイルなど
+            - name: config
+              mountPath: /etc/manifold
+              readOnly: true
+      containers:
+        - name: manifold
+          # ...
+```
+
+この方法で検出できるのは、PR の段階ではなくデプロイの段階です。PR の段階で検出したい場合は、その経路が無くても読める spec を `validate` に与えます。
+
+- **`spec` にローカルのファイルを指定する**: リポジトリにコミットした OpenAPI / Swagger のファイルを `spec` に指定します（API の spec が同じリポジトリにある場合や、設定と一緒にコピーして置く場合など）。`validate` もゲートウェイもそのファイルを読むので、ネットワークは要りません。
+- **`tools.file` を使う**: `tools.file` に埋め込まれた spec に対して、ネットワーク無しで検査します。
+- **URL に届く self-hosted の CI ランナーで実行する**。
+
+どの方法でも、デプロイ後に上流で operation が消えたことは検出できません。それには、ゲージ [`manifold.openapi.operation_overrides.unmatched`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) でアラートを出してください。
 
 ## 単一の spec ファイルの検証（`openapi dry-run`）
 

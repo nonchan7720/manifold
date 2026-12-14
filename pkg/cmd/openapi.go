@@ -35,6 +35,7 @@ func newOpenAPICmd() *cobra.Command {
 	cmd.AddCommand(newOpenAPIGenerateCmd())
 	cmd.AddCommand(newOpenAPIDiffCmd())
 	cmd.AddCommand(newOpenAPIDryRunCmd())
+	cmd.AddCommand(newOpenAPIValidateCmd())
 	return cmd
 }
 
@@ -171,39 +172,7 @@ func buildCatalogs(
 	catalogs := make(map[string][]mcpsrv.ToolDefinition, len(names))
 	var errs []error
 	for _, name := range names {
-		srv := cfg.MCPServer[name]
-
-		if file := srv.GeneratedToolsFile(); file != "" && !fromSpec {
-			registry, err := mcpsrv.RegisterOpenAPI(
-				ctx, srv.Spec, srv.BaseURL, srv.ExtraHeaders,
-				mcpsrv.WithGeneratedToolsFile(file), mcpsrv.WithToolsConfig(srv.Tools),
-			)
-			if err != nil {
-				fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-				errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-				continue
-			}
-			catalogs[name] = registry.Definitions()
-			continue
-		}
-
-		if srv.Spec == "" {
-			err := fmt.Errorf("--from-spec requires spec to be configured")
-			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-			continue
-		}
-
-		source, err := oastomcptool.LoadSpecSource(ctx, srv.Spec)
-		if err != nil {
-			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-			continue
-		}
-		registry, err := mcpsrv.BuildCatalog(
-			ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
-			mcpsrv.WithToolsConfig(srv.Tools),
-		)
+		registry, err := buildServerRegistry(ctx, cfg.MCPServer[name], fromSpec)
 		if err != nil {
 			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
 			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
@@ -212,6 +181,31 @@ func buildCatalogs(
 		catalogs[name] = registry.Definitions()
 	}
 	return catalogs, errors.Join(errs...)
+}
+
+// buildServerRegistry は srv のカタログを、ゲートウェイの起動時と同じ手順で作る。
+// tools.file があればそこから（fromSpec なら spec から）、無ければ spec から作る。
+func buildServerRegistry(
+	ctx context.Context, srv *config.Server, fromSpec bool,
+) (*mcpsrv.MCPToolRegistry, error) {
+	if file := srv.GeneratedToolsFile(); file != "" && !fromSpec {
+		return mcpsrv.RegisterOpenAPI(
+			ctx, srv.Spec, srv.BaseURL, srv.ExtraHeaders,
+			mcpsrv.WithGeneratedToolsFile(file), mcpsrv.WithToolsConfig(srv.Tools),
+			mcpsrv.WithServerName(srv.Name),
+		)
+	}
+	if srv.Spec == "" {
+		return nil, fmt.Errorf("--from-spec requires spec to be configured")
+	}
+	source, err := oastomcptool.LoadSpecSource(ctx, srv.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return mcpsrv.BuildCatalog(
+		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
+		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
+	)
 }
 
 // filterByTool returns only the entries named tool from catalogs.
@@ -440,7 +434,7 @@ func buildGeneratedCatalog(
 
 	registry, err := mcpsrv.BuildCatalog(
 		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
-		mcpsrv.WithToolsConfig(srv.Tools),
+		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
 	)
 	if err != nil {
 		return nil, err

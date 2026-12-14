@@ -67,6 +67,9 @@ type MCPToolRegistry struct {
 	// configured mcpServers.<name>.baseURL, or the one derived from the spec
 	// when that is unset (see BaseURL).
 	baseURL string
+	// unmatchedOperationOverrides は、spec のどの operation にも当たらなかった
+	// tools.operationOverrides のエントリ。
+	unmatchedOperationOverrides []UnmatchedOperationOverride
 }
 
 func NewMCPToolRegistry() *MCPToolRegistry {
@@ -428,6 +431,21 @@ func (r *MCPToolRegistry) setSpecHash(hash string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.specHash = hash
+}
+
+// UnmatchedOperationOverrides returns the tools.operationOverrides entries
+// that matched no operation of the spec these tools were built from, in the
+// order they were configured.
+func (r *MCPToolRegistry) UnmatchedOperationOverrides() []UnmatchedOperationOverride {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.unmatchedOperationOverrides)
+}
+
+func (r *MCPToolRegistry) setUnmatchedOperationOverrides(unmatched []UnmatchedOperationOverride) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unmatchedOperationOverrides = unmatched
 }
 
 // OpenAPISpec returns the OpenAPI 3.x document these tools were built from,

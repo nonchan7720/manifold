@@ -72,6 +72,76 @@ paths:
 
 An unknown `kind` or key, or a value of the wrong type, makes the whole `x-mcp.annotations` of that operation ignored with a warning log naming the operation; the tool keeps its method-derived annotations.
 
+### Overriding an operation's summary and description (`tools.operationOverrides`)
+
+When the spec's wording does not help an agent pick the right tool, and editing the spec is not an option, `tools.operationOverrides` replaces the `summary` and/or `description` of individual operations, matched by `operationId`. It works with a live `spec` as is: no `tools.file` is needed.
+
+```yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a single pet by its numeric ID.
+        - operationId: findPetsByStatus
+          summary: ""               # clear the spec's summary so the description below is used
+          description: |
+            Search pets by adoption status.
+            Use status=available to list pets that can be adopted.
+```
+
+- **Matching**: `operationId` is matched exactly and case-sensitively against the spec (`getPetById`, not the tool name `getpetbyid`). An operation without an `operationId` is matched by the `<method>_<path>` id its tool name is derived from (e.g. `get__pets_{id}`). An entry that matches no operation in the spec is ignored with a warning log naming it, so a typo or an operation removed upstream shows up in the logs. To fail CI on such an entry instead, run [`manifold openapi validate`](openapi-cli.md#validating-the-config-in-ci-openapi-validate), which also suggests the right casing. Once the gateway is running, the gauge `manifold.openapi.operation_overrides.unmatched` (attribute `server`; `manifold_openapi_operation_overrides_unmatched` on Prometheus) holds the number of such entries for the catalog each server currently serves. It is updated at startup and whenever a [`specRefresh`](#refreshing-the-spec-periodically-gatewayspecrefresh) adopts a new spec, so alerting on a value above `0` catches an operation removed upstream after deployment. Servers without `operationOverrides` do not report it.
+- **Values**: an omitted field keeps the spec's value; an empty string (`""`) clears it. Each entry must set `summary` or `description` (or both), and each `operationId` may appear only once.
+- **Tool description**: the MCP tool description is the `summary` when there is one, otherwise the `description`, otherwise `METHOD /path` — after the overrides are applied. Overriding only `description` therefore does not change the tool description when the operation has a `summary`; set `summary: ""` as above to have the description used.
+- **Where it shows**: the overrides are applied while the catalog is built, as if the spec said so: in `tools/list`, in the `summary` / `description` of [`/mcp/list?tools=true`](authorization.md#tool-catalog-for-policy-authoring), in `manifold openapi tools` and in a generated `tools.file`. They are re-applied after every [`specRefresh`](#refreshing-the-spec-periodically-gatewayspecrefresh). Breaking-change detection (`openapi diff`, `specRefresh`) looks at the spec itself and is not affected.
+- **With `tools.file`**: the overrides are written into the file's `tools` section by `manifold openapi generate` and re-applied when the gateway rebuilds the catalog from it, so changing them makes the file stale: regenerate it (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).
+- **With `tools.overrides`**: [`tools.overrides`](tool-selection.md) works on the tool rather than the operation, is keyed by the tool name and is applied when the tool list is served, after `operationOverrides`. When both set a description for the same tool, `tools.overrides` wins.
+- Only OpenAPI-mode servers (`spec` or `tools.file`) accept `operationOverrides` / `operationOverridesFile`; on any other server they are a configuration error.
+
+#### Keeping the overrides in a separate file (`tools.operationOverridesFile`)
+
+A long list of overrides can make the config outgrow a single Kubernetes ConfigMap: a ConfigMap holds at most 1 MiB, and client-side `kubectl apply` already fails at 256 KiB because it copies the whole object into the `kubectl.kubernetes.io/last-applied-configuration` annotation. `tools.operationOverridesFile` names a separate YAML or JSON file with the same entries, so the overrides can live in their own ConfigMap:
+
+```yaml
+# config.yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: /etc/manifold/overrides/petstore.yaml
+```
+
+```yaml
+# /etc/manifold/overrides/petstore.yaml
+operationOverrides:
+  - operationId: getPetById
+    summary: Look up a single pet by its numeric ID.
+  - operationId: findPetsByStatus
+    summary: ""
+    description: Search pets by adoption status.
+```
+
+```yaml
+# Mount the ConfigMap next to the config
+volumes:
+  - name: overrides
+    configMap:
+      name: manifold-operation-overrides   # data: { petstore.yaml: ... }
+containers:
+  - name: manifold
+    volumeMounts:
+      - name: overrides
+        mountPath: /etc/manifold/overrides
+        readOnly: true
+```
+
+- The file is read once when the config is loaded, so a change takes effect on the next restart, like any other config change. A missing or invalid file, an unknown key in it, or a second YAML document (`---`) fails startup with an error naming the server and the file. The path is used as written (a relative path is resolved against the working directory, as for `tools.file`), and `${VAR}` is not expanded inside the file.
+- The entries follow the rules above. The file's entries are added after the inline `operationOverrides`, and an `operationId` may appear only once across both. A server may use either or both.
+- Like the inline list, changing the file makes a `tools.file` stale when a tool description changes, and `manifold openapi generate` reads the file as well.
+
 ## Prompts for an OpenAPI backend (`prompts`)
 
 An OpenAPI spec has no way to describe MCP prompts, so an OpenAPI-mode server can serve them from a separate prompts document, kept apart from `spec`. Set exactly one source under `mcpServers.<name>.prompts`:

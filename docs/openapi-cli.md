@@ -23,6 +23,10 @@ manifold openapi generate -c config --check
 # Show breaking changes between the committed file and the live spec (oasdiff)
 manifold openapi diff -c config
 
+# CI: fail on config problems the gateway would only log, such as a
+# tools.operationOverrides entry that matches no operation
+manifold openapi validate -c config
+
 # Check that a single OpenAPI / Swagger file loads (no config file needed)
 manifold openapi dry-run ./specs/petstore.openapi.yaml
 ```
@@ -74,6 +78,7 @@ The rules for `tools.file`:
 - **`manifold openapi tools`**: reads the generated file when `tools.file` is set. `--from-spec` reads the live spec instead, and errors if `spec` isn't configured.
 - **Verification at startup**: Manifold rebuilds the tool catalog from the spec embedded in the file and compares it against the file's `tools` section. If they don't match (the file is out of date relative to its own embedded spec, or was hand-edited), startup fails, e.g. `server "petstore": generated tools are stale: tool "addpet" description differs (run "manifold openapi generate")`.
 - **`tools.exclude`**: applied when the file is generated and again when the gateway rebuilds the catalog from it, so changing it also makes the file stale — regenerate after editing the list (see [Choosing which tools to expose](tool-selection.md)).
+- **`tools.operationOverrides`**: likewise applied when the file is generated and when the gateway rebuilds the catalog from it, so changing an override that alters a tool's description makes the file stale — regenerate after editing (see [Overriding an operation's summary and description](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides)).
 - **No spec refresh**: `tools.file` and a positive `specRefreshInterval` are mutually exclusive, and a server with `tools.file` is excluded from `gateway.specRefresh` — there is no live spec to refresh from.
 - **Local path only**: `tools.file` must be a local path; a URL is rejected.
 - **Swagger 2.x**: Both OpenAPI 3.x and Swagger 2.x specs are supported. A Swagger 2.x spec is embedded as-is (`format: swagger2`), not converted to OpenAPI 3.x, and the gateway rebuilds the tools from it the same way it does from `spec`, so they are identical to the tools served without `tools.file`. As when reading `spec` directly, a Swagger 2.x `$ref` is resolved only within the document (`#/definitions/...`, `#/parameters/...`). A `format: swagger2` file needs 1.26.0 or later (see [Upgrading from 1.25.x or earlier](upgrading.md#upgrading-from-125x-or-earlier)).
@@ -120,6 +125,64 @@ server "petstore": drift detected (generated/petstore.yaml)
   ~ changed: getpetbyid (inputSchema)
   run "manifold openapi generate" to update
 ```
+
+## Validating the config in CI (`openapi validate`)
+
+`manifold openapi validate` checks every OpenAPI-mode server in the config without starting the gateway, and exits non-zero when it finds a problem, so a mistake fails the PR that introduces it instead of surfacing as a log line in production. Loading the config already validates it (schema errors, a broken or unknown key in `tools.operationOverridesFile`, an `operationId` listed twice). On top of that, it builds each server's catalog the way the gateway does at startup and reports:
+
+- a spec (or `tools.file`) that cannot be loaded, or a `tools.file` that is stale against the spec embedded in it;
+- a base URL that cannot be resolved (no `baseURL` and no absolute `servers` entry in the spec), which the gateway refuses to start with;
+- a `tools.operationOverrides` entry that matches no operation in the spec. The gateway only logs a warning for these, so that an operation removed upstream does not stop it or a [spec refresh](openapi.md#refreshing-the-spec-periodically-gatewayspecrefresh). Because `operationId` is case-sensitive, an entry whose `operationId` differs from one in the spec only by case gets a suggestion.
+
+```text
+$ manifold openapi validate -c config
+other: ok
+petstore: 2 problem(s)
+  - tools.operationOverrides: operationId "getpetbyid" matches no operation in the spec (did you mean "getPetById"? operationId is case-sensitive)
+  - tools.operationOverrides: operationId "deletePet" matches no operation in the spec
+error: openapi validate: 1 of 2 server(s) have problems
+```
+
+A server with `tools.file` is checked against the spec embedded in that file, which is what the gateway serves; `--from-spec` checks against the live `spec` instead (it needs `spec` to be configured), and `--server` restricts the check to one server. To catch drift between `tools.file` and the live spec, use [`generate --check`](#checking-in-ci-generate---check) as well.
+
+```yaml
+- name: Validate the manifold config
+  run: manifold openapi validate -c config
+```
+
+### When CI cannot reach the spec
+
+`validate` fetches `spec` like the gateway does, so a spec served from an internal URL cannot be checked from a CI runner that has no route to it. Run it where the URL is reachable instead. On Kubernetes, the simplest place is an init container of the gateway's own Pod: it uses the same image (which has no `ENTRYPOINT`, so `command` runs the CLI directly), the same config and the same network as the gateway, and a failure keeps the new Pod from starting, so a rolling update stops while the old Pods keep serving.
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: validate-config
+          image: ghcr.io/nonchan7720/manifold:<version>   # the gateway's image
+          # -c takes a config name looked up in the working directory, as for the gateway
+          workingDir: /etc/manifold
+          command: ["manifold", "openapi", "validate", "-c", "config"]
+          envFrom:                                        # whatever the config expands with ${VAR}
+            - secretRef:
+                name: manifold-env
+          volumeMounts:                                   # the gateway's config, overrides file, ...
+            - name: config
+              mountPath: /etc/manifold
+              readOnly: true
+      containers:
+        - name: manifold
+          # ...
+```
+
+This catches a mistake at deploy time rather than in the PR. To catch it in the PR, give `validate` a spec it can read without that route:
+
+- **`spec` as a local file**: point `spec` at an OpenAPI / Swagger file committed to the repository (for example when the API's spec lives in the same repository, or is copied in alongside the config). `validate` and the gateway then both read the file, with no network access.
+- **`tools.file`**: `validate` checks against the spec embedded in the generated file, offline.
+- **A self-hosted CI runner** with access to the URL.
+
+None of these can see an operation removed upstream after deployment: for that, alert on the [`manifold.openapi.operation_overrides.unmatched`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides) gauge.
 
 ## Checking a single spec file (`openapi dry-run`)
 

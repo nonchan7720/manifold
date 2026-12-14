@@ -105,7 +105,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	// the current tools instead of adopting it. Remember the revision like a
 	// rejected breaking change, so the WARN is logged once per revision
 	// rather than on every tick until the spec is fixed.
-	if err := checkCatalogBaseURL(register); err != nil {
+	if err := CheckCatalogBaseURL(register); err != nil {
 		s.mu.Lock()
 		state.rejectedHash = newHash
 		s.mu.Unlock()
@@ -135,6 +135,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	}
 	state.adopt(register, toolInfos)
 	register.warnTruncatedTools(ctx, name)
+	s.metrics.recordUnmatchedOperationOverrides(ctx, name, state.cfg, register)
 	return true, nil
 }
 
@@ -243,10 +244,30 @@ const (
 	rejectReasonBaseURL  = "base_url_unresolved"
 )
 
-// specRefreshMetrics は spec リフレッシュ時の破壊的変更検出のメトリクス。
+const metricUnmatchedOperationOverrides = "manifold.openapi.operation_overrides.unmatched"
+
+// recordUnmatchedOperationOverrides は、採用した register（name のサーバーが提供する
+// カタログ）で当たらない tools.operationOverrides の件数を記録する。上書きを設定して
+// いないサーバーは記録しない（系列を増やさない）。起動後に上流の spec から operation が
+// 消えたことは、spec リフレッシュで採用したときにこの値が増えることで分かる。
+func (m *specRefreshMetrics) recordUnmatchedOperationOverrides(
+	ctx context.Context, name string, cfg *config.Server, register *MCPToolRegistry,
+) {
+	if cfg.Tools == nil || len(cfg.Tools.OperationOverrides) == 0 {
+		return
+	}
+	m.unmatchedOverrides.Record(ctx, int64(len(register.UnmatchedOperationOverrides())),
+		metric.WithAttributes(attribute.String("server", name)))
+}
+
+// specRefreshMetrics は OpenAPI モードのサーバーのカタログのメトリクス。spec リフレッシュ時の
+// 破壊的変更検出と、提供中のカタログで当たらない tools.operationOverrides の件数。
 type specRefreshMetrics struct {
 	changes  metric.Int64Counter
 	rejected metric.Int64Counter
+	// unmatchedOverrides は、提供中のカタログで spec のどの operation にも当たらない
+	// tools.operationOverrides のエントリ数（サーバーごと）。
+	unmatchedOverrides metric.Int64Gauge
 }
 
 func newSpecRefreshMetrics(mp metric.MeterProvider) *specRefreshMetrics {
@@ -264,7 +285,21 @@ func newSpecRefreshMetrics(mp metric.MeterProvider) *specRefreshMetrics {
 		}
 		return c
 	}
+	unmatched, err := meter.Int64Gauge(
+		metricUnmatchedOperationOverrides,
+		metric.WithDescription(
+			"tools.operationOverrides entries that match no operation of the OpenAPI spec "+
+				"currently served, by server",
+		),
+		metric.WithUnit("{entry}"),
+	)
+	if err != nil {
+		slog.Warn("failed to create metric",
+			slog.String("metric", metricUnmatchedOperationOverrides), slog.Any("error", err))
+		unmatched, _ = noopMeter.Int64Gauge(metricUnmatchedOperationOverrides)
+	}
 	return &specRefreshMetrics{
+		unmatchedOverrides: unmatched,
 		changes: counter(
 			"manifold.openapi.spec_refresh.changes", "{change}",
 			"Changes detected between the active and the refreshed OpenAPI spec, by level",
