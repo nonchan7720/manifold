@@ -34,6 +34,12 @@ File arguments and binary responses are covered in [File inputs and binary respo
 - **Request bodies on GET / DELETE**: when the spec defines a request body (`requestBody` in OpenAPI 3.x, `in: body` / `in: formData` in Swagger 2.x), it appears in the input schema regardless of the method and is sent when the caller passes a value. On GET / DELETE, no body and no `Content-Type` are sent when no value is passed.
 - **Swagger 2.x `in: formData` arrays** are sent according to `collectionFormat`: the default `csv` joins values as `a,b`, `ssv` with a space, `tsv` with a tab, `pipes` with `|`, and `multi` repeats the field once per element.
 
+### Very large specs
+
+Building a tool's input schema expands every schema it references, nested objects included. A spec that references the same large definition from many properties can make that expansion explode, so Manifold stops after 10,000 schemas per property (and per request body field summary). Past the limit, the remaining schemas are shown in a shallow form without their nested properties, and the client sees less detail. Manifold still sends the call and passes those values on as they are, with one exception: a `format: binary` field nested inside the omitted part is not recognized as a file, so it is sent as an ordinary value (for example a `field[file][text]` form field instead of a file part), and an upstream API that expects a file there rejects the call. A binary field that is itself beyond the limit is still handled as a file. Searching a response for [binary fields](files.md#binary-fields-inside-a-json-response) stops the same way after 10,000 locations per operation.
+
+When this happens, Manifold logs a `WARN` per tool (with `server`, `tool` and `operation`) when it registers the tools at startup, and again whenever a [spec refresh](#refreshing-the-spec-periodically-gatewayspecrefresh) replaces them with a changed spec. Large Kubernetes-style specs such as Argo Workflows or Argo CD can hit the limit. The limit is counted per property and per operation, so excluding other operations does not help and it cannot be changed; if a tool you need is affected, simplify the schemas it references in the spec.
+
 ### Tool annotations
 
 Each OpenAPI / Swagger tool carries MCP [tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations) derived from its HTTP method:
@@ -173,7 +179,7 @@ prompts:
 
 ## Refreshing the spec periodically (`gateway.specRefresh`)
 
-Periodically re-fetches the specs of OpenAPI mode servers (`mcpServers.<name>.spec`) and updates the MCP tool definitions without restarting Manifold. Added tools are registered, removed tools are unregistered, and connected clients are notified via `notifications/tools/list_changed`.
+Periodically re-fetches the specs of OpenAPI mode servers (`mcpServers.<name>.spec`) and updates the MCP tool definitions without restarting Manifold. Added tools are registered and removed tools are unregistered; a client gets the updated list the next time it calls `tools/list`. Manifold serves MCP over stateless HTTP, so it cannot push `notifications/tools/list_changed` to clients: a client that keeps its tool list until it receives that notification sees the change only after it reconnects.
 
 ```yaml
 gateway:
@@ -232,6 +238,6 @@ roleRef:
 
 ## When the spec cannot be loaded at startup
 
-If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When the server's effective refresh interval is greater than `0` (`specRefreshInterval`, falling back to `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. The server advertises the `tools` capability even while it has no tools, so a client that is already connected is sent `notifications/tools/list_changed` when they appear. When it is unset or `0`, nothing is retried: restart the gateway once the spec is available.
+If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When the server's effective refresh interval is greater than `0` (`specRefreshInterval`, falling back to `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. The server advertises the `tools` capability even while it has no tools, so a client that connected in the meantime still knows the server serves tools and gets them from its next `tools/list` call once they appear (no `notifications/tools/list_changed` is sent; see [Refreshing the spec periodically](#refreshing-the-spec-periodically-gatewayspecrefresh)). When it is unset or `0`, nothing is retried: restart the gateway once the spec is available.
 
 This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).

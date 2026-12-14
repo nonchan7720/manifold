@@ -237,13 +237,20 @@ func swaggerOperations(
 						client, path, strings.ToLower(method), operation, pathItem.Parameters,
 						spec, baseUrl, headers, isBinary,
 					)
+					inputSchema, inputTruncated := oastomcptool.BuildInputSchemaSwaggerLimited(
+						operation, pathItem.Parameters, spec,
+					)
+					binaryFields, binaryTruncated := oastomcptool.ResponseBinaryFieldsSwaggerLimited(
+						operation,
+						spec,
+					)
 					return builtOperation{
-						toolFunc: ToolFunc(fn),
-						inputSchema: oastomcptool.BuildInputSchemaSwagger(
-							operation, pathItem.Parameters, spec,
-						),
-						isBinaryResponse: isBinary,
-						binaryFields:     oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
+						toolFunc:              ToolFunc(fn),
+						inputSchema:           inputSchema,
+						inputSchemaTruncated:  inputTruncated,
+						isBinaryResponse:      isBinary,
+						binaryFields:          binaryFields,
+						binaryFieldsTruncated: binaryTruncated,
 						resultShape: func() (resultshape.Node, string, bool) {
 							return oastomcptool.ResponseShapeSwagger(operation, spec)
 						},
@@ -278,14 +285,20 @@ func openAPIOperations(
 				}}
 				op.build = func() builtOperation {
 					isBinary := oastomcptool.ResponseIsBinary(operation)
+					inputSchema, inputTruncated := oastomcptool.BuildInputSchemaLimited(operation)
+					binaryFields, binaryTruncated := oastomcptool.ResponseBinaryFieldsLimited(
+						operation,
+					)
 					return builtOperation{
 						toolFunc: ToolFunc(oastomcptool.CreateToolFunction(
 							client, path, strings.ToLower(method), operation,
 							baseUrl, headers, isBinary,
 						)),
-						inputSchema:      oastomcptool.BuildInputSchema(operation),
-						isBinaryResponse: isBinary,
-						binaryFields:     oastomcptool.ResponseBinaryFields(operation),
+						inputSchema:           inputSchema,
+						inputSchemaTruncated:  inputTruncated,
+						isBinaryResponse:      isBinary,
+						binaryFields:          binaryFields,
+						binaryFieldsTruncated: binaryTruncated,
 						resultShape: func() (resultshape.Node, string, bool) {
 							return oastomcptool.ResponseShape(operation)
 						},
@@ -317,10 +330,14 @@ type operationDocs struct {
 
 // builtOperation は specOperation.build が作る、ツールの登録に要る部品。
 type builtOperation struct {
-	toolFunc         ToolFunc
-	inputSchema      map[string]any
-	isBinaryResponse bool
-	binaryFields     []oastomcptool.BinaryField
+	toolFunc    ToolFunc
+	inputSchema map[string]any
+	// inputSchemaTruncated は、inputSchema の組み立てが展開数の上限に達したかどうか。
+	inputSchemaTruncated bool
+	isBinaryResponse     bool
+	binaryFields         []oastomcptool.BinaryField
+	// binaryFieldsTruncated は、binaryFields の探索が登録数の上限に達したかどうか。
+	binaryFieldsTruncated bool
 	// resultShape は spec のレスポンス定義から読んだ結果の形を返す
 	// （oastomcptool.ResponseShape の戻り値）。
 	resultShape func() (resultshape.Node, string, bool)
@@ -342,14 +359,16 @@ func (b operationBuilder) register(
 
 	built := op.build()
 	registerOperationTool(ctx, register, baseToolName, built.toolFunc, operationTool{
-		method:           op.method,
-		path:             op.path,
-		summary:          summary,
-		description:      description,
-		extensions:       op.docs.extensions,
-		inputSchema:      built.inputSchema,
-		isBinaryResponse: built.isBinaryResponse,
-		binaryFields:     built.binaryFields,
+		method:                op.method,
+		path:                  op.path,
+		summary:               summary,
+		description:           description,
+		extensions:            op.docs.extensions,
+		inputSchema:           built.inputSchema,
+		inputSchemaTruncated:  built.inputSchemaTruncated,
+		isBinaryResponse:      built.isBinaryResponse,
+		binaryFields:          built.binaryFields,
+		binaryFieldsTruncated: built.binaryFieldsTruncated,
 		resultFields: func() string {
 			if !b.describesResult(baseToolName) {
 				return ""
@@ -366,10 +385,14 @@ type operationTool struct {
 	summary, description string
 	extensions           map[string]any
 	inputSchema          map[string]any
+	// inputSchemaTruncated は、inputSchema の組み立てが展開数の上限に達したかどうか。
+	inputSchemaTruncated bool
 	// isBinaryResponse は、ボディ全体が binary の 2xx 応答を持つかどうか。
 	isBinaryResponse bool
 	// binaryFields は、JSON 応答の中にある binary フィールドの位置。
 	binaryFields []oastomcptool.BinaryField
+	// binaryFieldsTruncated は、binaryFields の探索が登録数の上限に達したかどうか。
+	binaryFieldsTruncated bool
 	// resultFields は、ツールの説明に書く結果のフィールド一覧を返す（不要なら空文字列）。
 	// ボディ全体が binary の operation では呼ばない。
 	resultFields func() string
@@ -400,6 +423,7 @@ func registerOperationTool(
 		// 同じ operation に混在することがある（#249）。フィールドの位置は常に登録する。
 		// 書き換えは実際のレスポンスが JSON のときだけ行われる（attachTools）。
 		WithRegisterToolBinaryFields(op.binaryFields),
+		WithRegisterToolTruncated(op.inputSchemaTruncated, op.binaryFieldsTruncated),
 	)
 	if op.isBinaryResponse {
 		opts = append(opts, WithRegisterToolMeta(map[string]any{

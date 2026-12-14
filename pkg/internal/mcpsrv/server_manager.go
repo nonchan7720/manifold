@@ -136,6 +136,7 @@ func (s *MCPServer) registerOpenAPIServer(
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(register, toolInfos)
+		register.warnTruncatedTools(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 	}
 	s.openAPIStates[name] = state

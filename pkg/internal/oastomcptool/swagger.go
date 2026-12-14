@@ -386,7 +386,21 @@ func extractParametersSwagger(
 // describeSchemaFieldsSwagger recursively builds a human-readable field summary from a
 // Swagger 2.x schema. $refs are resolved via spec.Definitions.
 func describeSchemaFieldsSwagger(schema *openapi2.Schema, spec *openapi2.T) string {
-	return describeSchemaFieldsSwaggerVisited(schema, spec, newSchemaWalk[*openapi2.Schema]())
+	return describeSchemaFieldsSwaggerLimit(schema, spec, nil)
+}
+
+// describeSchemaFieldsSwaggerLimit は describeSchemaFieldsSwagger と同じで、展開数の上限に
+// 達したことを limit に記録する。
+func describeSchemaFieldsSwaggerLimit(
+	schema *openapi2.Schema,
+	spec *openapi2.T,
+	limit *walkLimit,
+) string {
+	return describeSchemaFieldsSwaggerVisited(
+		schema,
+		spec,
+		newSchemaWalkWithLimit[*openapi2.Schema](limit),
+	)
 }
 
 // describeSchemaFieldsSwaggerVisited は describeSchemaFieldsSwagger の実体。visited
@@ -450,10 +464,21 @@ func buildBodyDescriptionSwagger(
 	schema *openapi2.Schema,
 	spec *openapi2.T,
 ) string {
+	return buildBodyDescriptionSwaggerLimit(base_desc, schema, spec, nil)
+}
+
+// buildBodyDescriptionSwaggerLimit は buildBodyDescriptionSwagger と同じで、展開数の上限に
+// 達したことを limit に記録する。
+func buildBodyDescriptionSwaggerLimit(
+	base_desc string,
+	schema *openapi2.Schema,
+	spec *openapi2.T,
+	limit *walkLimit,
+) string {
 	if base_desc == "" {
 		base_desc = "Request body"
 	}
-	fields := describeSchemaFieldsSwagger(schema, spec)
+	fields := describeSchemaFieldsSwaggerLimit(schema, spec, limit)
 	if fields == "" {
 		return base_desc + ". Pass a JSON object."
 	}
@@ -466,6 +491,18 @@ func BuildInputSchemaSwagger(
 	pathItemParams []*openapi2.Parameter,
 	spec *openapi2.T,
 ) map[string]any {
+	schema, _ := BuildInputSchemaSwaggerLimited(operation, pathItemParams, spec)
+	return schema
+}
+
+// BuildInputSchemaSwaggerLimited は BuildInputSchemaSwagger と同じ入力スキーマと、展開数の
+// 上限（maxSchemaWalkNodes）に達して深い部分を浅い表現で省いたかどうかを返す。
+func BuildInputSchemaSwaggerLimited(
+	operation *openapi2.Operation,
+	pathItemParams []*openapi2.Parameter,
+	spec *openapi2.T,
+) (inputSchema map[string]any, truncated bool) {
+	limit := &walkLimit{}
 	properties := map[string]any{}
 	required := []string{}
 
@@ -494,8 +531,9 @@ func BuildInputSchemaSwagger(
 						if propRef == nil || propRef.Value == nil {
 							continue
 						}
-						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchema(
+						bodyProps[sanitizeParamName(propName)] = buildFormPropertySchemaLimit(
 							propRef.Value,
+							limit,
 						)
 						if slices.Contains(conv.Required, propName) {
 							bodyRequired = append(bodyRequired, sanitizeParamName(propName))
@@ -506,7 +544,7 @@ func BuildInputSchemaSwagger(
 				}
 				properties[name] = map[string]any{
 					"type":        "object",
-					"description": buildBodyDescriptionSwagger(desc, bodySchema, spec),
+					"description": buildBodyDescriptionSwaggerLimit(desc, bodySchema, spec, limit),
 					"properties":  bodyProps,
 					"required":    bodyRequired,
 				}
@@ -520,7 +558,7 @@ func BuildInputSchemaSwagger(
 		} else if p.In == "formData" {
 			// formData は OpenAPI 3 のフォームプロパティと同じ buildFormPropertySchema で組み立てる
 			// （type: file は binaryFieldMCPSchema、配列は items、enum も反映される）。
-			properties[name] = buildFormPropertySchema(swaggerFormDataV3Schema(p, spec))
+			properties[name] = buildFormPropertySchemaLimit(swaggerFormDataV3Schema(p, spec), limit)
 		} else {
 			// Non-body: "type" is directly on the parameter.
 			paramType := schemaTypeStr(p.Type)
@@ -541,7 +579,7 @@ func BuildInputSchemaSwagger(
 		"type":       "object",
 		"properties": properties,
 		"required":   required,
-	}
+	}, limit.reached
 }
 
 // CreateToolFunctionSwagger creates a tool function for a Swagger 2.x operation.

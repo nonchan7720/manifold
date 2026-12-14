@@ -32,6 +32,7 @@ A `format: binary` field inside a 2xx JSON response is uploaded to [`storage`](#
 - For Swagger 2, `format: binary` or `type: file` fields.
 - Nested objects and arrays are included.
 - An OpenAPI 3.1 `contentMediaType` is used as the content type.
+- In a very large response schema, fields beyond the search limit stay base64 (see [Very large specs](openapi.md#very-large-specs)).
 - Without `storage`, or for `null` / non-base64 values, the JSON is returned unchanged.
 
 ### Example of generated tools

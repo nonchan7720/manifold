@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
@@ -36,6 +37,11 @@ type Tool struct {
 	// メディアストレージ有効時に URL へ置き換えるために使う（spec から導出するので
 	// generated catalog 経由でも同じ値になる）。
 	binaryFields []oastomcptool.BinaryField
+	// inputSchemaTruncated / binaryFieldsTruncated は、spec が大きすぎて展開数の上限に達し、
+	// 入力スキーマの深い部分や、応答の binary フィールドの探索を打ち切ったかどうか
+	// （warnTruncatedTools がログに出す）。
+	inputSchemaTruncated  bool
+	binaryFieldsTruncated bool
 }
 
 // ToolInfo is the catalog entry of a registered tool for /mcp/list?tools=true.
@@ -357,6 +363,40 @@ func takeResultFields(tool *mcp.Tool) (fields string, _ *mcp.Tool) {
 func WithRegisterToolBinaryFields(fields []oastomcptool.BinaryField) RegisterToolOptions {
 	return func(tool *Tool) {
 		tool.binaryFields = fields
+	}
+}
+
+// WithRegisterToolTruncated は、入力スキーマの組み立てや応答の binary フィールドの探索を、
+// 展開数の上限で打ち切ったことを記録する。
+func WithRegisterToolTruncated(inputSchema, binaryFields bool) RegisterToolOptions {
+	return func(tool *Tool) {
+		tool.inputSchemaTruncated = inputSchema
+		tool.binaryFieldsTruncated = binaryFields
+	}
+}
+
+// warnTruncatedTools は、展開数の上限で一部を打ち切ったツールを、ツールごとに Warn ログに出す。
+// spec の定期的な再取得は spec が変わらなくても毎回ツールを組み立て直すので、組み立てるたびでは
+// なく、ツールを採用したとき（起動時と、変わった spec に入れ替えたとき）に呼ぶ。
+func (r *MCPToolRegistry) warnTruncatedTools(ctx context.Context, server string) {
+	for _, t := range r.ListTools() {
+		attrs := []any{
+			slog.String("server", server),
+			slog.String("tool", t.tool.Name),
+			slog.String("operation", strings.ToUpper(t.method)+" "+t.path),
+		}
+		if t.inputSchemaTruncated {
+			slog.WarnContext(ctx,
+				"spec is too large to expand fully; deeper parts of the tool's input schema "+
+					"are shown as plain objects (calls still work)",
+				attrs...)
+		}
+		if t.binaryFieldsTruncated {
+			slog.WarnContext(ctx,
+				"spec is too large to search fully for binary response fields; "+
+					"fields beyond the limit are returned as base64 instead of a URL",
+				attrs...)
+		}
 	}
 }
 
