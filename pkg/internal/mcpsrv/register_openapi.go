@@ -240,45 +240,38 @@ func swagger(
 	register.setBaseURL(baseUrl)
 	for path, pathItem := range spec.Paths {
 		for method, operation := range pathItem.Operations() {
-			operationId := operationIDOrDerived(operation.OperationID, method, path)
-			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
-			summary, description := b.docs.apply(
-				operationId, operation.Summary, operation.Description,
-			)
-			if b.exclude(operationId, baseToolName, method, path) {
-				continue
-			}
-
-			isBinaryResponse := oastomcptool.ResponseIsBinarySwagger(operation, spec)
-			toolFunc := oastomcptool.CreateToolFunctionSwagger(
-				client,
-				path,
-				strings.ToLower(method),
-				operation,
-				pathItem.Parameters,
-				spec,
-				baseUrl,
-				headers,
-				isBinaryResponse,
-			)
-			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
+			b.register(ctx, register, specOperation{
 				method:      method,
 				path:        path,
-				summary:     summary,
-				description: description,
+				operationID: operation.OperationID,
+				summary:     operation.Summary,
+				description: operation.Description,
 				extensions:  operation.Extensions,
-				inputSchema: oastomcptool.BuildInputSchemaSwagger(
-					operation,
-					pathItem.Parameters,
-					spec,
-				),
-				isBinaryResponse: isBinaryResponse,
-				binaryFields:     oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
-				resultFields: func() string {
-					if !b.describesResult(baseToolName) {
-						return ""
+				build: func() builtOperation {
+					isBinaryResponse := oastomcptool.ResponseIsBinarySwagger(operation, spec)
+					return builtOperation{
+						toolFunc: ToolFunc(oastomcptool.CreateToolFunctionSwagger(
+							client,
+							path,
+							strings.ToLower(method),
+							operation,
+							pathItem.Parameters,
+							spec,
+							baseUrl,
+							headers,
+							isBinaryResponse,
+						)),
+						inputSchema: oastomcptool.BuildInputSchemaSwagger(
+							operation,
+							pathItem.Parameters,
+							spec,
+						),
+						isBinaryResponse: isBinaryResponse,
+						binaryFields:     oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
+						resultShape: func() (resultshape.Node, string, bool) {
+							return oastomcptool.ResponseShapeSwagger(operation, spec)
+						},
 					}
-					return responseResultFields(oastomcptool.ResponseShapeSwagger(operation, spec))
 				},
 			})
 		}
@@ -305,44 +298,92 @@ func openapi(
 	register.setBaseURL(baseUrl)
 	for path, pathItem := range spec.Paths.Map() {
 		for method, operation := range pathItem.Operations() {
-			operationId := operationIDOrDerived(operation.OperationID, method, path)
-			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
-			summary, description := b.docs.apply(
-				operationId, operation.Summary, operation.Description,
-			)
-			if b.exclude(operationId, baseToolName, method, path) {
-				continue
-			}
-
-			isBinaryResponse := oastomcptool.ResponseIsBinary(operation)
-			toolFunc := oastomcptool.CreateToolFunction(
-				client,
-				path,
-				strings.ToLower(method),
-				operation,
-				baseUrl,
-				headers,
-				isBinaryResponse,
-			)
-			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
-				method:           method,
-				path:             path,
-				summary:          summary,
-				description:      description,
-				extensions:       operation.Extensions,
-				inputSchema:      oastomcptool.BuildInputSchema(operation),
-				isBinaryResponse: isBinaryResponse,
-				binaryFields:     oastomcptool.ResponseBinaryFields(operation),
-				resultFields: func() string {
-					if !b.describesResult(baseToolName) {
-						return ""
+			b.register(ctx, register, specOperation{
+				method:      method,
+				path:        path,
+				operationID: operation.OperationID,
+				summary:     operation.Summary,
+				description: operation.Description,
+				extensions:  operation.Extensions,
+				build: func() builtOperation {
+					isBinaryResponse := oastomcptool.ResponseIsBinary(operation)
+					return builtOperation{
+						toolFunc: ToolFunc(oastomcptool.CreateToolFunction(
+							client,
+							path,
+							strings.ToLower(method),
+							operation,
+							baseUrl,
+							headers,
+							isBinaryResponse,
+						)),
+						inputSchema:      oastomcptool.BuildInputSchema(operation),
+						isBinaryResponse: isBinaryResponse,
+						binaryFields:     oastomcptool.ResponseBinaryFields(operation),
+						resultShape: func() (resultshape.Node, string, bool) {
+							return oastomcptool.ResponseShape(operation)
+						},
 					}
-					return responseResultFields(oastomcptool.ResponseShape(operation))
 				},
 			})
 		}
 	}
 	return nil
+}
+
+// specOperation は spec の 1 つの operation。OpenAPI 3（openapi()）と Swagger 2
+// （swagger()）の差は build の中で吸収する。build は、operation を除外しないと決まって
+// から呼ぶ（ツール関数や input schema を作るのは除外しない operation だけでよい）。
+type specOperation struct {
+	method, path         string
+	operationID          string
+	summary, description string
+	extensions           map[string]any
+	build                func() builtOperation
+}
+
+// builtOperation は specOperation.build が作る、ツールの登録に要る部品。
+type builtOperation struct {
+	toolFunc         ToolFunc
+	inputSchema      map[string]any
+	isBinaryResponse bool
+	binaryFields     []oastomcptool.BinaryField
+	// resultShape は spec のレスポンス定義から読んだ結果の形を返す
+	// （oastomcptool.ResponseShape の戻り値）。
+	resultShape func() (resultshape.Node, string, bool)
+}
+
+// register は op に tools.operationOverrides と tools.exclude を当て、除外しなければ
+// ツールとして登録する。
+func (b operationBuilder) register(
+	ctx context.Context, register *MCPToolRegistry, op specOperation,
+) {
+	operationId := operationIDOrDerived(op.operationID, op.method, op.path)
+	baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
+	// 除外の判定より先に当てる。除外した operation に当たった上書きも「当たった」として
+	// 記録し、書き間違いの警告を出さないため。
+	summary, description := b.docs.apply(operationId, op.summary, op.description)
+	if b.exclude(operationId, baseToolName, op.method, op.path) {
+		return
+	}
+
+	built := op.build()
+	registerOperationTool(ctx, register, baseToolName, built.toolFunc, operationTool{
+		method:           op.method,
+		path:             op.path,
+		summary:          summary,
+		description:      description,
+		extensions:       op.extensions,
+		inputSchema:      built.inputSchema,
+		isBinaryResponse: built.isBinaryResponse,
+		binaryFields:     built.binaryFields,
+		resultFields: func() string {
+			if !b.describesResult(baseToolName) {
+				return ""
+			}
+			return responseResultFields(built.resultShape())
+		},
+	})
 }
 
 // operationTool は、spec の 1 つの operation からツールを登録するための情報。
