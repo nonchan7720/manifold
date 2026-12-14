@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.29.0](https://github.com/nonchan7720/manifold/compare/v1.28.1...v1.29.0) (2026-12-14)
+
+
+### Features
+
+* **openapi:** 展開数の上限到達を Warn ログに出し、混在する oneOf のファイル判定を直す ([#537](https://github.com/nonchan7720/manifold/issues/537)) ([72b0de9](https://github.com/nonchan7720/manifold/commit/72b0de971d4fb7aba1dde10a15b23c5c5a83a954))
+* operationId ごとに summary / description を上書きできる tools.operationOverrides を追加 ([#538](https://github.com/nonchan7720/manifold/issues/538)) ([64abdc2](https://github.com/nonchan7720/manifold/commit/64abdc28de79edb66de12e03e986f6a7cea77ddf))
+* **redis:** TLS 対応としてカスタムの CA、クライアント証明書、サーバー名を設定できるようにする ([#517](https://github.com/nonchan7720/manifold/issues/517)) ([ebf2599](https://github.com/nonchan7720/manifold/commit/ebf25996432125dea85bbe0bf49534cf5018a610))
+
+
+### Bug Fixes
+
+* binary フィールドの URL 化と reverse の callTimeout を直す ([#519](https://github.com/nonchan7720/manifold/issues/519)) ([f417f3a](https://github.com/nonchan7720/manifold/commit/f417f3a2f61d94c00d647fd2f982cd234e129686))
+* CIMD の Cache-Control で max-age の後ろにある no-store / no-cache を無視しない ([cf9b596](https://github.com/nonchan7720/manifold/commit/cf9b596506809454177c1608c7a106acf5fe7a46))
+* **deps:** Go を 1.27.5 に上げて標準ライブラリの脆弱性を直す ([#526](https://github.com/nonchan7720/manifold/issues/526)) ([5f4e4f5](https://github.com/nonchan7720/manifold/commit/5f4e4f5adf0f82cefffcf1c623519a5b427206d1))
+* **deps:** update go patch dependencies ([#539](https://github.com/nonchan7720/manifold/issues/539)) ([45fd50d](https://github.com/nonchan7720/manifold/commit/45fd50ddd6557d62c6cb6cfbf94d4d7b0e3336bf))
+* **deps:** update go patch dependencies ([#540](https://github.com/nonchan7720/manifold/issues/540)) ([14d0fa4](https://github.com/nonchan7720/manifold/commit/14d0fa44c04dddae356fef0dab66b425e9f6f35a))
+* **deps:** update module github.com/oasdiff/oasdiff to v1.42.0 ([#503](https://github.com/nonchan7720/manifold/issues/503)) ([ccd5298](https://github.com/nonchan7720/manifold/commit/ccd52989c38b2189cb2f6e3d88813c7c3bdb4512))
+* **deps:** update module go.opentelemetry.io/contrib/bridges/otelslog to v0.21.1 ([#532](https://github.com/nonchan7720/manifold/issues/532)) ([c4f750a](https://github.com/nonchan7720/manifold/commit/c4f750af55eeda8dd78a1eddeaa0ff79f9cef292))
+* **deps:** update module golang.org/x/net to v0.64.0 [security] ([#524](https://github.com/nonchan7720/manifold/issues/524)) ([1ef4b8e](https://github.com/nonchan7720/manifold/commit/1ef4b8e24bce1ff0afff3421183fceb6dd1bfcd1))
+* **deps:** update opentelemetry ([#525](https://github.com/nonchan7720/manifold/issues/525)) ([ffdab9f](https://github.com/nonchan7720/manifold/commit/ffdab9f600623ce5ada2560e379f5d855aebe4b2))
+* OpenAPI / Swagger で headers の Authorization より呼び出し元のトークンを常に優先する ([cf9b596](https://github.com/nonchan7720/manifold/commit/cf9b596506809454177c1608c7a106acf5fe7a46))
+* OpenAPI モードのサーバーでツールが 0 個でも tools capability を広告する ([cf9b596](https://github.com/nonchan7720/manifold/commit/cf9b596506809454177c1608c7a106acf5fe7a46))
+* プロンプト監査で見つかった古い記述とツール説明を直す ([#522](https://github.com/nonchan7720/manifold/issues/522)) ([23d861a](https://github.com/nonchan7720/manifold/commit/23d861aa0f90ce16e6fbf24d6ea70e8b7fc752d2))
+* 同じ定義を共有する spec で入力スキーマの組み立てが指数的に増える不具合を直す ([#523](https://github.com/nonchan7720/manifold/issues/523)) ([5ae3745](https://github.com/nonchan7720/manifold/commit/5ae3745120f6edfa2776e991454b1dad9aa56087))
+
+
+### Miscellaneous
+
+* **deps:** lock file maintenance ([#449](https://github.com/nonchan7720/manifold/issues/449)) ([247ba55](https://github.com/nonchan7720/manifold/commit/247ba556967bf502c2228d9efd2d3935088c0b31))
+* **deps:** lock file maintenance ([#536](https://github.com/nonchan7720/manifold/issues/536)) ([d58c514](https://github.com/nonchan7720/manifold/commit/d58c5142c676cf912ea1c92303fb3e9010255cf5))
+* **deps:** update dependency @types/chrome to v0.3.10 ([#531](https://github.com/nonchan7720/manifold/issues/531)) ([166a2ca](https://github.com/nonchan7720/manifold/commit/166a2cadc57c2b41176da490de2f830455abb490))
+* **deps:** update dependency vite to v8.4.1 ([#510](https://github.com/nonchan7720/manifold/issues/510)) ([e287363](https://github.com/nonchan7720/manifold/commit/e2873637788ef6f609ef5ebe398b1bf2906e6516))
+* **deps:** update docker/dockerfile:1 docker digest to 572cebb ([#467](https://github.com/nonchan7720/manifold/issues/467)) ([0b06e56](https://github.com/nonchan7720/manifold/commit/0b06e5625b8308a71d06bdc99b525fc1c47a62f9))
+* **deps:** update grafana/otel-lgtm docker tag to v0.42.0 ([#528](https://github.com/nonchan7720/manifold/issues/528)) ([f63b67f](https://github.com/nonchan7720/manifold/commit/f63b67f48c507ceb379f518111c63e6111555e89))
+* **deps:** update neo4j docker tag to v5.26.34 ([#513](https://github.com/nonchan7720/manifold/issues/513)) ([bb520f5](https://github.com/nonchan7720/manifold/commit/bb520f5bd91af38d022e1914416960ae7e2bee0e))
+
+
+### Documentation
+
+* README をトピック別のドキュメントに分割して整理する ([#527](https://github.com/nonchan7720/manifold/issues/527)) ([8d62186](https://github.com/nonchan7720/manifold/commit/8d621868b0852dffba45ea66926c9361d982d41a))
+
+
+### Code Refactoring
+
+* **openapi:** 使われていない schemaContainsBinary を削除し、manifold-guardrail のバージョン表記を直す ([#410](https://github.com/nonchan7720/manifold/issues/410)) ([7443fb2](https://github.com/nonchan7720/manifold/commit/7443fb2e113d3eead405e2307a28d484c0ea479e))
+
 ## [1.28.1](https://github.com/nonchan7720/manifold/compare/v1.28.0...v1.28.1) (2026-12-09)
 
 
