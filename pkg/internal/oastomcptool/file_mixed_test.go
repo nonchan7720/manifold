@@ -1,0 +1,228 @@
+package oastomcptool
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/stretchr/testify/require"
+)
+
+// mixedFileSchemas は、ファイルとファイル以外（object）の両方をとりうる要素
+// （oneOf[object, file]）と、それを要素に持つ配列を返す。
+func mixedFileSchemas() (elem, array *openapi3.Schema) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	object := &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"kind": {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+	}
+	elem = &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: object}, {Value: file}}}
+	array = &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: elem},
+	}
+	return elem, array
+}
+
+func TestNewFormParameter_FileMixed(t *testing.T) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	elem, array := mixedFileSchemas()
+	arrayOf := func(items *openapi3.Schema) *openapi3.Schema {
+		return &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: items},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		schema    *openapi3.Schema
+		wantFile  bool
+		wantMixed bool
+	}{
+		"file":                       {schema: file, wantFile: true},
+		"array of files":             {schema: arrayOf(file), wantFile: true},
+		"oneOf only files":           {schema: &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}, {Value: file}}}, wantFile: true},
+		"array of oneOf only files":  {schema: arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}, {Value: file}}}), wantFile: true},
+		"oneOf object and file":      {schema: elem, wantFile: true, wantMixed: true},
+		"array of oneOf object/file": {schema: array, wantFile: true, wantMixed: true},
+		"array of anyOf object/file": {
+			schema:    arrayOf(&openapi3.Schema{AnyOf: elem.OneOf}),
+			wantFile:  true,
+			wantMixed: true,
+		},
+		"array of oneOf with nested mixed": {
+			schema:    arrayOf(&openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: elem}}}),
+			wantFile:  true,
+			wantMixed: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fp := newFormParameter(tc.schema)
+			require.Equal(t, tc.wantFile, fp.isFile)
+			require.Equal(t, tc.wantMixed, fp.fileMixed)
+		})
+	}
+}
+
+func TestLooksLikeFileValue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		value any
+		want  bool
+	}{
+		"base64 string":           {value: "aGVsbG8=", want: true},
+		"url string":              {value: "https://example.com/a.png", want: true},
+		"base64 object":           {value: map[string]any{"base64": "aGVsbG8="}, want: true},
+		"url object with name":    {value: map[string]any{"url": "https://example.com/a", "filename": "a.png", "contentType": "image/png"}, want: true},
+		"text object":             {value: map[string]any{"text": "hello"}, want: true},
+		"content object":          {value: map[string]any{"content": "aGVsbG8="}, want: true},
+		"filename only":           {value: map[string]any{"filename": "a.png"}, want: false},
+		"other object":            {value: map[string]any{"kind": "x"}, want: false},
+		"source and other fields": {value: map[string]any{"url": "https://example.com/a", "kind": "x"}, want: false},
+		"number":                  {value: float64(1), want: false},
+		"nil":                     {value: nil, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, looksLikeFileValue(tc.value))
+		})
+	}
+}
+
+// 要素が oneOf[object, file] の配列では、object の要素はそのまま送り、ファイルの形の要素だけを
+// ファイルとして解決する。
+func TestCreateToolFunction_JSONBody_ArrayOfMixedFileItems(t *testing.T) {
+	_, array := mixedFileSchemas()
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: array}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{
+			"list": []any{
+				map[string]any{"kind": "x"},
+				hello,
+				map[string]any{"text": "world"},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []any{
+		map[string]any{"kind": "x"},
+		hello,
+		base64.StdEncoding.EncodeToString([]byte("world")),
+	}, captured["list"])
+}
+
+// oneOf[object, file] の単一の値も、object ならそのまま送る。
+func TestCreateToolFunction_JSONBody_MixedFileValue_ObjectIsNotFile(t *testing.T) {
+	elem, _ := mixedFileSchemas()
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"item": {Value: elem}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{"item": map[string]any{"kind": "x"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"kind": "x"}, captured["item"])
+
+	_, _, err = fn(context.Background(), map[string]any{
+		"body": map[string]any{"item": map[string]any{"text": "hello"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("hello")), captured["item"])
+}
+
+// multipart では、ファイルの要素はファイルのパートとして、object の要素はブラケット記法の
+// フィールドとして送る。
+func TestCreateToolFunction_Multipart_ArrayOfMixedFileItems(t *testing.T) {
+	_, array := mixedFileSchemas()
+	var (
+		values map[string][]string
+		files  []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseMultipartForm(1<<20))
+		values = r.MultipartForm.Value
+		for _, fh := range r.MultipartForm.File["list"] {
+			f, err := fh.Open()
+			require.NoError(t, err)
+			b, err := io.ReadAll(f)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			files = append(files, string(b))
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := multipartOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: array}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"list": []any{
+			map[string]any{"kind": "x"},
+			base64.StdEncoding.EncodeToString([]byte("hello")),
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"x"}, values["list[0][kind]"])
+	require.Equal(t, []string{"hello"}, files)
+}
+
+// urlencoded でも、object の要素はブラケット記法のフィールドとして送る。
+func TestCreateToolFunction_FormURLEncoded_ArrayOfMixedFileItems(t *testing.T) {
+	_, array := mixedFileSchemas()
+	var captured url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		captured = r.PostForm
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := urlencodedOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: array}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"list": []any{
+			map[string]any{"kind": "x"},
+			base64.StdEncoding.EncodeToString([]byte("hello")),
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"x"}, captured["list[0][kind]"])
+	require.Equal(t, []string{"hello"}, captured["list"])
+}

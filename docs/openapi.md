@@ -103,7 +103,7 @@ prompts:
 
 ## Refreshing the spec periodically (`gateway.specRefresh`)
 
-Periodically re-fetches the specs of OpenAPI mode servers (`mcpServers.<name>.spec`) and updates the MCP tool definitions without restarting Manifold. Added tools are registered, removed tools are unregistered, and connected clients are notified via `notifications/tools/list_changed`.
+Periodically re-fetches the specs of OpenAPI mode servers (`mcpServers.<name>.spec`) and updates the MCP tool definitions without restarting Manifold. Added tools are registered and removed tools are unregistered; a client gets the updated list the next time it calls `tools/list`. Manifold serves MCP over stateless HTTP, so it cannot push `notifications/tools/list_changed` to clients: a client that keeps its tool list until it receives that notification sees the change only after it reconnects.
 
 ```yaml
 gateway:
@@ -162,6 +162,6 @@ roleRef:
 
 ## When the spec cannot be loaded at startup
 
-If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When the server's effective refresh interval is greater than `0` (`specRefreshInterval`, falling back to `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. The server advertises the `tools` capability even while it has no tools, so a client that is already connected is sent `notifications/tools/list_changed` when they appear. When it is unset or `0`, nothing is retried: restart the gateway once the spec is available.
+If fetching or parsing `spec` fails at startup — whether it's a file, URL, or `configmap://` reference — the affected server still starts, with zero tools and a warning log naming the server and the error, instead of failing the whole gateway. When the server's effective refresh interval is greater than `0` (`specRefreshInterval`, falling back to `gateway.specRefresh.interval`), the gateway keeps retrying on that schedule, and the tools appear once the spec becomes fetchable. The server advertises the `tools` capability even while it has no tools, so a client that connected in the meantime still knows the server serves tools and gets them from its next `tools/list` call once they appear (no `notifications/tools/list_changed` is sent; see [Refreshing the spec periodically](#refreshing-the-spec-periodically-gatewayspecrefresh)). When it is unset or `0`, nothing is retried: restart the gateway once the spec is available.
 
 This does not apply to `tools.file`: a stale or unreadable generated tools file still fails startup (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).

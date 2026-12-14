@@ -103,7 +103,7 @@ prompts:
 
 ## spec の定期的な再取得（`gateway.specRefresh`）
 
-OpenAPI モードのサーバー（`mcpServers.<name>.spec`）の spec を定期的に取り直し、Manifold を再起動せずに MCP ツール定義を更新します。増えたツールは登録され、消えたツールは登録解除され、接続中のクライアントには `notifications/tools/list_changed` が通知されます。
+OpenAPI モードのサーバー（`mcpServers.<name>.spec`）の spec を定期的に取り直し、Manifold を再起動せずに MCP ツール定義を更新します。増えたツールは登録され、消えたツールは登録解除されます。クライアントには、次に `tools/list` を呼んだときに新しい一覧が返ります。Manifold は MCP を Stateless な HTTP で配信するため、クライアントへ `notifications/tools/list_changed` を送ることはできません。この通知を受けるまでツールの一覧を持ち続けるクライアントでは、再接続するまで変更が反映されません。
 
 ```yaml
 gateway:
@@ -162,6 +162,6 @@ roleRef:
 
 ## 起動時に spec を読み込めなかった場合
 
-起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。そのサーバーの実効的な再取得間隔（`specRefreshInterval`、無ければ `gateway.specRefresh.interval`）が `0` より大きければ、以後はその間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。ツールが 0 件の間も `tools` capability を広告するので、接続済みのクライアントにはツールが現れた時点で `notifications/tools/list_changed` が届きます。未設定または `0` の場合は再取得しないので、spec を取得できる状態にしてからゲートウェイを再起動してください。
+起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。そのサーバーの実効的な再取得間隔（`specRefreshInterval`、無ければ `gateway.specRefresh.interval`）が `0` より大きければ、以後はその間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。ツールが 0 件の間も `tools` capability を広告するので、その間に接続したクライアントもツールを提供するサーバーだと分かり、ツールが現れた後の `tools/list` で取得できます（`notifications/tools/list_changed` は送りません。[spec の定期的な再取得](#spec-の定期的な再取得gatewayspecrefresh) を参照）。未設定または `0` の場合は再取得しないので、spec を取得できる状態にしてからゲートウェイを再起動してください。
 
 `tools.file` には、この挙動は適用されません。生成物ファイルが古い・読めない場合は、起動が失敗します（[生成物ファイル](openapi-cli_ja.md#生成物ファイルtoolsfile)を参照）。

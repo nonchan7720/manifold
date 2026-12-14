@@ -194,7 +194,11 @@ func schemaTypeStr(t *openapi3.Types) string {
 }
 
 type formParameter struct {
-	isFile       bool
+	isFile bool
+	// fileMixed は、isFile のうえで oneOf / anyOf にファイル以外のブランチもある位置（例: 要素が
+	// oneOf[object, file] の配列）かどうか。true なら、値をファイルとして扱うかは値ごとに
+	// looksLikeFileValue で決める（fileAt を参照）。
+	fileMixed    bool
 	originalName string
 	parameters   map[string]formParameter
 	// discriminatorProperty は oneOf/anyOf に discriminator がある場合の判別子プロパティ名
@@ -205,6 +209,50 @@ type formParameter struct {
 }
 
 type formParameters map[string]formParameter
+
+// fileAt は、この位置の値 value をファイルとして解決するかを返す。fileMixed の位置では、
+// looksLikeFileValue で値の形を見て決める。
+func (p formParameter) fileAt(value any) bool {
+	return p.isFile && (!p.fileMixed || looksLikeFileValue(value))
+}
+
+// withoutFile は、fileMixed の位置の値をファイル以外のブランチとして扱うための formParameter
+// を返す（プロパティや判別子の情報はそのまま使う）。
+func (p formParameter) withoutFile() formParameter {
+	p.isFile = false
+	p.fileMixed = false
+	return p
+}
+
+// fileSourceKeys は、ファイル入力のオブジェクト形（binaryFieldMCPSchema）で取得元を表すキー。
+var fileSourceKeys = map[string]bool{"url": true, "base64": true, "text": true, "content": true}
+
+// looksLikeFileValue は、ファイル以外のブランチもとりうる位置（formParameter.fileMixed）の値が、
+// ファイル入力の形（binaryFieldMCPSchema）かどうかを返す。文字列は、base64 か URL の
+// ファイルとみなす（文字列のブランチとは区別できないので、従来どおりファイルを優先する）。
+// オブジェクトは、取得元のキー（url / base64 / text / content）を持ち、ファイル入力のキー
+// （取得元と filename / contentType）だけでできていればファイルとみなす。ファイル以外の
+// ブランチのオブジェクトが同じ形なら、ファイルを優先する。それ以外の値はファイルとして扱わない。
+func looksLikeFileValue(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return true
+	case map[string]any:
+		hasSource := false
+		for key := range v {
+			switch {
+			case fileSourceKeys[key]:
+				hasSource = true
+			case key == "filename" || key == "contentType":
+			default:
+				return false
+			}
+		}
+		return hasSource
+	default:
+		return false
+	}
+}
 
 type extractParameter struct {
 	pathParams    []string
@@ -258,34 +306,72 @@ func schemaIsBinary(schema *openapi3.Schema) bool {
 	return false
 }
 
-// schemaIsSingleFile は、schema が単一のファイル入力（ファイルの配列ではない）かを、公開する入力
-// スキーマ（buildFormPropertySchemaVisited）と同じ見方で返す。allOf は併合して format: binary を
-// 見る。properties を持たないスキーマでは、oneOf（なければ anyOf）のブランチのどれかが単一の
-// ファイルなら単一のファイルとみなす（公開スキーマでは、そのブランチがファイル入力として出る。
-// 公開スキーマは oneOf があれば anyOf を使わないので、ここでも同じ順で選ぶ）。seen は
-// たどったスキーマで、循環参照で無限に再帰せず、共有する定義を 1 度だけ見るために使う。
-func schemaIsSingleFile(schema *openapi3.Schema, seen map[*openapi3.Schema]bool) bool {
-	if schema == nil || seen[schema] {
-		return false
+// singleFileKind は schemaSingleFileKind の結果。
+type singleFileKind struct {
+	// file は、単一のファイル入力（ファイルの配列ではない）を受け付けるかどうか。
+	file bool
+	// mixed は、file のうえで oneOf / anyOf にファイル以外のブランチもあるかどうか。true なら、
+	// 実際の値がファイルかどうかは値の形で決める（formParameter.fileMixed を参照）。
+	mixed bool
+}
+
+// schemaSingleFileKind は、schema が単一のファイル入力（ファイルの配列ではない）を受け付けるかを、
+// 公開する入力スキーマ（buildFormPropertySchemaVisited）と同じ見方で返す。allOf は併合して
+// format: binary を見る。properties を持たないスキーマでは、oneOf（なければ anyOf）のブランチの
+// どれかが単一のファイルなら単一のファイルを受け付けるとみなす（公開スキーマでは、そのブランチが
+// ファイル入力として出る。公開スキーマは oneOf があれば anyOf を使わないので、ここでも同じ順で
+// 選ぶ）。ファイル以外のブランチもあれば mixed にする。memo は結果の記録で、共有する定義を
+// 1 度だけ見る。計算中のスキーマ（値が nil）に戻ったら循環参照として、ファイルではないとみなす。
+func schemaSingleFileKind(
+	schema *openapi3.Schema,
+	memo map[*openapi3.Schema]*singleFileKind,
+) singleFileKind {
+	if schema == nil {
+		return singleFileKind{}
 	}
-	seen[schema] = true
+	if kind, ok := memo[schema]; ok {
+		if kind == nil {
+			return singleFileKind{}
+		}
+		return *kind
+	}
+	memo[schema] = nil
+	kind := singleFileKindOf(schema, memo)
+	memo[schema] = &kind
+	return kind
+}
+
+// singleFileKindOf は schemaSingleFileKind の実体（memo の記録は呼び出し元が行う）。
+func singleFileKindOf(
+	schema *openapi3.Schema,
+	memo map[*openapi3.Schema]*singleFileKind,
+) singleFileKind {
 	schema, hasProperties := mergeAllOfShape(schema)
 	if schema.Format == "binary" {
-		return true
+		return singleFileKind{file: true}
 	}
 	if schemaTypeStr(schema.Type) == "array" || hasProperties {
-		return false
+		return singleFileKind{}
 	}
 	branches := schema.OneOf
 	if len(branches) == 0 {
 		branches = schema.AnyOf
 	}
+	var kind singleFileKind
 	for _, ref := range branches {
-		if ref != nil && schemaIsSingleFile(ref.Value, seen) {
-			return true
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		branch := schemaSingleFileKind(ref.Value, memo)
+		if branch.file {
+			kind.file = true
+		}
+		if !branch.file || branch.mixed {
+			kind.mixed = true
 		}
 	}
-	return false
+	kind.mixed = kind.file && kind.mixed
+	return kind
 }
 
 // newFormParameter はフォームスキーマから formParameter を再帰的に構築する。
@@ -298,13 +384,14 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // ブランチの判別子の値を特定できない場合のフォールバックとして使えるようにする。加えて
 // discriminator があれば、判別子プロパティの値（discriminatorConstValue が返す const 相当の値。
 // mapping 優先、無ければブランチ側の enum 単一値）ごとにそのブランチの formParameters を
-// discBranches に記録する。
+// discBranches に記録する。isFile はファイルのブランチがあるか、mixed はファイル以外の
+// ブランチ（またはファイルかどうかが値で決まるブランチ）があるかを返す。
 func mergeFormParameterBranches(
 	refs openapi3.SchemaRefs,
 	visited *schemaWalk[*openapi3.Schema],
 	discriminator *openapi3.Discriminator,
 	merged formParameters,
-) (isFile bool, discBranches map[string]formParameters) {
+) (isFile, mixed bool, discBranches map[string]formParameters) {
 	for _, ref := range refs {
 		if ref == nil || ref.Value == nil {
 			continue
@@ -313,6 +400,9 @@ func mergeFormParameterBranches(
 		maps.Copy(merged, branch.parameters)
 		if branch.isFile {
 			isFile = true
+		}
+		if !branch.isFile || branch.fileMixed {
+			mixed = true
 		}
 		if discriminator == nil || discriminator.PropertyName == "" {
 			continue
@@ -330,7 +420,7 @@ func mergeFormParameterBranches(
 		}
 		discBranches[fmt.Sprintf("%v", key)] = branch.parameters
 	}
-	return isFile, discBranches
+	return isFile, mixed, discBranches
 }
 
 // newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
@@ -364,20 +454,22 @@ func newFormParameterVisited(
 
 	fp.isFile = schemaIsBinary(schema)
 
-	oneOfFile, oneOfBranches := mergeFormParameterBranches(
+	oneOfFile, oneOfMixed, oneOfBranches := mergeFormParameterBranches(
 		schema.OneOf,
 		visited,
 		schema.Discriminator,
 		fp.parameters,
 	)
-	anyOfFile, anyOfBranches := mergeFormParameterBranches(
+	anyOfFile, anyOfMixed, anyOfBranches := mergeFormParameterBranches(
 		schema.AnyOf,
 		visited,
 		schema.Discriminator,
 		fp.parameters,
 	)
-	if oneOfFile || anyOfFile {
+	if (oneOfFile || anyOfFile) && !fp.isFile {
+		// ブランチにファイルがある。ファイル以外のブランチもあれば、値の形でファイルか決める。
 		fp.isFile = true
+		fp.fileMixed = oneOfMixed || anyOfMixed
 	}
 	switch {
 	case oneOfBranches != nil:
@@ -397,9 +489,15 @@ func newFormParameterVisited(
 		maps.Copy(fp.parameters, items.parameters)
 		// 要素が単一のファイルなら、配列はファイルの配列として扱う。schemaIsBinary は要素自身の
 		// format しか見ないので、allOf で包まれた要素や oneOf / anyOf でファイルになる要素は
-		// schemaIsSingleFile で見る。items.isFile は使わない: 要素がファイルの配列（二次元配列）の
+		// schemaSingleFileKind で見る。items.isFile は使わない: 要素がファイルの配列（二次元配列）の
 		// ときも true になるため。
-		if schemaIsSingleFile(schema.Items.Value, map[*openapi3.Schema]bool{}) {
+		if kind := schemaSingleFileKind(
+			schema.Items.Value,
+			map[*openapi3.Schema]*singleFileKind{},
+		); kind.file {
+			// 要素が oneOf[object, file] のように、ファイル以外の値もとりうるなら、要素ごとに
+			// 値の形でファイルか決める。
+			fp.fileMixed = kind.mixed && (!fp.isFile || fp.fileMixed)
 			fp.isFile = true
 		}
 		if items.discriminatorProperty != "" {
@@ -1790,14 +1888,29 @@ func writeMultipartValue(
 ) error {
 	if param.isFile {
 		if items, ok := value.([]any); ok {
-			for _, item := range items {
-				if err := writeMultipartFile(ctx, writer, name, item); err != nil {
+			for i, item := range items {
+				if param.fileAt(item) {
+					if err := writeMultipartFile(ctx, writer, name, item); err != nil {
+						return err
+					}
+					continue
+				}
+				// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
+				if isEmptyFormValue(item) {
+					continue
+				}
+				if err := writeMultipartValue(
+					ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+				); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
-		return writeMultipartFile(ctx, writer, name, value)
+		if param.fileAt(value) {
+			return writeMultipartFile(ctx, writer, name, value)
+		}
+		param = param.withoutFile()
 	}
 
 	if entries, expanded := expandFormValue(name, value, param); expanded {
@@ -1829,6 +1942,11 @@ func writeURLEncodedValue(
 	value any,
 	param formParameter,
 ) error {
+	if param.isFile {
+		if _, ok := value.([]any); !ok && !param.fileAt(value) {
+			param = param.withoutFile()
+		}
+	}
 	if !param.isFile {
 		if entries, expanded := expandFormValue(name, value, param); expanded {
 			for _, e := range entries {
@@ -1848,7 +1966,19 @@ func writeURLEncodedValue(
 
 	if param.isFile {
 		if items, ok := value.([]any); ok {
-			for _, item := range items {
+			for i, item := range items {
+				if !param.fileAt(item) {
+					// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
+					if isEmptyFormValue(item) {
+						continue
+					}
+					if err := writeURLEncodedValue(
+						ctx, formValues, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+					); err != nil {
+						return err
+					}
+					continue
+				}
 				data, err := resolveURLEncodedFileContent(ctx, name, item)
 				if err != nil {
 					return err
@@ -1891,12 +2021,28 @@ func resolveURLEncodedFileContent(ctx context.Context, name string, value any) (
 
 // normalizeJSONBodyFileArray は format: binary の配列（複数ファイル）の各要素を解決する。
 // 空値（nil / 空文字列）の要素は変換せずそのまま残す。normalizeJSONBody から isFile かつ
-// []any の位置で呼ばれる。
-func normalizeJSONBodyFileArray(ctx context.Context, name string, items []any) ([]any, error) {
+// []any の位置で呼ばれる。要素が oneOf[object, file] のような位置（fileMixed）では、
+// ファイルの形でない要素をファイル以外のブランチとして normalizeJSONBody で扱う。
+func normalizeJSONBodyFileArray(
+	ctx context.Context,
+	name string,
+	items []any,
+	param formParameter,
+) ([]any, error) {
 	resolved := make([]any, len(items))
 	for i, item := range items {
 		if isEmptyFormValue(item) {
 			resolved[i] = item
+			continue
+		}
+		if !param.fileAt(item) {
+			rv, err := normalizeJSONBody(
+				ctx, fmt.Sprintf("%s[%d]", name, i), item, param.withoutFile(),
+			)
+			if err != nil {
+				return nil, err
+			}
+			resolved[i] = rv
 			continue
 		}
 		data, err := resolveURLEncodedFileContent(ctx, name, item)
@@ -1929,13 +2075,16 @@ func normalizeJSONBody(
 
 	if param.isFile {
 		if items, ok := value.([]any); ok {
-			return normalizeJSONBodyFileArray(ctx, name, items)
+			return normalizeJSONBodyFileArray(ctx, name, items, param)
 		}
-		data, err := resolveURLEncodedFileContent(ctx, name, value)
-		if err != nil {
-			return nil, err
+		if param.fileAt(value) {
+			data, err := resolveURLEncodedFileContent(ctx, name, value)
+			if err != nil {
+				return nil, err
+			}
+			return base64.StdEncoding.EncodeToString(data), nil
 		}
-		return base64.StdEncoding.EncodeToString(data), nil
+		param = param.withoutFile()
 	}
 
 	switch v := value.(type) {
