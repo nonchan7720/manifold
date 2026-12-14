@@ -12,7 +12,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.2
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gabriel-vasile/mimetype v1.4.16
@@ -22,7 +22,7 @@ require (
 	github.com/goccy/go-yaml v1.19.2
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/n-creativesystem/go-packages/lib/trace v1.3.0
 	github.com/netinternet/remoteaddr v0.2.2
 	github.com/oasdiff/oasdiff v1.42.0

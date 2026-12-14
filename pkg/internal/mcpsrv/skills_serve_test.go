@@ -361,7 +361,7 @@ func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
-	logs := captureLogs(t)
+	logs := captureSkillLogs(t)
 	s, url := serveServers(t, skillsTestServer(ts.URL+"/api/openapi.yaml", nil), "petstore")
 	ctx := context.Background()
 
@@ -404,8 +404,8 @@ func TestOpenAPISkills_TransientRefFetchFailure(t *testing.T) {
 	require.Len(t, callSkills(t, cs, skillsMethodList, &skillsListParams{})["skills"], 1)
 }
 
-// captureLogs は slog の既定のロガーの出力を、テストの間だけ文字列に集める。
-func captureLogs(t *testing.T) *lockedBuffer {
+// captureSkillLogs は slog の既定のロガーの出力を、テストの間だけ文字列に集める。
+func captureSkillLogs(t *testing.T) *lockedBuffer {
 	t.Helper()
 	buf := &lockedBuffer{}
 	prev := slog.Default()

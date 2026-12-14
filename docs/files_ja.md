@@ -32,6 +32,7 @@ URL として指定できる範囲は、[`fileFetch`](#url-からのファイル
 - Swagger 2 では、`format: binary` または `type: file` のフィールドが対象です。
 - ネストした object・配列の中も対象です。
 - OpenAPI 3.1 の `contentMediaType` があれば、それを Content-Type に使います。
+- とても大きなレスポンスのスキーマでは、探索の上限より先のフィールドは base64 のまま返ります（[とても大きな spec](openapi_ja.md#とても大きな-spec) を参照）。
 - `storage` が未設定の場合や、値が `null`・base64 としてデコードできない場合は、JSON をそのまま返します。
 
 ### 生成されるツールの例

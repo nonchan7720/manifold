@@ -142,6 +142,7 @@ func (s *MCPServer) registerOpenAPIServer(
 			return fmt.Errorf("server %q: %w", name, err)
 		}
 		state.adopt(ctx, register, toolInfos)
+		register.warnTruncatedTools(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 		if fetchErr := register.SkillsFetchError(); fetchErr != nil {
 			// $ref のリモート取得の失敗は一時的だが、再試行の仕組みは specRefresh だけ。

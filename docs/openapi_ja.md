@@ -34,6 +34,12 @@ operation 1 つが MCP ツール 1 つになります。ツール名は `operati
 - **GET / DELETE のリクエストボディ**: spec がリクエストボディ（OpenAPI 3.x の `requestBody`、Swagger 2.x の `in: body` / `in: formData`）を定義していれば、メソッドに関係なく input schema に載り、呼び出し側が値を渡したときに送信します。GET / DELETE で値が渡されなければ、ボディも `Content-Type` も送りません。
 - **Swagger 2.x の `in: formData` の配列**: `collectionFormat` に従って送ります。既定の `csv` は `a,b`、`ssv` は空白、`tsv` はタブ、`pipes` は `|` で連結し、`multi` は同じ名前のフィールドを要素ごとに繰り返します。
 
+### とても大きな spec
+
+ツールの input schema を組み立てるときは、参照しているスキーマをネストした object も含めてすべて展開します。同じ大きな定義を多くのプロパティから参照する spec では、展開する数が爆発的に増えることがあるため、プロパティ 1 つ（とリクエストボディのフィールドの要約 1 つ）につき 10,000 個のスキーマで展開を打ち切ります。打ち切った先のスキーマは、ネストしたプロパティを持たない浅い形で表すので、クライアントに見える情報は少なくなります。呼び出しはそのまま送り、その部分の値もそのまま渡しますが、例外が 1 つあります。省いた部分の中にネストした `format: binary` のフィールドはファイルと分からないため、普通の値として送ります（ファイルのパートではなく `field[file][text]` のようなフォームのフィールドになる）。そこでファイルを期待する上流 API は、その呼び出しを拒否します。上限を超えた位置にある binary のフィールドそのものは、引き続きファイルとして扱います。レスポンスの中の[バイナリのフィールド](files_ja.md#json-レスポンスの中のバイナリのフィールド)の探索も、operation 1 つにつき 10,000 か所で同じように打ち切ります。
+
+打ち切ったときは、起動時にツールを登録したとき、および [spec の定期的な再取得](#spec-の定期的な再取得gatewayspecrefresh) で変わった spec に入れ替えたときに、ツールごとに `WARN` ログ（`server`・`tool`・`operation` 付き）を出します。Argo Workflows や Argo CD のような Kubernetes 系の大きな spec では、上限に達することがあります。上限はプロパティごと・operation ごとに数えるので、ほかの operation を外しても変わらず、上限を変える設定もありません。必要なツールが影響を受ける場合は、spec でそのツールが参照するスキーマを簡単にしてください。
+
 ### ツールのアノテーション
 
 OpenAPI / Swagger のツールには、HTTP メソッドから決まる MCP の [tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations) が付きます。
@@ -203,7 +209,7 @@ prompts:
 
 ## spec の定期的な再取得（`gateway.specRefresh`）
 
-OpenAPI モードのサーバー（`mcpServers.<name>.spec`）の spec を定期的に取り直し、Manifold を再起動せずに MCP ツール定義を更新します。増えたツールは登録され、消えたツールは登録解除され、接続中のクライアントには `notifications/tools/list_changed` が通知されます。
+OpenAPI モードのサーバー（`mcpServers.<name>.spec`）の spec を定期的に取り直し、Manifold を再起動せずに MCP ツール定義を更新します。増えたツールは登録され、消えたツールは登録解除されます。クライアントには、次に `tools/list` を呼んだときに新しい一覧が返ります。Manifold は MCP を Stateless な HTTP で配信するため、クライアントへ `notifications/tools/list_changed` を送ることはできません。この通知を受けるまでツールの一覧を持ち続けるクライアントでは、再接続するまで変更が反映されません。
 
 ```yaml
 gateway:
@@ -262,6 +268,6 @@ roleRef:
 
 ## 起動時に spec を読み込めなかった場合
 
-起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。そのサーバーの実効的な再取得間隔（`specRefreshInterval`、無ければ `gateway.specRefresh.interval`）が `0` より大きければ、以後はその間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。ツールが 0 件の間も `tools` capability を広告するので、接続済みのクライアントにはツールが現れた時点で `notifications/tools/list_changed` が届きます。未設定または `0` の場合は再取得しないので、spec を取得できる状態にしてからゲートウェイを再起動してください。
+起動時に `spec` の取得・パースに失敗した場合（ファイル・URL・`configmap://` のいずれでも）、そのサーバーは、ゲートウェイ全体を起動失敗させることなく、ツール 0 件で起動します。サーバー名とエラーを含む警告ログを出します。そのサーバーの実効的な再取得間隔（`specRefreshInterval`、無ければ `gateway.specRefresh.interval`）が `0` より大きければ、以後はその間隔で再取得を試み、spec を取得できるようになった時点でツールが反映されます。ツールが 0 件の間も `tools` capability を広告するので、その間に接続したクライアントもツールを提供するサーバーだと分かり、ツールが現れた後の `tools/list` で取得できます（`notifications/tools/list_changed` は送りません。[spec の定期的な再取得](#spec-の定期的な再取得gatewayspecrefresh) を参照）。未設定または `0` の場合は再取得しないので、spec を取得できる状態にしてからゲートウェイを再起動してください。
 
 `tools.file` には、この挙動は適用されません。生成物ファイルが古い・読めない場合は、起動が失敗します（[生成物ファイル](openapi-cli_ja.md#生成物ファイルtoolsfile)を参照）。

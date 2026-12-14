@@ -157,6 +157,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		state.srv.RemoveTools(removed...)
 	}
 	state.adopt(ctx, register, toolInfos)
+	register.warnTruncatedTools(ctx, name)
 	s.metrics.recordUnmatchedOperationOverrides(ctx, name, state.cfg, register)
 	return true, nil
 }
