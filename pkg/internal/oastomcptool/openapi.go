@@ -200,8 +200,8 @@ type formParameter struct {
 	// looksLikeFileValue で決める（fileAt を参照）。
 	fileMixed bool
 	// elem は、fileMixed の位置に配列が来たときの要素の formParameter（それ以外は nil）。
-	// fileMixed の配列では要素のスキーマから作ったもの、oneOf / anyOf では、要素ごとにファイルか
-	// 決める配列のブランチの要素のもの。ファイルの形でない要素は、この位置の formParameter では
+	// fileMixed の配列では要素のスキーマから作ったもの、oneOf / anyOf では、配列のブランチが
+	// 1 つだけのときに、要素ごとにファイルか決めるそのブランチの要素のもの。ファイルの形でない要素は、この位置の formParameter では
 	// なくこれで扱う（要素が oneOf[file, array[file]] の配列のブランチや、それがさらに入れ子に
 	// なる場合でも、その中のファイル判定を保つため）。
 	elem *formParameter
@@ -405,17 +405,13 @@ func newFormParameter(schema *openapi3.Schema) formParameter {
 // ブランチの判別子の値を特定できない場合のフォールバックとして使えるようにする。加えて
 // discriminator があれば、判別子プロパティの値（discriminatorConstValue が返す const 相当の値。
 // mapping 優先、無ければブランチ側の enum 単一値）ごとにそのブランチの formParameters を
-// discBranches に記録する。isFile はファイルのブランチがあるか、mixed はファイル以外の
-// ブランチ（またはファイルかどうかが値で決まるブランチ）があるかを返す。elem は、要素ごとに
-// ファイルか決める配列のブランチ（例: oneOf[file, array[oneOf[file, array[file]]]] の配列の
-// ブランチ）の要素の formParameter（最初に見つかったもの。無ければ nil）。この位置に配列が
-// 来たとき、ファイルの形でない要素をこれで扱い、入れ子の中のファイルの判定を保つ。
+// discBranches に記録する。結果は formBranches にまとめて返す。
 func mergeFormParameterBranches(
 	refs openapi3.SchemaRefs,
 	visited *schemaWalk[*openapi3.Schema],
 	discriminator *openapi3.Discriminator,
 	merged formParameters,
-) (isFile, mixed bool, elem *formParameter, discBranches map[string]formParameters) {
+) (res formBranches) {
 	for _, ref := range refs {
 		if ref == nil || ref.Value == nil {
 			continue
@@ -423,13 +419,15 @@ func mergeFormParameterBranches(
 		branch := newFormParameterVisited(ref.Value, visited)
 		maps.Copy(merged, branch.parameters)
 		if branch.isFile {
-			isFile = true
+			res.isFile = true
 		}
 		if !branch.isFile || branch.fileMixed {
-			mixed = true
+			res.mixed = true
 		}
-		if elem == nil && branch.elem != nil {
-			elem = branch.elem
+		if shape, _ := mergeAllOfShape(ref.Value); schemaTypeStr(shape.Type) == "array" ||
+			shape.Items != nil {
+			res.arrays++
+			res.elem = branch.elem
 		}
 		if discriminator == nil || discriminator.PropertyName == "" {
 			continue
@@ -442,12 +440,28 @@ func mergeFormParameterBranches(
 		if !ok {
 			continue
 		}
-		if discBranches == nil {
-			discBranches = map[string]formParameters{}
+		if res.discBranches == nil {
+			res.discBranches = map[string]formParameters{}
 		}
-		discBranches[fmt.Sprintf("%v", key)] = branch.parameters
+		res.discBranches[fmt.Sprintf("%v", key)] = branch.parameters
 	}
-	return isFile, mixed, elem, discBranches
+	return res
+}
+
+// formBranches は mergeFormParameterBranches の結果。
+type formBranches struct {
+	// isFile はファイルのブランチがあるか。
+	isFile bool
+	// mixed はファイル以外のブランチ（またはファイルかどうかが値で決まるブランチ）があるか。
+	mixed bool
+	// arrays は配列のブランチの数。
+	arrays int
+	// elem は、配列のブランチがちょうど 1 つのとき、その要素の formParameter（要素ごとに
+	// ファイルか決める配列のブランチ、例: oneOf[file, array[oneOf[file, array[file]]]] の
+	// 配列のブランチのときだけ。それ以外は nil）。
+	elem *formParameter
+	// discBranches は判別子の値 -> そのブランチの formParameters。
+	discBranches map[string]formParameters
 }
 
 // newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
@@ -482,37 +496,40 @@ func newFormParameterVisited(
 
 	fp.isFile = schemaIsBinary(schema)
 
-	oneOfFile, oneOfMixed, oneOfElem, oneOfBranches := mergeFormParameterBranches(
+	oneOf := mergeFormParameterBranches(
 		schema.OneOf,
 		visited,
 		schema.Discriminator,
 		fp.parameters,
 	)
-	anyOfFile, anyOfMixed, anyOfElem, anyOfBranches := mergeFormParameterBranches(
+	anyOf := mergeFormParameterBranches(
 		schema.AnyOf,
 		visited,
 		schema.Discriminator,
 		fp.parameters,
 	)
-	if (oneOfFile || anyOfFile) && !fp.isFile {
+	if (oneOf.isFile || anyOf.isFile) && !fp.isFile {
 		// ブランチにファイルがある。ファイル以外のブランチもあれば、値の形でファイルか決める。
 		fp.isFile = true
-		fp.fileMixed = oneOfMixed || anyOfMixed
-		if fp.fileMixed {
-			// 配列のブランチがあれば、この位置に来た配列の要素はそのブランチの要素として扱う。
-			fp.elem = oneOfElem
+		fp.fileMixed = oneOf.mixed || anyOf.mixed
+		// 配列のブランチが 1 つだけなら、この位置に来た配列の要素はそのブランチの要素として扱う
+		// （入れ子の中のファイルの判定を保つ）。複数あれば、要素がどのブランチのものか値からは
+		// 決められないので、要素は全ブランチのプロパティを併合したこの位置の formParameter で
+		// 扱う（nonFileItem で elem が nil のとき）。
+		if fp.fileMixed && oneOf.arrays+anyOf.arrays == 1 {
+			fp.elem = oneOf.elem
 			if fp.elem == nil {
-				fp.elem = anyOfElem
+				fp.elem = anyOf.elem
 			}
 		}
 	}
 	switch {
-	case oneOfBranches != nil:
+	case oneOf.discBranches != nil:
 		fp.discriminatorProperty = sanitizeParamName(schema.Discriminator.PropertyName)
-		fp.discriminatorBranches = oneOfBranches
-	case anyOfBranches != nil:
+		fp.discriminatorBranches = oneOf.discBranches
+	case anyOf.discBranches != nil:
 		fp.discriminatorProperty = sanitizeParamName(schema.Discriminator.PropertyName)
-		fp.discriminatorBranches = anyOfBranches
+		fp.discriminatorBranches = anyOf.discBranches
 	}
 
 	// 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object

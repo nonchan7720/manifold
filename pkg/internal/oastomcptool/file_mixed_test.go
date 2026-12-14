@@ -472,6 +472,104 @@ func TestCreateToolFunction_JSONBody_RecursiveFileOrArrayBranch(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"doc": hello}, hello}, captured["value"])
 }
 
+// multiArrayBranchSchema は、配列のブランチが 2 つある
+// anyOf[file, array[anyOf[file, object{a: file}]], array[object{b: file}]] を返す。
+func multiArrayBranchSchema() *openapi3.Schema {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	withA := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Required:   []string{"a"},
+		Properties: openapi3.Schemas{"a": {Value: file}},
+	}
+	withB := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Required:   []string{"b"},
+		Properties: openapi3.Schemas{"b": {Value: file}},
+	}
+	return &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file},
+		{Value: &openapi3.Schema{
+			Type: &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: &openapi3.Schema{
+				AnyOf: openapi3.SchemaRefs{{Value: file}, {Value: withA}},
+			}},
+		}},
+		{Value: &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: withB},
+		}},
+	}}
+}
+
+// 配列のブランチが複数あれば、どのブランチの要素のプロパティでもファイルとして解決する
+// （最初の配列のブランチの要素だけで扱わない）。
+func TestCreateToolFunction_JSONBody_MultipleArrayBranches(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"value": {Value: multiArrayBranchSchema()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{
+			"value": []any{
+				map[string]any{"b": map[string]any{"text": "hello"}},
+				map[string]any{"a": map[string]any{"text": "hello"}},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []any{
+		map[string]any{"b": hello},
+		map[string]any{"a": hello},
+	}, captured["value"])
+}
+
+func TestCreateToolFunction_Multipart_MultipleArrayBranches(t *testing.T) {
+	files := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseMultipartForm(1<<20))
+		for name, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				f, err := fh.Open()
+				require.NoError(t, err)
+				b, err := io.ReadAll(f)
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				files[name] = append(files[name], string(b))
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := multipartOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"value": {Value: multiArrayBranchSchema()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"value": []any{
+			map[string]any{"b": map[string]any{"text": "bee"}},
+			map[string]any{"a": map[string]any{"text": "ay"}},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		"value[0][b]": {"bee"},
+		"value[1][a]": {"ay"},
+	}, files)
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
