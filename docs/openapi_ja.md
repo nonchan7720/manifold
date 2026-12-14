@@ -66,6 +66,34 @@ paths:
 
 未知の `kind` やキー、型の合わない値があると、その operation の `x-mcp.annotations` 全体を無視し、operation 名入りの警告ログを出します。ツールにはメソッドから決まる annotations が付きます。
 
+### operation の summary と description の上書き（`tools.operationOverrides`）
+
+spec の文言ではエージェントが適切なツールを選べず、spec 自体も直せない場合は、`tools.operationOverrides` で operation ごとに `summary` と `description` を差し替えられます。対象は `operationId` で指定します。`spec` を直接読む構成のまま使え、`tools.file` は要りません。
+
+```yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a single pet by its numeric ID.
+        - operationId: findPetsByStatus
+          summary: ""               # spec の summary を消して、下の description を使わせる
+          description: |
+            Search pets by adoption status.
+            Use status=available to list pets that can be adopted.
+```
+
+- **照合**: `operationId` は spec の表記と大文字小文字まで完全一致で照合します（ツール名の `getpetbyid` ではなく `getPetById` と書きます）。`operationId` の無い operation は、ツール名の元になる `<method>_<path>` の ID（例: `get__pets_{id}`）で指定します。spec のどの operation にも当たらないエントリは、その ID 入りの警告ログを出して無視します。書き間違いや、上流で消えた operation はログで分かります。
+- **値**: 書かなかったフィールドは spec の値のままです。空文字列（`""`）を書くと spec の値を消します。各エントリには `summary` と `description` の少なくとも一方が要り、同じ `operationId` は 1 回しか書けません。
+- **ツールの説明**: MCP のツールの説明は、上書きを当てた後の `summary` があればそれ、無ければ `description`、どちらも無ければ `METHOD /path` です。そのため `summary` のある operation で `description` だけを上書きしても、ツールの説明は変わりません。description を使わせたいときは、上の例のように `summary: ""` も書きます。
+- **反映される場所**: 上書きはカタログを構築するときに当てるので、spec にそう書いてあったのと同じ扱いになります。`tools/list`、[`/mcp/list?tools=true`](authorization_ja.md#ポリシー作成用のツール一覧) の `summary` / `description`、`manifold openapi tools`、生成した `tools.file` のすべてに反映されます。[`specRefresh`](#spec-の定期的な再取得gatewayspecrefresh) で spec を取り直した後も当て直します。破壊的変更の検出（`openapi diff`、`specRefresh`）は spec そのものを比べるので、影響を受けません。
+- **`tools.file` と併用する場合**: 上書きは `manifold openapi generate` がファイルの `tools` 節に書き込み、ゲートウェイがファイルからカタログを作り直すときにも当て直します。そのため、上書きを変えるとファイルは stale になります。変えたら再生成してください（[生成物ファイル](openapi-cli_ja.md#生成物ファイルtoolsfile)を参照）。
+- **`tools.overrides` との関係**: [`tools.overrides`](tool-selection_ja.md) は operation ではなくツールに対する設定で、ツール名をキーにし、ツール一覧を返すときに当てます。`operationOverrides` の後に当たるので、同じツールに両方で説明を設定した場合は `tools.overrides` が優先されます。
+- `operationOverrides` を書けるのは OpenAPI モードのサーバー（`spec` または `tools.file` あり）だけです。それ以外のサーバーに書くと設定エラーになります。
+
 ## OpenAPI バックエンドの prompts（`prompts`）
 
 OpenAPI の spec には MCP の prompts を表す仕組みが無いため、OpenAPI モードのサーバーは `spec` とは別の prompts 定義ドキュメントから prompts を返せます。`mcpServers.<name>.prompts` に取得元をどちらか1つ指定します。

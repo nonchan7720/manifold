@@ -66,6 +66,34 @@ paths:
 
 An unknown `kind` or key, or a value of the wrong type, makes the whole `x-mcp.annotations` of that operation ignored with a warning log naming the operation; the tool keeps its method-derived annotations.
 
+### Overriding an operation's summary and description (`tools.operationOverrides`)
+
+When the spec's wording does not help an agent pick the right tool, and editing the spec is not an option, `tools.operationOverrides` replaces the `summary` and/or `description` of individual operations, matched by `operationId`. It works with a live `spec` as is: no `tools.file` is needed.
+
+```yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a single pet by its numeric ID.
+        - operationId: findPetsByStatus
+          summary: ""               # clear the spec's summary so the description below is used
+          description: |
+            Search pets by adoption status.
+            Use status=available to list pets that can be adopted.
+```
+
+- **Matching**: `operationId` is matched exactly and case-sensitively against the spec (`getPetById`, not the tool name `getpetbyid`). An operation without an `operationId` is matched by the `<method>_<path>` id its tool name is derived from (e.g. `get__pets_{id}`). An entry that matches no operation in the spec is ignored with a warning log naming it, so a typo or an operation removed upstream shows up in the logs.
+- **Values**: an omitted field keeps the spec's value; an empty string (`""`) clears it. Each entry must set `summary` or `description` (or both), and each `operationId` may appear only once.
+- **Tool description**: the MCP tool description is the `summary` when there is one, otherwise the `description`, otherwise `METHOD /path` — after the overrides are applied. Overriding only `description` therefore does not change the tool description when the operation has a `summary`; set `summary: ""` as above to have the description used.
+- **Where it shows**: the overrides are applied while the catalog is built, as if the spec said so: in `tools/list`, in the `summary` / `description` of [`/mcp/list?tools=true`](authorization.md#tool-catalog-for-policy-authoring), in `manifold openapi tools` and in a generated `tools.file`. They are re-applied after every [`specRefresh`](#refreshing-the-spec-periodically-gatewayspecrefresh). Breaking-change detection (`openapi diff`, `specRefresh`) looks at the spec itself and is not affected.
+- **With `tools.file`**: the overrides are written into the file's `tools` section by `manifold openapi generate` and re-applied when the gateway rebuilds the catalog from it, so changing them makes the file stale: regenerate it (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).
+- **With `tools.overrides`**: [`tools.overrides`](tool-selection.md) works on the tool rather than the operation, is keyed by the tool name and is applied when the tool list is served, after `operationOverrides`. When both set a description for the same tool, `tools.overrides` wins.
+- Only OpenAPI-mode servers (`spec` or `tools.file`) accept `operationOverrides`; on any other server it is a configuration error.
+
 ## Prompts for an OpenAPI backend (`prompts`)
 
 An OpenAPI spec has no way to describe MCP prompts, so an OpenAPI-mode server can serve them from a separate prompts document, kept apart from `spec`. Set exactly one source under `mcpServers.<name>.prompts`:

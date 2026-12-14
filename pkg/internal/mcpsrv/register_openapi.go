@@ -183,7 +183,11 @@ func BuildCatalog(
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	opt := newRegisterOpenAPIOption(opts)
-	exclude := newOperationExcluder(ctx, opt.excludeTools)
+	b := operationBuilder{
+		exclude:         newOperationExcluder(ctx, opt.excludeTools),
+		docs:            newOperationDocsOverrider(opt.operationOverrides),
+		describesResult: opt.describesResult,
+	}
 
 	register := NewMCPToolRegistry()
 	register.setSpecHash(source.Hash)
@@ -191,23 +195,30 @@ func BuildCatalog(
 	switch source.Format {
 	case oastomcptool.SpecFormatSwagger2:
 		if err := swagger(
-			ctx, client, register, source.Swagger, source.SpecPath, baseUrl, headers, exclude,
-			opt.describesResult,
+			ctx, client, register, source.Swagger, source.SpecPath, baseUrl, headers, b,
 		); err != nil {
 			return nil, err
 		}
 	case oastomcptool.SpecFormatOpenAPI3:
 		register.setOpenAPISpec(source.OpenAPI)
 		if err := openapi(
-			ctx, client, register, source.OpenAPI, source.SpecPath, baseUrl, headers, exclude,
-			opt.describesResult,
+			ctx, client, register, source.OpenAPI, source.SpecPath, baseUrl, headers, b,
 		); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("unsupported spec format: %q", source.Format)
 	}
+	b.docs.warnUnmatched(ctx)
 	return register, nil
+}
+
+// operationBuilder は、spec の operation をツールにするときに設定から当てるものをまとめる。
+type operationBuilder struct {
+	exclude operationExcluder
+	docs    *operationDocsOverrider
+	// describesResult は、ツールの説明に結果のフィールド一覧を書くかを返す。
+	describesResult func(toolName string) bool
 }
 
 func swagger(
@@ -218,8 +229,7 @@ func swagger(
 	specPath string,
 	baseUrl string,
 	headers map[string]string,
-	exclude operationExcluder,
-	describesResult func(toolName string) bool,
+	b operationBuilder,
 ) (rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/swagger")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -232,7 +242,10 @@ func swagger(
 		for method, operation := range pathItem.Operations() {
 			operationId := operationIDOrDerived(operation.OperationID, method, path)
 			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
-			if exclude(operationId, baseToolName, method, path) {
+			summary, description := b.docs.apply(
+				operationId, operation.Summary, operation.Description,
+			)
+			if b.exclude(operationId, baseToolName, method, path) {
 				continue
 			}
 
@@ -251,8 +264,8 @@ func swagger(
 			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
 				method:      method,
 				path:        path,
-				summary:     operation.Summary,
-				description: operation.Description,
+				summary:     summary,
+				description: description,
 				extensions:  operation.Extensions,
 				inputSchema: oastomcptool.BuildInputSchemaSwagger(
 					operation,
@@ -262,7 +275,7 @@ func swagger(
 				isBinaryResponse: isBinaryResponse,
 				binaryFields:     oastomcptool.ResponseBinaryFieldsSwagger(operation, spec),
 				resultFields: func() string {
-					if !describesResult(baseToolName) {
+					if !b.describesResult(baseToolName) {
 						return ""
 					}
 					return responseResultFields(oastomcptool.ResponseShapeSwagger(operation, spec))
@@ -281,8 +294,7 @@ func openapi(
 	specPath string,
 	baseUrl string,
 	headers map[string]string,
-	exclude operationExcluder,
-	describesResult func(toolName string) bool,
+	b operationBuilder,
 ) (rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/openapi")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -295,7 +307,10 @@ func openapi(
 		for method, operation := range pathItem.Operations() {
 			operationId := operationIDOrDerived(operation.OperationID, method, path)
 			baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
-			if exclude(operationId, baseToolName, method, path) {
+			summary, description := b.docs.apply(
+				operationId, operation.Summary, operation.Description,
+			)
+			if b.exclude(operationId, baseToolName, method, path) {
 				continue
 			}
 
@@ -312,14 +327,14 @@ func openapi(
 			registerOperationTool(ctx, register, baseToolName, ToolFunc(toolFunc), operationTool{
 				method:           method,
 				path:             path,
-				summary:          operation.Summary,
-				description:      operation.Description,
+				summary:          summary,
+				description:      description,
 				extensions:       operation.Extensions,
 				inputSchema:      oastomcptool.BuildInputSchema(operation),
 				isBinaryResponse: isBinaryResponse,
 				binaryFields:     oastomcptool.ResponseBinaryFields(operation),
 				resultFields: func() string {
-					if !describesResult(baseToolName) {
+					if !b.describesResult(baseToolName) {
 						return ""
 					}
 					return responseResultFields(oastomcptool.ResponseShape(operation))
@@ -435,6 +450,67 @@ func newOperationExcluder(ctx context.Context, patterns []string) operationExclu
 			slog.String("operation", fmt.Sprintf("%s %s", strings.ToUpper(method), path)),
 		)
 		return true
+	}
+}
+
+// operationDocsOverrider は tools.operationOverrides を operationId で引けるようにした
+// もの。どの上書きが spec の operation に当たったかを記録し、当たらなかったもの
+// （operationId の書き間違いや、spec から消えた operation）を警告できるようにする。
+// nil は何も上書きしない。
+type operationDocsOverrider struct {
+	byID    map[string]config.OperationOverride
+	order   []string
+	matched map[string]bool
+}
+
+func newOperationDocsOverrider(overrides []config.OperationOverride) *operationDocsOverrider {
+	if len(overrides) == 0 {
+		return nil
+	}
+	o := &operationDocsOverrider{
+		byID:    make(map[string]config.OperationOverride, len(overrides)),
+		order:   make([]string, 0, len(overrides)),
+		matched: make(map[string]bool, len(overrides)),
+	}
+	for _, override := range overrides {
+		if _, dup := o.byID[override.OperationID]; !dup {
+			o.order = append(o.order, override.OperationID)
+		}
+		o.byID[override.OperationID] = override
+	}
+	return o
+}
+
+// apply は operationID（operationId、無ければ "<method>_<path>"）の operation の
+// summary / description に上書きを当てた値を返す。
+func (o *operationDocsOverrider) apply(
+	operationID, summary, description string,
+) (string, string) {
+	if o == nil {
+		return summary, description
+	}
+	override, ok := o.byID[operationID]
+	if !ok {
+		return summary, description
+	}
+	o.matched[operationID] = true
+	return override.Apply(summary, description)
+}
+
+// warnUnmatched は spec のどの operation にも当たらなかった上書きを警告する。
+// tools.exclude で除外した operation に当たったものは、当たったものとして扱う。
+func (o *operationDocsOverrider) warnUnmatched(ctx context.Context) {
+	if o == nil {
+		return
+	}
+	for _, id := range o.order {
+		if o.matched[id] {
+			continue
+		}
+		slog.WarnContext(ctx,
+			"tools.operationOverrides entry matches no operation in the spec; ignored",
+			slog.String("operationId", id),
+		)
 	}
 }
 
