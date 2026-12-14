@@ -51,6 +51,10 @@ type ToolsConfig struct {
 	// operationId は大文字小文字を区別するので、viper がキーを小文字化するマップではなく
 	// リストで受け取る。
 	OperationOverrides []OperationOverride `mapstructure:"operationOverrides"`
+	// OperationOverridesFile は OperationOverrides と同じ形の上書きを書いた別ファイルの
+	// パス。設定のロード時に読み、OperationOverrides の後ろへ足す
+	// （loadOperationOverridesFiles）。
+	OperationOverridesFile string `mapstructure:"operationOverridesFile"`
 
 	// ResultFilter は、呼び出し元がツールの結果に JMESPath の式を適用して、必要な部分
 	// だけを受け取れるようにする設定。
@@ -268,7 +272,7 @@ func (c ToolsConfig) ValidateWithContext(ctx context.Context) error {
 // validateOperationOverrides は operationOverrides の各要素に operationId と、
 // 差し替える値が少なくとも 1 つあること、operationId が重複しないことを検査する。
 func validateOperationOverrides(overrides []OperationOverride) error {
-	seen := make(map[string]int, len(overrides))
+	seen := make(map[string]struct{}, len(overrides))
 	for i, o := range overrides {
 		if o.OperationID == "" {
 			return fmt.Errorf("operationOverrides[%d]: operationId is required", i)
@@ -278,13 +282,16 @@ func validateOperationOverrides(overrides []OperationOverride) error {
 				"operationOverrides[%d] (%q): set summary and/or description", i, o.OperationID,
 			)
 		}
-		if prev, dup := seen[o.OperationID]; dup {
+		if _, dup := seen[o.OperationID]; dup {
+			// operationOverridesFile の分も後ろに足してから検査するので、添字ではなく
+			// operationId で示す。
 			return fmt.Errorf(
-				"operationOverrides[%d] and [%d] both target operationId %q",
-				prev, i, o.OperationID,
+				"operationOverrides: operationId %q is overridden more than once "+
+					"(across operationOverrides and operationOverridesFile)",
+				o.OperationID,
 			)
 		}
-		seen[o.OperationID] = i
+		seen[o.OperationID] = struct{}{}
 	}
 	return nil
 }

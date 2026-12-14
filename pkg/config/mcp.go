@@ -555,12 +555,17 @@ func (s Server) HasAgents() bool {
 	return len(s.Agents) > 0
 }
 
-// validateOperationOverridesMode は tools.operationOverrides が OpenAPI モードでだけ
-// 使われているかを検査する。spec の operation を書き換える設定なので、他のモードで
+// validateOperationOverridesMode は tools.operationOverrides（と operationOverridesFile）が
+// OpenAPI モードでだけ使われているかを検査する。spec の operation を書き換える設定なので、他のモードで
 // 黙って無視すると設定の誤りに気づけない。
 func (s Server) validateOperationOverridesMode(any) error {
-	if s.Tools != nil && len(s.Tools.OperationOverrides) > 0 && !s.IsOpenAPI() {
-		return fmt.Errorf("operationOverrides is only supported in OpenAPI mode")
+	if s.Tools == nil || s.IsOpenAPI() {
+		return nil
+	}
+	if len(s.Tools.OperationOverrides) > 0 || s.Tools.OperationOverridesFile != "" {
+		return fmt.Errorf(
+			"operationOverrides / operationOverridesFile is only supported in OpenAPI mode",
+		)
 	}
 	return nil
 }

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,7 +42,7 @@ func TestToolsConfig_Validate_OperationOverrides(t *testing.T) {
 				{OperationID: "addPet", Summary: text("b")},
 				{OperationID: "getPetById", Description: text("c")},
 			}},
-			wantErr: `operationOverrides[0] and [2] both target operationId "getPetById"`,
+			wantErr: `operationId "getPetById" is overridden more than once`,
 		},
 		{
 			// operationId は大文字小文字を区別するので、表記の違うものは別の operation。
@@ -167,5 +169,137 @@ mcpServers:
         - operationId: getIssue
           summary: Get an issue
 `)
-	require.ErrorContains(t, err, "operationOverrides is only supported in OpenAPI mode")
+	require.ErrorContains(t, err, "is only supported in OpenAPI mode")
+}
+
+func writeOperationOverridesFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operation-overrides.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func TestLoadInternal_OperationOverridesFile(t *testing.T) {
+	path := writeOperationOverridesFile(t, `
+operationOverrides:
+  - operationId: findPetsByStatus
+    summary: ""
+    description: Search pets by adoption status.
+  - operationId: addPet
+    summary: Register a new pet
+`)
+	cfg, err := loadFromYAML(t, `
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: `+path+`
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a pet
+`)
+	require.NoError(t, err)
+
+	// 設定ファイルに直接書いたものが先、ファイルの分が後ろに足される。
+	overrides := cfg.MCPServer["petstore"].Tools.OperationOverrides
+	require.Equal(t, []OperationOverride{
+		{OperationID: "getPetById", Summary: new("Look up a pet")},
+		{
+			OperationID: "findPetsByStatus",
+			Summary:     new(""),
+			Description: new("Search pets by adoption status."),
+		},
+		{OperationID: "addPet", Summary: new("Register a new pet")},
+	}, overrides)
+}
+
+func TestLoadInternal_OperationOverridesFile_JSON(t *testing.T) {
+	path := writeOperationOverridesFile(t,
+		`{"operationOverrides": [{"operationId": "getPetById", "summary": "Look up a pet"}]}`)
+	cfg, err := loadFromYAML(t, `
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: `+path+`
+`)
+	require.NoError(t, err)
+	require.Equal(t, []OperationOverride{
+		{OperationID: "getPetById", Summary: new("Look up a pet")},
+	}, cfg.MCPServer["petstore"].Tools.OperationOverrides)
+}
+
+func TestLoadInternal_OperationOverridesFile_Invalid(t *testing.T) {
+	config := func(path string) string {
+		return `
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: ` + path + `
+      operationOverrides:
+        - operationId: getPetById
+          summary: Look up a pet
+`
+	}
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "unknown key",
+			content: "operationOverrides:\n  - operationID: getPetById\n    summray: x\n",
+			wantErr: "invalid keys",
+		},
+		{
+			name:    "entry without a value",
+			content: "operationOverrides:\n  - operationId: addPet\n",
+			wantErr: `operationOverrides[0] ("addPet"): set summary and/or description`,
+		},
+		{
+			name:    "duplicate within the file",
+			content: "operationOverrides:\n  - {operationId: addPet, summary: a}\n  - {operationId: addPet, summary: b}\n",
+			wantErr: `operationId "addPet" is overridden more than once`,
+		},
+		{
+			// 設定ファイルに直接書いたものとファイルの分とで重なっていてもエラーにする。
+			name:    "duplicate across inline and file",
+			content: "operationOverrides:\n  - {operationId: getPetById, summary: b}\n",
+			wantErr: `operationId "getPetById" is overridden more than once`,
+		},
+		{
+			name:    "not YAML",
+			content: "operationOverrides: [",
+			wantErr: "parse ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeOperationOverridesFile(t, tt.content)
+			_, err := loadFromYAML(t, config(path))
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := loadFromYAML(t, config(filepath.Join(t.TempDir(), "missing.yaml")))
+		require.ErrorContains(t, err, "mcpServers.petstore.tools.operationOverridesFile: read ")
+	})
+
+	t.Run("not OpenAPI mode", func(t *testing.T) {
+		_, err := loadFromYAML(t, `
+mcpServers:
+  github:
+    description: GitHub
+    transport: http
+    url: https://example.com/mcp
+    tools:
+      operationOverridesFile: /nonexistent/operation-overrides.yaml
+`)
+		require.ErrorContains(t, err, "is only supported in OpenAPI mode")
+	})
 }

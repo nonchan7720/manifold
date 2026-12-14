@@ -92,7 +92,49 @@ mcpServers:
 - **Where it shows**: the overrides are applied while the catalog is built, as if the spec said so: in `tools/list`, in the `summary` / `description` of [`/mcp/list?tools=true`](authorization.md#tool-catalog-for-policy-authoring), in `manifold openapi tools` and in a generated `tools.file`. They are re-applied after every [`specRefresh`](#refreshing-the-spec-periodically-gatewayspecrefresh). Breaking-change detection (`openapi diff`, `specRefresh`) looks at the spec itself and is not affected.
 - **With `tools.file`**: the overrides are written into the file's `tools` section by `manifold openapi generate` and re-applied when the gateway rebuilds the catalog from it, so changing them makes the file stale: regenerate it (see [The generated file](openapi-cli.md#the-generated-file-toolsfile)).
 - **With `tools.overrides`**: [`tools.overrides`](tool-selection.md) works on the tool rather than the operation, is keyed by the tool name and is applied when the tool list is served, after `operationOverrides`. When both set a description for the same tool, `tools.overrides` wins.
-- Only OpenAPI-mode servers (`spec` or `tools.file`) accept `operationOverrides`; on any other server it is a configuration error.
+- Only OpenAPI-mode servers (`spec` or `tools.file`) accept `operationOverrides` / `operationOverridesFile`; on any other server they are a configuration error.
+
+#### Keeping the overrides in a separate file (`tools.operationOverridesFile`)
+
+A long list of overrides can make the config outgrow a single Kubernetes ConfigMap: a ConfigMap holds at most 1 MiB, and client-side `kubectl apply` already fails at 256 KiB because it copies the whole object into the `kubectl.kubernetes.io/last-applied-configuration` annotation. `tools.operationOverridesFile` names a separate YAML or JSON file with the same entries, so the overrides can live in their own ConfigMap:
+
+```yaml
+# config.yaml
+mcpServers:
+  petstore:
+    description: Swagger Petstore
+    spec: https://petstore3.swagger.io/api/v3/openapi.json
+    tools:
+      operationOverridesFile: /etc/manifold/overrides/petstore.yaml
+```
+
+```yaml
+# /etc/manifold/overrides/petstore.yaml
+operationOverrides:
+  - operationId: getPetById
+    summary: Look up a single pet by its numeric ID.
+  - operationId: findPetsByStatus
+    summary: ""
+    description: Search pets by adoption status.
+```
+
+```yaml
+# Mount the ConfigMap next to the config
+volumes:
+  - name: overrides
+    configMap:
+      name: manifold-operation-overrides   # data: { petstore.yaml: ... }
+containers:
+  - name: manifold
+    volumeMounts:
+      - name: overrides
+        mountPath: /etc/manifold/overrides
+        readOnly: true
+```
+
+- The file is read once when the config is loaded, so a change takes effect on the next restart, like any other config change. A missing or invalid file, or an unknown key in it, fails startup with an error naming the server and the file. The path is used as written (a relative path is resolved against the working directory, as for `tools.file`), and `${VAR}` is not expanded inside the file.
+- The entries follow the rules above. The file's entries are added after the inline `operationOverrides`, and an `operationId` may appear only once across both. A server may use either or both.
+- Like the inline list, changing the file makes a `tools.file` stale when a tool description changes, and `manifold openapi generate` reads the file as well.
 
 ## Prompts for an OpenAPI backend (`prompts`)
 
