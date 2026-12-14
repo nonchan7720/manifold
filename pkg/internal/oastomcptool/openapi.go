@@ -199,11 +199,14 @@ type formParameter struct {
 	// oneOf[object, file] の配列）かどうか。true なら、値をファイルとして扱うかは値ごとに
 	// looksLikeFileValue で決める（fileAt を参照）。
 	fileMixed bool
-	// elem は、fileMixed の位置に配列が来たときの要素の formParameter（それ以外は nil）。
-	// fileMixed の配列では要素のスキーマから作ったもの、oneOf / anyOf では、配列のブランチが
-	// 1 つだけのときに、要素ごとにファイルか決めるそのブランチの要素のもの。ファイルの形でない要素は、この位置の formParameter では
-	// なくこれで扱う（要素が oneOf[file, array[file]] の配列のブランチや、それがさらに入れ子に
-	// なる場合でも、その中のファイル判定を保つため）。
+	// elem は、この位置に配列が来たときの要素の formParameter（分からなければ nil）。
+	// 配列のスキーマでは要素のスキーマから作ったもの。oneOf / anyOf では、配列をとりうる
+	// ブランチ（直接の配列のブランチと、elem を持つブランチ）の要素の formParameter を
+	// mergeFormParameter で併合したもの。fileMixed の位置で、ファイルの形でない要素は、
+	// この位置の formParameter ではなくこれで扱う（要素が oneOf[file, array[file]] の配列の
+	// ブランチや、それがさらに入れ子になる場合でも、その中のファイル判定を保つため）。
+	// 要素のどこかが循環参照などで打ち切られていれば nil か cut にして、この位置で併合した
+	// プロパティで扱う（nonFileItem を参照）。
 	elem *formParameter
 	// cut は、循環参照か展開数の上限で子を展開しなかった formParameter かどうか。
 	// プロパティや要素の情報を持たないので、elem としては使わない（nonFileItem を参照）。
@@ -424,11 +427,7 @@ func mergeFormParameterBranches(
 		if !branch.isFile || branch.fileMixed {
 			res.mixed = true
 		}
-		if shape, _ := mergeAllOfShape(ref.Value); schemaTypeStr(shape.Type) == "array" ||
-			shape.Items != nil {
-			res.arrays++
-			res.elem = branch.elem
-		}
+		res.addElem(ref.Value, branch)
 		if discriminator == nil || discriminator.PropertyName == "" {
 			continue
 		}
@@ -454,14 +453,86 @@ type formBranches struct {
 	isFile bool
 	// mixed はファイル以外のブランチ（またはファイルかどうかが値で決まるブランチ）があるか。
 	mixed bool
-	// arrays は配列のブランチの数。
-	arrays int
-	// elem は、配列のブランチがちょうど 1 つのとき、その要素の formParameter（要素ごとに
-	// ファイルか決める配列のブランチ、例: oneOf[file, array[oneOf[file, array[file]]]] の
-	// 配列のブランチのときだけ。それ以外は nil）。
+	// elem は、配列をとりうるブランチの要素の formParameter を併合したもの（無ければ nil）。
 	elem *formParameter
+	// elemUnknown は、配列をとりうるブランチのどれかで、要素の formParameter が循環参照などで
+	// 打ち切られているか（このとき elem は使わない）。
+	elemUnknown bool
 	// discBranches は判別子の値 -> そのブランチの formParameters。
 	discBranches map[string]formParameters
+}
+
+// addElem は、ブランチ（スキーマ schema、formParameter branch）に配列が来たときの要素の
+// formParameter を elem に併合する。要素の formParameter は、branch が elem を持てばそれ
+// （配列のスキーマと、配列をとりうる oneOf / anyOf）、配列のスキーマで elem が無ければ
+// branch 自身（要素の情報は配列の formParameter に併合してある）。配列をとらないブランチは
+// 何もしない。
+func (b *formBranches) addElem(schema *openapi3.Schema, branch formParameter) {
+	var elem formParameter
+	switch {
+	case branch.cut:
+		// ブランチ自体が打ち切られていて、配列をとるかどうかも分からない。
+		b.elemUnknown = true
+		return
+	case branch.elem != nil:
+		elem = *branch.elem
+	default:
+		shape, _ := mergeAllOfShape(schema)
+		if schemaTypeStr(shape.Type) != "array" && shape.Items == nil {
+			return
+		}
+		elem = branch
+	}
+	if elem.cut {
+		b.elemUnknown = true
+		return
+	}
+	b.elem = mergeElem(b.elem, &elem)
+}
+
+// mergeElem は、配列の要素の formParameter（nil は無し）を併合する。
+func mergeElem(a, b *formParameter) *formParameter {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	merged := mergeFormParameter(*a, *b)
+	return &merged
+}
+
+// mergeFormParameter は、同じ位置に来うる 2 つの formParameter を併合する。どちらかが
+// ファイルならファイル入力とし、ファイル以外もとりうれば（片方がファイルでないか、fileMixed
+// なら）fileMixed にする。プロパティは和をとり、同じ名前は再帰的に併合する。配列の要素
+// （elem）も同じく併合する。判別子は a を優先する。a と b の map は書き換えない。
+func mergeFormParameter(a, b formParameter) formParameter {
+	merged := formParameter{
+		isFile:                a.isFile || b.isFile,
+		cut:                   a.cut || b.cut,
+		originalName:          a.originalName,
+		parameters:            make(formParameters, len(a.parameters)+len(b.parameters)),
+		discriminatorProperty: a.discriminatorProperty,
+		discriminatorBranches: a.discriminatorBranches,
+		elem:                  mergeElem(a.elem, b.elem),
+	}
+	merged.fileMixed = merged.isFile &&
+		(!a.isFile || !b.isFile || a.fileMixed || b.fileMixed)
+	if merged.originalName == "" {
+		merged.originalName = b.originalName
+	}
+	if merged.discriminatorProperty == "" {
+		merged.discriminatorProperty = b.discriminatorProperty
+		merged.discriminatorBranches = b.discriminatorBranches
+	}
+	maps.Copy(merged.parameters, a.parameters)
+	for name, param := range b.parameters {
+		if prev, ok := merged.parameters[name]; ok {
+			param = mergeFormParameter(prev, param)
+		}
+		merged.parameters[name] = param
+	}
+	return merged
 }
 
 // newFormParameterVisited は newFormParameter の実体。visited（schemaWalk）は循環参照による
@@ -512,16 +583,13 @@ func newFormParameterVisited(
 		// ブランチにファイルがある。ファイル以外のブランチもあれば、値の形でファイルか決める。
 		fp.isFile = true
 		fp.fileMixed = oneOf.mixed || anyOf.mixed
-		// 配列のブランチが 1 つだけなら、この位置に来た配列の要素はそのブランチの要素として扱う
-		// （入れ子の中のファイルの判定を保つ）。複数あれば、要素がどのブランチのものか値からは
-		// 決められないので、要素は全ブランチのプロパティを併合したこの位置の formParameter で
-		// 扱う（nonFileItem で elem が nil のとき）。
-		if fp.fileMixed && oneOf.arrays+anyOf.arrays == 1 {
-			fp.elem = oneOf.elem
-			if fp.elem == nil {
-				fp.elem = anyOf.elem
-			}
-		}
+	}
+	// この位置に来た配列の要素は、配列をとりうる全ブランチの要素を併合したもので扱う（入れ子の
+	// 中のファイルの判定と、各ブランチの要素のプロパティを両方保つ）。ファイル入力でない位置でも
+	// 記録しておき、この位置をブランチに持つ oneOf / anyOf へ引き継ぐ。要素のどこかが打ち切られて
+	// いれば使わない（nonFileItem で、この位置で併合したプロパティで扱う）。
+	if !oneOf.elemUnknown && !anyOf.elemUnknown {
+		fp.elem = mergeElem(oneOf.elem, anyOf.elem)
 	}
 	switch {
 	case oneOf.discBranches != nil:
@@ -551,10 +619,10 @@ func newFormParameterVisited(
 			// 値の形でファイルか決める。
 			fp.fileMixed = kind.mixed && (!fp.isFile || fp.fileMixed)
 			fp.isFile = true
-			if fp.fileMixed {
-				fp.elem = &items
-			}
 		}
+		// 配列の要素は要素のスキーマの formParameter で扱う（打ち切られていれば cut のまま
+		// 記録し、nonFileItem では使わない）。
+		fp.elem = &items
 		if items.discriminatorProperty != "" {
 			fp.discriminatorProperty = items.discriminatorProperty
 			fp.discriminatorBranches = items.discriminatorBranches

@@ -570,6 +570,135 @@ func TestCreateToolFunction_Multipart_MultipleArrayBranches(t *testing.T) {
 	}, files)
 }
 
+// indirectArrayBranchSchemas は、配列のブランチを入れ子の anyOf を介して持つ
+// anyOf[file, anyOf[file, array[anyOf[file, array[file]]]]] と、配列のブランチが 2 つあり、
+// 一方の要素が入れ子の配列をとる anyOf[file, array[anyOf[file, array[file]]], array[object{b: file}]]
+// を返す。
+func indirectArrayBranchSchemas() (indirect, multi *openapi3.Schema) {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	files := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: file},
+	}
+	fileOrFiles := &openapi3.Schema{AnyOf: openapi3.SchemaRefs{{Value: file}, {Value: files}}}
+	arrayOfFileOrFiles := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: fileOrFiles},
+	}
+	inner := &openapi3.Schema{
+		AnyOf: openapi3.SchemaRefs{{Value: file}, {Value: arrayOfFileOrFiles}},
+	}
+	indirect = &openapi3.Schema{AnyOf: openapi3.SchemaRefs{{Value: file}, {Value: inner}}}
+	withB := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Required:   []string{"b"},
+		Properties: openapi3.Schemas{"b": {Value: file}},
+	}
+	multi = &openapi3.Schema{AnyOf: openapi3.SchemaRefs{
+		{Value: file},
+		{Value: arrayOfFileOrFiles},
+		{Value: &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: withB},
+		}},
+	}}
+	return indirect, multi
+}
+
+// 配列のブランチが入れ子の anyOf を介していても、配列のブランチが複数あっても、入れ子の配列の
+// 中のファイルとほかのブランチのプロパティを、どちらもファイルとして解決する。
+func TestCreateToolFunction_JSONBody_IndirectAndMultipleArrayBranches(t *testing.T) {
+	indirect, multi := indirectArrayBranchSchemas()
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	for name, tc := range map[string]struct {
+		schema *openapi3.Schema
+		value  []any
+		want   []any
+	}{
+		"indirect": {
+			schema: indirect,
+			value:  []any{[]any{map[string]any{"text": "hello"}}},
+			want:   []any{[]any{hello}},
+		},
+		"multiple": {
+			schema: multi,
+			value: []any{
+				[]any{map[string]any{"text": "hello"}},
+				map[string]any{"b": map[string]any{"text": "hello"}},
+			},
+			want: []any{[]any{hello}, map[string]any{"b": hello}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var captured map[string]any
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+					w.WriteHeader(http.StatusOK)
+					w.Write([]byte(`{}`)) //nolint: errcheck
+				}),
+			)
+			defer srv.Close()
+
+			op := jsonOperation(&openapi3.Schema{
+				Type:       &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{"value": {Value: tc.schema}},
+			})
+			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+			_, _, err := fn(context.Background(), map[string]any{
+				"body": map[string]any{"value": tc.value},
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, captured["value"])
+		})
+	}
+}
+
+func TestCreateToolFunction_FormURLEncoded_IndirectAndMultipleArrayBranches(t *testing.T) {
+	indirect, multi := indirectArrayBranchSchemas()
+	for name, tc := range map[string]struct {
+		schema *openapi3.Schema
+		value  []any
+		want   url.Values
+	}{
+		"indirect": {
+			schema: indirect,
+			value:  []any{[]any{map[string]any{"text": "deep"}}},
+			want:   url.Values{"value[0]": {"deep"}},
+		},
+		"multiple": {
+			schema: multi,
+			value: []any{
+				[]any{map[string]any{"text": "deep"}},
+				map[string]any{"b": map[string]any{"text": "bee"}},
+			},
+			want: url.Values{"value[0]": {"deep"}, "value[1][b]": {"bee"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var captured url.Values
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					require.NoError(t, r.ParseForm())
+					captured = r.PostForm
+					w.WriteHeader(http.StatusOK)
+					w.Write([]byte(`{}`)) //nolint: errcheck
+				}),
+			)
+			defer srv.Close()
+
+			op := urlencodedOperation(&openapi3.Schema{
+				Type:       &openapi3.Types{"object"},
+				Properties: openapi3.Schemas{"value": {Value: tc.schema}},
+			})
+			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+			_, _, err := fn(context.Background(), map[string]any{"value": tc.value})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, captured)
+		})
+	}
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
