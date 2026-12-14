@@ -316,6 +316,162 @@ func TestCreateToolFunction_Multipart_ArrayOfFileOrFileArrayItems(t *testing.T) 
 	require.Equal(t, map[string][]string{"list[0]": {"inner"}, "list": {"outer"}}, files)
 }
 
+// nestedFileOrFileArrayItems は、要素が oneOf[file, array[oneOf[file, array[file]]]] の配列を返す。
+func nestedFileOrFileArrayItems() *openapi3.Schema {
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	files := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: file},
+	}
+	inner := &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}, {Value: files}}}
+	innerArray := &openapi3.Schema{
+		Type:  &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{Value: inner},
+	}
+	return &openapi3.Schema{
+		Type: &openapi3.Types{"array"},
+		Items: &openapi3.SchemaRef{
+			Value: &openapi3.Schema{OneOf: openapi3.SchemaRefs{{Value: file}, {Value: innerArray}}},
+		},
+	}
+}
+
+// 配列のブランチがさらに oneOf の配列を持つ入れ子でも、内側の要素をファイルとして解決する
+// （分岐のマージで配列のブランチの要素の判定を失わない）。
+func TestCreateToolFunction_JSONBody_NestedFileOrFileArrayItems(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{
+			"list": []any{
+				[]any{[]any{map[string]any{"text": "hello"}}, map[string]any{"text": "hello"}},
+				hello,
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []any{[]any{[]any{hello}, hello}, hello}, captured["list"])
+}
+
+func TestCreateToolFunction_Multipart_NestedFileOrFileArrayItems(t *testing.T) {
+	files := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseMultipartForm(1<<20))
+		for name, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				f, err := fh.Open()
+				require.NoError(t, err)
+				b, err := io.ReadAll(f)
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				files[name] = append(files[name], string(b))
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := multipartOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"list": []any{
+			[]any{[]any{map[string]any{"text": "deep"}}, map[string]any{"text": "middle"}},
+			base64.StdEncoding.EncodeToString([]byte("outer")),
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		"list[0][0]": {"deep"},
+		"list[0]":    {"middle"},
+		"list":       {"outer"},
+	}, files)
+}
+
+func TestCreateToolFunction_FormURLEncoded_NestedFileOrFileArrayItems(t *testing.T) {
+	var captured url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		captured = r.PostForm
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	op := urlencodedOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	_, _, err := fn(context.Background(), map[string]any{
+		"list": []any{
+			[]any{[]any{map[string]any{"text": "deep"}}, map[string]any{"text": "middle"}},
+			base64.StdEncoding.EncodeToString([]byte("outer")),
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, url.Values{
+		"list[0][0]": {"deep"},
+		"list[0]":    {"middle"},
+		"list":       {"outer"},
+	}, captured)
+}
+
+// 再帰する oneOf の配列のブランチ（要素が循環で打ち切られる）でも、配列の要素のオブジェクトは
+// この位置のプロパティ（ファイルのプロパティを含む）で扱う。
+func TestCreateToolFunction_JSONBody_RecursiveFileOrArrayBranch(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`)) //nolint: errcheck
+	}))
+	defer srv.Close()
+
+	file := &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}
+	object := &openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"doc": {Value: file}},
+	}
+	value := &openapi3.Schema{}
+	value.OneOf = openapi3.SchemaRefs{
+		{Value: file},
+		{Value: object},
+		{Value: &openapi3.Schema{
+			Type:  &openapi3.Types{"array"},
+			Items: &openapi3.SchemaRef{Value: value},
+		}},
+	}
+	op := jsonOperation(&openapi3.Schema{
+		Type:       &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{"value": {Value: value}},
+	})
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
+	_, _, err := fn(context.Background(), map[string]any{
+		"body": map[string]any{
+			"value": []any{map[string]any{"doc": map[string]any{"text": "hello"}}, hello},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"doc": hello}, hello}, captured["value"])
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
