@@ -39,6 +39,7 @@ flowchart TD
 - **ツール認可**: 呼び出し元ごとに使えるツールを OPA サイドカーで判定します（[ツール認可](docs/authorization_ja.md)）
 - **ガードレール**: ツールの引数と結果を外部のガードレールで検査します（[ガードレール](docs/guardrails_ja.md)）
 - **監査ログ**: ツール呼び出しごとに JSON を 1 行記録します（[監査ログ](docs/audit-log_ja.md)）
+- **ツール呼び出しメトリクスのキュー送信**: `tools/call` ごとのイベント（ステータス・エラーメッセージ・所要時間）を Amazon SQS / Redis Streams へ非同期送信します（[ツール呼び出しメトリクス](docs/tool-metrics_ja.md)）
 - **OpenTelemetry**: トレース・メトリクス・ログを OTLP でエクスポートします。メトリクスは Prometheus 形式でも公開できます（[オブザーバビリティ](docs/observability_ja.md)）
 
 **運用する**
@@ -140,6 +141,7 @@ curl http://localhost:9999/mcp/list
 | [ツール認可](docs/authorization_ja.md) | OPA サイドカーによる呼び出し元ごとのツール認可（`authz`） |
 | [ガードレール](docs/guardrails_ja.md) | ツールの引数と結果の検査（`guardrail`） |
 | [監査ログ](docs/audit-log_ja.md) | ツール呼び出しごとの JSON 1 行の記録（`audit`） |
+| [ツール呼び出しメトリクス](docs/tool-metrics_ja.md) | ツール呼び出しごとのイベントを Amazon SQS / Redis Streams へ送信（`toolMetrics`） |
 | **運用** | |
 | [Kubernetes / 複数レプリカでの運用](docs/kubernetes_ja.md) | レプリカ、プローブ、グレースフルシャットダウン、オートスケールのチェックリスト |
 | [オブザーバビリティ](docs/observability_ja.md) | OpenTelemetry のトレース・メトリクス・ログ（`telemetry`） |

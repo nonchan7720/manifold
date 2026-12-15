@@ -34,6 +34,7 @@ import (
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/nonchan7720/manifold/pkg/services/identity"
+	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -272,14 +273,10 @@ func authzMiddlewareFn(
 	}
 	cfg = cfg.WithDefaults()
 	return func(name string) []mcp.Middleware {
-		// 判定 input の service はサーバーのサービスコード。設定に無い名前
-		// （通常は起こらない）はサーバー名をそのまま使う（ServiceCode の既定と同じ）。
-		service := name
-		if srv, ok := servers[name]; ok && srv != nil {
-			service = srv.ServiceCode()
-		}
 		return []mcp.Middleware{
-			mcpsrv.NewAuthzMiddleware(name, service, decider, cfg.Headers, cfg.Input.FromHeaders),
+			mcpsrv.NewAuthzMiddleware(
+				name, serviceCodeOf(servers, name), decider, cfg.Headers, cfg.Input.FromHeaders,
+			),
 		}
 	}
 }
@@ -302,12 +299,8 @@ func guardrailMiddlewareFn(
 		MaxFileBytes: cfg.Files.MaxBytesOrDefault(),
 	}
 	return func(name string) []mcp.Middleware {
-		service := name
-		if srv, ok := servers[name]; ok && srv != nil {
-			service = srv.ServiceCode()
-		}
 		return []mcp.Middleware{
-			mcpsrv.NewGuardrailMiddleware(name, service, g, opts),
+			mcpsrv.NewGuardrailMiddleware(name, serviceCodeOf(servers, name), g, opts),
 		}
 	}
 }
@@ -334,6 +327,15 @@ func combineMiddlewareFns(
 		}
 		return out
 	}
+}
+
+// serviceCodeOf はサーバー name のサービスコードを返す。設定に無い名前
+// （通常は起こらない）はサーバー名をそのまま使う（ServiceCode の既定と同じ）。
+func serviceCodeOf(servers config.Servers, name string) string {
+	if srv, ok := servers[name]; ok && srv != nil {
+		return srv.ServiceCode()
+	}
+	return name
 }
 
 func newMCPServer(
@@ -424,18 +426,20 @@ func runGatewayServer(ctx context.Context) error {
 	}
 	defer logsCleanup()
 
-	auditLogger, err := newAuditLogger()
+	auditLogger, toolMetricsRecorder, closeToolCallRecorders, err := newToolCallRecorders(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = auditLogger.Close() }()
+	defer closeToolCallRecorders()
 
 	authHandler := newAuthHandler(globalConfig, storeClient)
 	healthHandler := httphandler.NewHealthHandler()
 	const pathServerName = "server_name"
 	authzDecider := newAuthzDecider(globalConfig.Authz)
+	// ツールメトリクスは authz より外側に置き、認可で拒否された呼び出しも数える。
 	// authz の内側にガードレールを置く（拒否した呼び出しはガードレールに送らない）。
 	policyMiddleware := combineMiddlewareFns(
+		toolMetricsMiddlewareFn(toolMetricsRecorder, globalConfig.Authz, globalConfig.MCPServer),
 		authzMiddlewareFn(globalConfig.Authz, authzDecider, globalConfig.MCPServer),
 		guardrailMiddlewareFn(globalConfig.Guardrail, globalConfig.MCPServer),
 	)
@@ -563,6 +567,28 @@ func runGatewayServer(ctx context.Context) error {
 		drainDelay: sd.DrainDelay,
 		timeout:    sd.Timeout,
 	})
+}
+
+// newToolCallRecorders builds what records every tools/call: the audit logger
+// (globalConfig.Audit) and the tool metrics recorder (globalConfig.ToolMetrics),
+// each nil when disabled. closeAll stops both; call it after the HTTP server has
+// finished in-flight requests, so their tools/call are recorded too.
+func newToolCallRecorders(ctx context.Context) (
+	audit *mcpsrv.AuditLogger, rec *toolmetrics.Recorder, closeAll func(), err error,
+) {
+	audit, err = newAuditLogger()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	rec, stopToolMetrics, err := startToolMetrics(ctx, globalConfig.ToolMetrics, globalConfig.Redis)
+	if err != nil {
+		_ = audit.Close()
+		return nil, nil, nil, err
+	}
+	return audit, rec, func() {
+		stopToolMetrics()
+		_ = audit.Close()
+	}, nil
 }
 
 // newAuditLogger builds the audit logger for globalConfig.Audit (nil when
