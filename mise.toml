@@ -10,7 +10,7 @@ go = "1.27.5"
 golangci-lint = "2.15.0"
 setup-envtest = "0.25.3"
 runn = "1.11.1"
-buf = "1.73.0"
+buf = "1.76.0"
 # go.mod の google.golang.org/protobuf と揃える
 protoc-gen-go = "1.36.12"
 # 依存グラフの解析（.depgraph.yml）。Claude Code のプラグイン（.claude/settings.json）と CI（depgraph:ci）が使う。
