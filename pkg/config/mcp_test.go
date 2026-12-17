@@ -988,3 +988,24 @@ func TestServer_Validate_ClientRegistration(t *testing.T) {
 		})
 	}
 }
+
+func TestServer_CallTimeoutOrDefault_OpenAPIDefaultsTo10s(t *testing.T) {
+	s := Server{Spec: "openapi.yaml", BaseURL: "https://api.example.com"}
+	require.Equal(t, DefaultOpenAPICallTimeout, s.CallTimeoutOrDefault())
+	require.Equal(t, 10*time.Second, s.CallTimeoutOrDefault())
+
+	s.CallTimeout = 180 * time.Second
+	require.Equal(t, 180*time.Second, s.CallTimeoutOrDefault())
+}
+
+func TestServer_CallTimeoutOrDefault_OpenAPIWithToolsFile(t *testing.T) {
+	s := Server{Tools: &ToolsConfig{File: "tools.json"}}
+	require.True(t, s.IsOpenAPI())
+	require.Equal(t, DefaultOpenAPICallTimeout, s.CallTimeoutOrDefault())
+}
+
+func TestServer_CallTimeoutOrDefault_MCPBackendKeeps60s(t *testing.T) {
+	s := Server{Transport: MCPTransportHTTP, URL: "https://mcp.example.com"}
+	require.False(t, s.IsOpenAPI())
+	require.Equal(t, 60*time.Second, s.CallTimeoutOrDefault())
+}

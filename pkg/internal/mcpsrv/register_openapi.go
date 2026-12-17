@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi2"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -70,8 +69,14 @@ func RegisterOpenAPI(
 		[]string{baseUrl},
 		nil,
 	)
+	// このクライアントはツール関数（tools/call の上流リクエスト）専用。spec の取得は
+	// LoadSpecSource が別のクライアントで行うので、ここのタイムアウトは影響しない。
+	callTimeout := opt.callTimeout
+	if callTimeout <= 0 {
+		callTimeout = config.DefaultOpenAPICallTimeout
+	}
 	c := &http.Client{
-		Timeout:   10 * time.Second,
+		Timeout:   callTimeout,
 		Transport: rt,
 	}
 

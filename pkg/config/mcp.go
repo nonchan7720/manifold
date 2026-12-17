@@ -45,6 +45,12 @@ const (
 // message/send to an A2A agent.
 const DefaultCallTimeout = 60 * time.Second
 
+// DefaultOpenAPICallTimeout は OpenAPI / Swagger モードのサーバーで、
+// Server.CallTimeout が未設定（0 以下）のときに使う。tools/call 1 回が上流 API へ送る
+// HTTP リクエストの上限。1.29.x 以前の固定値（10 秒）を既定として維持する。
+// 変えたい場合は callTimeout を設定する（${VAR:-10s} で環境変数から与えられる）。
+const DefaultOpenAPICallTimeout = 10 * time.Second
+
 type Servers map[string]*Server
 
 type Server struct {
@@ -109,7 +115,9 @@ type Server struct {
 	Identity string `mapstructure:"identity"` // identities プロファイル名の参照
 
 	// CallTimeout はバックエンドへの 1 回のリクエストのタイムアウト（http / stdio /
-	// reverse、A2A は message/send）。未設定/0以下は DefaultCallTimeout。
+	// reverse、A2A は message/send、OpenAPI モードでは tools/call 1 回が上流へ送る
+	// HTTP リクエスト。spec の取得には効かない）。未設定/0以下は、OpenAPI モードでは
+	// DefaultOpenAPICallTimeout、それ以外は DefaultCallTimeout。
 	CallTimeout time.Duration `mapstructure:"callTimeout"`
 
 	// a2a トランスポート用（agents ディレクティブから Agent.Server で生成される）。
@@ -134,10 +142,14 @@ type Server struct {
 	Agents Agents `mapstructure:"agents"`
 }
 
-// CallTimeoutOrDefault returns CallTimeout, falling back to DefaultCallTimeout
-// when unset.
+// CallTimeoutOrDefault returns CallTimeout, falling back to
+// DefaultOpenAPICallTimeout for OpenAPI mode servers and DefaultCallTimeout
+// otherwise when unset.
 func (s Server) CallTimeoutOrDefault() time.Duration {
 	if s.CallTimeout <= 0 {
+		if s.IsOpenAPI() {
+			return DefaultOpenAPICallTimeout
+		}
 		return DefaultCallTimeout
 	}
 	return s.CallTimeout
