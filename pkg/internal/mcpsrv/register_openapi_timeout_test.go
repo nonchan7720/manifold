@@ -61,10 +61,10 @@ func TestRegisterOpenAPI_CallTimeout_LongerThanUpstreamLatencySucceeds(t *testin
 }
 
 func TestRegisterOpenAPIOptions_CallTimeout(t *testing.T) {
-	t.Run("default for OpenAPI server is 120s", func(t *testing.T) {
+	t.Run("default for OpenAPI server is 10s", func(t *testing.T) {
 		srv := &config.Server{Name: "api", Spec: "openapi.yaml"}
 		opt := newRegisterOpenAPIOption(registerOpenAPIOptions(srv))
-		require.Equal(t, 120*time.Second, opt.callTimeout)
+		require.Equal(t, 10*time.Second, opt.callTimeout)
 	})
 	t.Run("configured callTimeout is passed through", func(t *testing.T) {
 		srv := &config.Server{Name: "api", Spec: "openapi.yaml", CallTimeout: 7 * time.Second}

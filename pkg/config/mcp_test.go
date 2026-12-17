@@ -989,13 +989,13 @@ func TestServer_Validate_ClientRegistration(t *testing.T) {
 	}
 }
 
-func TestServer_CallTimeoutOrDefault_OpenAPIDefaultsTo120s(t *testing.T) {
+func TestServer_CallTimeoutOrDefault_OpenAPIDefaultsTo10s(t *testing.T) {
 	s := Server{Spec: "openapi.yaml", BaseURL: "https://api.example.com"}
 	require.Equal(t, DefaultOpenAPICallTimeout, s.CallTimeoutOrDefault())
-	require.Equal(t, 120*time.Second, s.CallTimeoutOrDefault())
-
-	s.CallTimeout = 10 * time.Second
 	require.Equal(t, 10*time.Second, s.CallTimeoutOrDefault())
+
+	s.CallTimeout = 180 * time.Second
+	require.Equal(t, 180*time.Second, s.CallTimeoutOrDefault())
 }
 
 func TestServer_CallTimeoutOrDefault_OpenAPIWithToolsFile(t *testing.T) {

@@ -47,8 +47,9 @@ const DefaultCallTimeout = 60 * time.Second
 
 // DefaultOpenAPICallTimeout は OpenAPI / Swagger モードのサーバーで、
 // Server.CallTimeout が未設定（0 以下）のときに使う。tools/call 1 回が上流 API へ送る
-// HTTP リクエストの上限。1.29.x 以前は 10 秒固定だった。
-const DefaultOpenAPICallTimeout = 120 * time.Second
+// HTTP リクエストの上限。1.29.x 以前の固定値（10 秒）を既定として維持する。
+// 変えたい場合は callTimeout を設定する（${VAR:-10s} で環境変数から与えられる）。
+const DefaultOpenAPICallTimeout = 10 * time.Second
 
 type Servers map[string]*Server
 

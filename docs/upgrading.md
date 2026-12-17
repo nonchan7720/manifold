@@ -8,10 +8,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 ## Upgrading from 1.29.x or earlier
 
-**`callTimeout` now applies to OpenAPI / Swagger servers, and the default for them is `120s`.** In 1.29.x and earlier, the HTTP request that a `tools/call` sends to the upstream API was cut off after a fixed `10s`, and `callTimeout` had no effect there. It now uses `callTimeout`, which defaults to `120s` on OpenAPI mode servers (`60s` on MCP backends, unchanged). Callers therefore wait up to 120 seconds on an upstream that does not respond, where they used to get an error after 10 seconds. To keep the old behavior, set `callTimeout: 10s` on that server. Fetching the spec (including `specRefresh`) has its own timeout and is not affected.
+**`callTimeout` now applies to OpenAPI / Swagger servers.** In 1.29.x and earlier, the HTTP request that a `tools/call` sends to the upstream API was cut off after a fixed `10s`, and `callTimeout` was accepted but ignored there. It now uses `callTimeout`. The default when unset stays `10s`, so configs without `callTimeout` behave as before. Set `callTimeout` to let slow upstream APIs finish, or take it from an environment variable with `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`. Fetching the spec (including `specRefresh`) has its own timeout and is not affected.
 
+- If an OpenAPI server already has `callTimeout` set, that value now takes effect in place of `10s`. Check it before upgrading.
 - **Rolling update and rollback**: older versions accept `callTimeout` on OpenAPI servers and ignore it, so no config change is needed. Pods on 1.29.x or earlier keep the `10s` limit, so during a rolling update the limit differs from pod to pod, and after a rollback it returns to `10s`.
-- An Ingress or load balancer in front of the gateway with a timeout shorter than `callTimeout` cuts the call first, and graceful shutdown cuts calls still running after `shutdown.timeout` (default `30s`). Raise those if you rely on long calls.
+- When you raise `callTimeout`, an Ingress or load balancer in front of the gateway with a shorter timeout cuts the call first, and graceful shutdown cuts calls still running after `shutdown.timeout` (default `30s`). Raise those too if you rely on long calls.
 
 ## Upgrading from 1.28.x or earlier
 
