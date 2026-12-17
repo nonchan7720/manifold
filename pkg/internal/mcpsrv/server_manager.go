@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -455,10 +456,13 @@ func attachTools(
 				spanName := fmt.Sprintf("mcpsrv/MCPServer/Handler/%s", ctr.Params.Name)
 				ctx = trace.StartSpan(ctx, spanName, attribute.String("tool-name", ctr.Params.Name))
 				defer func() {
+					// スパンに記録するエラーは別の変数で組み立てる。rErr（戻り値）に足すと、
+					// isError の結果が SDK からプロトコルエラーとして返ってしまう。
+					spanErr := rErr
 					if res.IsError {
-						rErr = errors.Join(rErr, res.GetError())
+						spanErr = errors.Join(spanErr, res.GetError())
 					}
-					trace.EndSpan(ctx, rErr)
+					trace.EndSpan(ctx, spanErr)
 				}()
 				slog.InfoContext(ctx, "call tool", slog.String("tool-name", ctr.Params.Name))
 
@@ -471,6 +475,9 @@ func attachTools(
 				var result mcp.CallToolResult
 				resp, contentType, err := tool.handler(ctx, input)
 				if err != nil {
+					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
+						return upstreamErrorResult(ctx, upstreamErr, mediaUploader), nil
+					}
 					result.SetError(err)
 					return &result, nil
 				}
@@ -516,6 +523,35 @@ func attachTools(
 		})
 	}
 	return infos
+}
+
+// upstreamErrorResult は、上流 API の 4xx/5xx を isError の tools/call 結果にする。
+//
+// content の先頭に "HTTP 404 Not Found" の 1 行を置き、続けて上流のボディを変換した
+// content を並べる。ステータスは _meta の manifold.httpStatus にも入れる。
+// structuredContent は設定しない（エラーのボディはツールの出力スキーマに従わない）。
+// SetError に渡すのはステータスだけの UpstreamHTTPError なので、トレースのスパンに
+// ボディは載らない。
+func upstreamErrorResult(
+	ctx context.Context,
+	upstreamErr *oastomcptool.UpstreamHTTPError,
+	mediaUploader storage.MediaService,
+) *mcp.CallToolResult {
+	var result mcp.CallToolResult
+	result.SetError(upstreamErr)
+
+	statusLine := fmt.Sprintf("HTTP %d", upstreamErr.StatusCode)
+	if text := http.StatusText(upstreamErr.StatusCode); text != "" {
+		statusLine += " " + text
+	}
+	body, err := generateContent(ctx, upstreamErr.ContentType, upstreamErr.Body, mediaUploader)
+	if err != nil {
+		// 変換（メディアのアップロードなど）に失敗しても、ボディは text でそのまま返す
+		body = []mcp.Content{&mcp.TextContent{Text: string(upstreamErr.Body)}}
+	}
+	result.Content = append([]mcp.Content{&mcp.TextContent{Text: statusLine}}, body...)
+	result.Meta = mcp.Meta{"manifold.httpStatus": upstreamErr.StatusCode}
+	return &result
 }
 
 // resourceLinkDescription は resource_link の説明文を組み立てる。

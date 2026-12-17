@@ -783,14 +783,12 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		if err != nil {
 			return nil, "", fmt.Errorf("error reading response: %w", err)
 		}
-		// 400 以上でも Go のエラーにはせず、OpenAPI 3.x（CreateToolFunction）と同じく上流の
-		// 応答ボディと Content-Type をそのまま返す。
-		if response.StatusCode >= 400 {
-			if len(respBody) == 0 {
-				respBody = []byte(http.StatusText(response.StatusCode))
-			}
-		}
 		contentType := response.Header.Get("Content-Type")
+		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
+		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		if response.StatusCode >= 400 {
+			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
+		}
 		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
 		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
 			return []byte(base64.URLEncoding.EncodeToString(respBody)), contentType, nil

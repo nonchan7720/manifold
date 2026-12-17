@@ -13,6 +13,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -231,4 +233,29 @@ func TestToolCallEventMiddleware_TruncatesLongFields(t *testing.T) {
 	for _, v := range []string{e.GetServer(), e.GetService(), e.GetTool(), e.GetUser()} {
 		require.Len(t, v, toolmetrics.MaxFieldLength)
 	}
+}
+
+func TestToolCallEventMiddleware_UpstreamHTTPError_RecordsStatusOnly(t *testing.T) {
+	srv := newBillingServer(t)
+	srv.AddTool(
+		&mcp.Tool{Name: "upstream_fail", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return upstreamErrorResult(ctx, &oastomcptool.UpstreamHTTPError{
+				StatusCode: http.StatusNotFound, Body: []byte("secret-body"),
+				ContentType: "text/plain",
+			}, storage.NewNoopUploader()), nil
+		},
+	)
+	rec := &fakeToolCallEventRecorder{}
+	session := newToolCallEventTestServer(t, srv, http.Header{},
+		NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec))
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "upstream_fail"})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+
+	events := rec.recorded()
+	require.Len(t, events, 1)
+	require.Equal(t, toolmetrics.StatusToolError, events[0].Status)
+	require.Equal(t, "upstream returned HTTP 404 Not Found", events[0].ErrorMessage)
 }

@@ -520,22 +520,6 @@ func TestCreateToolFunction_AuthOverrideFromContext_LowercaseConfigKey(t *testin
 	}
 }
 
-func TestCreateToolFunction_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`not found`)) //nolint: errcheck
-	}))
-	defer srv.Close()
-
-	op := &openapi3.Operation{}
-	fn := CreateToolFunction(http.DefaultClient, "/missing", "get", op, srv.URL, nil, false)
-
-	// 400以上のステータスはエラーにならず、レスポンスボディをそのまま返す
-	result, _, err := fn(context.Background(), map[string]any{})
-	require.NoError(t, err)
-	require.Contains(t, string(result), "not found")
-}
-
 func TestCreateToolFunction_InvalidPathParam(t *testing.T) {
 	op := &openapi3.Operation{
 		Parameters: openapi3.Parameters{

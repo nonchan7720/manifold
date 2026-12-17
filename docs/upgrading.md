@@ -6,6 +6,18 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.29.x or earlier
+
+**On an OpenAPI / Swagger server, a 4xx / 5xx answer from the upstream API is now an error result.** In 1.29.x and earlier, `tools/call` returned the upstream error body as a normal result (`isError` was not set), so the call looked successful. From the next release, it returns `isError: true` (see [Upstream errors](openapi.md#upstream-errors-4xx--5xx)). What changes:
+
+- A client that looks at `isError` now sees these calls as failures and may retry or stop.
+- The audit log `outcome` changes from `success` to `tool_error`, and the tool metrics count these calls as errors, so error rates and alerts that use them go up.
+- `structuredContent` is no longer set on these results.
+- The first text item is a new line such as `HTTP 404 Not Found`, followed by the upstream body. A client that parsed the first text item as JSON must skip that line or read `_meta["manifold.httpStatus"]` instead.
+- Other tool failures (for example a network error while calling the upstream API) are also returned as `isError` results now, not as protocol errors.
+
+No config change is needed, and no persisted data (Redis / SQLite) changes. **During a rolling update**, pods still on 1.29.x answer as before, so the same upstream error can look different depending on the pod that served it. **Rolling back** needs no config change; the behavior simply returns to the old one.
+
 ## Upgrading from 1.28.x or earlier
 
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.

@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -88,6 +89,13 @@ func setToolCallEventStatus(e *toolmetrics.Event, res mcp.Result, err error) {
 	}
 	if result, ok := res.(*mcp.CallToolResult); ok && result.IsError {
 		e.Status = toolmetrics.StatusToolError
+		// 上流 API のエラーは、ボディ（上流が何を入れるか分からない）を記録せず、ステータスだけにする
+		if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](
+			result.GetError(),
+		); ok {
+			e.ErrorMessage = eventErrorMessage(upstreamErr.Error())
+			return
+		}
 		e.ErrorMessage = eventErrorMessage(callToolResultText(result))
 		return
 	}
