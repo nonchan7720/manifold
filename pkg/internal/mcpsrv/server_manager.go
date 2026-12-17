@@ -412,6 +412,7 @@ func registerOpenAPIOptions(server *config.Server) []RegisterOpenAPIOption {
 		WithGoogleServiceAccount(server.GoogleServiceAccount),
 		WithToolsConfig(server.Tools),
 		WithServerName(server.Name),
+		WithCallTimeout(server.CallTimeoutOrDefault()),
 	}
 	if server.Tools != nil {
 		opts = append(opts, WithResultFilter(server.Tools.ResultFilter))
