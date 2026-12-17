@@ -6,6 +6,13 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.29.x or earlier
+
+**`callTimeout` now applies to OpenAPI / Swagger servers, and the default for them is `120s`.** In 1.29.x and earlier, the HTTP request that a `tools/call` sends to the upstream API was cut off after a fixed `10s`, and `callTimeout` had no effect there. It now uses `callTimeout`, which defaults to `120s` on OpenAPI mode servers (`60s` on MCP backends, unchanged). Callers therefore wait up to 120 seconds on an upstream that does not respond, where they used to get an error after 10 seconds. To keep the old behavior, set `callTimeout: 10s` on that server. Fetching the spec (including `specRefresh`) has its own timeout and is not affected.
+
+- **Rolling update and rollback**: older versions accept `callTimeout` on OpenAPI servers and ignore it, so no config change is needed. Pods on 1.29.x or earlier keep the `10s` limit, so during a rolling update the limit differs from pod to pod, and after a rollback it returns to `10s`.
+- An Ingress or load balancer in front of the gateway with a timeout shorter than `callTimeout` cuts the call first, and graceful shutdown cuts calls still running after `shutdown.timeout` (default `30s`). Raise those if you rely on long calls.
+
 ## Upgrading from 1.28.x or earlier
 
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.

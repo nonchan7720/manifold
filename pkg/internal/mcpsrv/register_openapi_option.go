@@ -1,6 +1,10 @@
 package mcpsrv
 
-import "github.com/nonchan7720/manifold/pkg/config"
+import (
+	"time"
+
+	"github.com/nonchan7720/manifold/pkg/config"
+)
 
 type registerOpenAPIOption struct {
 	auth               *config.AuthValue
@@ -20,6 +24,9 @@ type registerOpenAPIOption struct {
 	// resultFilter は tools.resultFilter。有効なら、対象のツールに結果の JSON の
 	// フィールド一覧を持たせる（WithResultFilter）。
 	resultFilter *config.ResultFilterConfig
+	// callTimeout は tools/call 1 回が上流へ送る HTTP リクエストの上限。0 以下なら
+	// config.DefaultOpenAPICallTimeout。
+	callTimeout time.Duration
 }
 
 type RegisterOpenAPIOption func(opt *registerOpenAPIOption)
@@ -45,6 +52,15 @@ func WithTokenExchange(cfg *config.TokenExchange) RegisterOpenAPIOption {
 func WithGoogleServiceAccount(cfg *config.GoogleServiceAccount) RegisterOpenAPIOption {
 	return func(opt *registerOpenAPIOption) {
 		opt.googleSA = cfg
+	}
+}
+
+// WithCallTimeout は、ツール関数が上流 API へ送る HTTP リクエストのタイムアウトを
+// 指定する（mcpServers.<name>.callTimeout）。0 以下なら config.DefaultOpenAPICallTimeout。
+// spec の取得には効かない。
+func WithCallTimeout(d time.Duration) RegisterOpenAPIOption {
+	return func(opt *registerOpenAPIOption) {
+		opt.callTimeout = d
 	}
 }
 
