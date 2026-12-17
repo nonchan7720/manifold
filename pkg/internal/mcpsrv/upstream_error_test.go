@@ -113,11 +113,53 @@ func TestAttachTools_UpstreamHTTPError_IsToolError(t *testing.T) {
 }
 
 func TestUpstreamErrorResult_UnknownStatusText(t *testing.T) {
-	res := upstreamErrorResult(
-		t.Context(),
-		&oastomcptool.UpstreamHTTPError{StatusCode: 599, Body: []byte("x")},
-		storage.NewNoopUploader(),
-	)
+	res := upstreamErrorResult(&oastomcptool.UpstreamHTTPError{StatusCode: 599, Body: []byte("x")})
 	texts := requireTextContents(t, res)
 	require.Equal(t, "HTTP 599", texts[0])
+}
+
+func TestUpstreamErrorResult_NonTextBodyIsText(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		body        []byte
+		want        string
+	}{
+		{
+			name:        "readable body under an image type stays readable",
+			contentType: "image/png",
+			body:        []byte("permission denied"),
+			want:        "permission denied",
+		},
+		{
+			name:        "readable body under octet-stream stays readable",
+			contentType: "application/octet-stream",
+			body:        []byte(`{"error":"quota"}`),
+			want:        `{"error":"quota"}`,
+		},
+		{
+			name:        "binary body is summarized",
+			contentType: "image/png; charset=binary",
+			body:        []byte{0x89, 'P', 'N', 'G', 0xff, 0xfe},
+			want:        "(binary response body omitted: 6 bytes, image/png)",
+		},
+		{
+			name:        "binary body without a content type is summarized",
+			contentType: "",
+			body:        []byte{0xff, 0xfe, 0xfd},
+			want:        "(binary response body omitted: 3 bytes, unknown content type)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := upstreamErrorResult(&oastomcptool.UpstreamHTTPError{
+				StatusCode: http.StatusForbidden, Body: tc.body, ContentType: tc.contentType,
+			})
+			require.True(t, res.IsError)
+			require.Len(t, res.Content, 2)
+			texts := requireTextContents(t, res)
+			require.Equal(t, "HTTP 403 Forbidden", texts[0])
+			require.Equal(t, tc.want, texts[1])
+		})
+	}
 }

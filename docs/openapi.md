@@ -38,11 +38,11 @@ File arguments and binary responses are covered in [File inputs and binary respo
 
 When the upstream API answers with HTTP 400 or above, the `tools/call` result has `isError: true`, so clients, the audit log (`outcome: tool_error`) and the tool metrics count the call as a failure.
 
-- **Content**: the first text item is one line with the status, such as `HTTP 404 Not Found` (only the number when the status has no standard text). The upstream body follows, converted like a normal response; an empty body is replaced by the status text.
+- **Content**: the first text item is one line with the status, such as `HTTP 404 Not Found` (only the number when the status has no standard text). The upstream body follows as text, whatever its `Content-Type`, so the reason can be read; an empty body is replaced by the status text. A body that is not valid UTF-8 (real binary data) is replaced by a line with its type and size, such as `(binary response body omitted: 512 bytes, image/png)`.
 - **`_meta`**: the status code is also in `_meta["manifold.httpStatus"]` as a number (`404`), for clients that want it without parsing the text.
 - **No `structuredContent`**: it is never set on an error, even when the body is a JSON object. The error body does not follow the tool's output schema.
 - **No `tools.resultFilter`**: the [result filter](result-filter.md) does not apply to an error result, so the full body is returned.
-- Binary fields in an error body are not replaced by media URLs, and the body is not base64-encoded.
+- An error body is never converted to image or audio content or uploaded to media storage. Binary fields in it are not replaced by media URLs, and it is not base64-encoded.
 - Only the status goes to the trace span and the tool-call event (the metrics record); the upstream body does not.
 
 ### Very large specs

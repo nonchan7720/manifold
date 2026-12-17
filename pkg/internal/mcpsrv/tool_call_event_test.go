@@ -13,7 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
-	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/stretchr/testify/require"
 )
@@ -239,11 +238,11 @@ func TestToolCallEventMiddleware_UpstreamHTTPError_RecordsStatusOnly(t *testing.
 	srv := newBillingServer(t)
 	srv.AddTool(
 		&mcp.Tool{Name: "upstream_fail", InputSchema: map[string]any{"type": "object"}},
-		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return upstreamErrorResult(ctx, &oastomcptool.UpstreamHTTPError{
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return upstreamErrorResult(&oastomcptool.UpstreamHTTPError{
 				StatusCode: http.StatusNotFound, Body: []byte("secret-body"),
 				ContentType: "text/plain",
-			}, storage.NewNoopUploader()), nil
+			}), nil
 		},
 	)
 	rec := &fakeToolCallEventRecorder{}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -477,7 +478,7 @@ func attachTools(
 				resp, contentType, err := tool.handler(ctx, input)
 				if err != nil {
 					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
-						return upstreamErrorResult(ctx, upstreamErr, mediaUploader), nil
+						return upstreamErrorResult(upstreamErr), nil
 					}
 					result.SetError(err)
 					return &result, nil
@@ -528,16 +529,12 @@ func attachTools(
 
 // upstreamErrorResult は、上流 API の 4xx/5xx を isError の tools/call 結果にする。
 //
-// content の先頭に "HTTP 404 Not Found" の 1 行を置き、続けて上流のボディを変換した
-// content を並べる。ステータスは _meta の manifold.httpStatus にも入れる。
+// content の先頭に "HTTP 404 Not Found" の 1 行を置き、続けて上流のボディを text で並べる
+// （upstreamErrorBody）。ステータスは _meta の manifold.httpStatus にも入れる。
 // structuredContent は設定しない（エラーのボディはツールの出力スキーマに従わない）。
 // SetError に渡すのはステータスだけの UpstreamHTTPError なので、トレースのスパンに
 // ボディは載らない。
-func upstreamErrorResult(
-	ctx context.Context,
-	upstreamErr *oastomcptool.UpstreamHTTPError,
-	mediaUploader storage.MediaService,
-) *mcp.CallToolResult {
+func upstreamErrorResult(upstreamErr *oastomcptool.UpstreamHTTPError) *mcp.CallToolResult {
 	var result mcp.CallToolResult
 	result.SetError(upstreamErr)
 
@@ -545,14 +542,30 @@ func upstreamErrorResult(
 	if text := http.StatusText(upstreamErr.StatusCode); text != "" {
 		statusLine += " " + text
 	}
-	body, err := generateContent(ctx, upstreamErr.ContentType, upstreamErr.Body, mediaUploader)
-	if err != nil {
-		// 変換（メディアのアップロードなど）に失敗しても、ボディは text でそのまま返す
-		body = []mcp.Content{&mcp.TextContent{Text: string(upstreamErr.Body)}}
+	result.Content = []mcp.Content{
+		&mcp.TextContent{Text: statusLine},
+		&mcp.TextContent{Text: upstreamErrorBody(upstreamErr.ContentType, upstreamErr.Body)},
 	}
-	result.Content = append([]mcp.Content{&mcp.TextContent{Text: statusLine}}, body...)
 	result.Meta = mcp.Meta{"manifold.httpStatus": upstreamErr.StatusCode}
 	return &result
+}
+
+// upstreamErrorBody は、上流のエラーのボディを text の content に入れる文字列にする。
+//
+// エラーの理由を読めるよう、Content-Type にかかわらず text で返す。image / audio への変換や
+// メディアストレージへのアップロードはしない（失敗時の扱いやファイルの検査を、エラーの経路に
+// 持ち込まないため）。UTF-8 として読めないボディ（本物のバイナリ）は、中身の代わりに
+// 型とサイズだけを書く。
+func upstreamErrorBody(contentType string, body []byte) string {
+	if utf8.Valid(body) {
+		return string(body)
+	}
+	baseType, _, _ := strings.Cut(contentType, ";")
+	baseType = strings.TrimSpace(baseType)
+	if baseType == "" {
+		baseType = "unknown content type"
+	}
+	return fmt.Sprintf("(binary response body omitted: %d bytes, %s)", len(body), baseType)
 }
 
 // resourceLinkDescription は resource_link の説明文を組み立てる。
