@@ -38,12 +38,12 @@ File arguments and binary responses are covered in [File inputs and binary respo
 
 When the upstream API answers with HTTP 400 or above, the `tools/call` result has `isError: true`, so clients, the audit log (`outcome: tool_error`) and the tool metrics count the call as a failure.
 
-- **Content**: the first text item is one line with the status, such as `HTTP 404 Not Found` (only the number when the status has no standard text). The upstream body follows as text, whatever its `Content-Type`, so the reason can be read; an empty body is replaced by the status text. A body that is not valid UTF-8 (real binary data) is replaced by a line with its type and size, such as `(binary response body omitted: 512 bytes, image/png)`.
+- **Content**: the first text item is one line with the status, such as `HTTP 404 Not Found` (only the number when the status has no standard text). The upstream body follows as text, so the reason can be read; an empty body is replaced by the status text. Two kinds of body are replaced by a line with the declared type and size, such as `(response body omitted: 512 bytes, image/png)`: an `image/*`, `audio/*` or `video/*` body (also when it is valid UTF-8, such as SVG, so that it does not bypass the guardrail's file limits and checks as text), and a body that is not valid UTF-8. When the type is `application/octet-stream` or missing, the media type is detected from the body, as for a normal response.
 - **`_meta`**: the status code is also in `_meta["manifold.httpStatus"]` as a number (`404`), for clients that want it without parsing the text.
 - **No `structuredContent`**: it is never set on an error, even when the body is a JSON object. The error body does not follow the tool's output schema.
 - **No `tools.resultFilter`**: the [result filter](result-filter.md) does not apply to an error result, so the full body is returned.
 - An error body is never converted to image or audio content or uploaded to media storage. Binary fields in it are not replaced by media URLs, and it is not base64-encoded.
-- Only the status goes to the trace span and the tool-call event (the metrics record); the upstream body does not.
+- Only the status goes to the trace span and the tool-call event (the metrics record); the upstream body does not. The event is recognized by `_meta["manifold.httpStatus"]`, so this also holds on a gateway that relays another Manifold as an MCP backend.
 
 ### Very large specs
 

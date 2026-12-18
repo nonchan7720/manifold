@@ -546,26 +546,37 @@ func upstreamErrorResult(upstreamErr *oastomcptool.UpstreamHTTPError) *mcp.CallT
 		&mcp.TextContent{Text: statusLine},
 		&mcp.TextContent{Text: upstreamErrorBody(upstreamErr.ContentType, upstreamErr.Body)},
 	}
-	result.Meta = mcp.Meta{"manifold.httpStatus": upstreamErr.StatusCode}
+	result.Meta = mcp.Meta{upstreamHTTPStatusMetaKey: upstreamErr.StatusCode}
 	return &result
 }
 
 // upstreamErrorBody は、上流のエラーのボディを text の content に入れる文字列にする。
 //
-// エラーの理由を読めるよう、Content-Type にかかわらず text で返す。image / audio への変換や
-// メディアストレージへのアップロードはしない（失敗時の扱いやファイルの検査を、エラーの経路に
-// 持ち込まないため）。UTF-8 として読めないボディ（本物のバイナリ）は、中身の代わりに
-// 型とサイズだけを書く。
+// エラーの理由を読めるよう、ボディは text で返す。image / audio への変換やメディアストレージへの
+// アップロードはしない（失敗時の扱いを、エラーの経路に持ち込まないため）。
+// ただし次のボディは、中身の代わりに型とサイズだけを書く。
+//   - image/・audio/・video/ のボディ: UTF-8 として読めても（SVG など）text にしない。
+//     成功時と同じく、ガードレールのファイルの上限と検査（files）の対象外へ出さないため。
+//   - UTF-8 として読めないボディ（本物のバイナリ）。
+//
+// 型が octet-stream や空のときは、成功時（generateContent）と同じく実体から判定し直す。
 func upstreamErrorBody(contentType string, body []byte) string {
-	if utf8.Valid(body) {
+	resolved := storage.ResolveContentType(contentType, body)
+	baseType, _, _ := strings.Cut(resolved, ";")
+	baseType = strings.ToLower(strings.TrimSpace(baseType))
+	isMedia := strings.HasPrefix(baseType, "image/") ||
+		strings.HasPrefix(baseType, "audio/") ||
+		strings.HasPrefix(baseType, "video/")
+	if !isMedia && utf8.Valid(body) {
 		return string(body)
 	}
-	baseType, _, _ := strings.Cut(contentType, ";")
-	baseType = strings.TrimSpace(baseType)
-	if baseType == "" {
-		baseType = "unknown content type"
+	// 書くのは上流が宣言した型（判定し直した型は推測なので、運用者が上流と突き合わせにくい）
+	declared, _, _ := strings.Cut(contentType, ";")
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	if declared == "" {
+		declared = "unknown content type"
 	}
-	return fmt.Sprintf("(binary response body omitted: %d bytes, %s)", len(body), baseType)
+	return fmt.Sprintf("(response body omitted: %d bytes, %s)", len(body), declared)
 }
 
 // resourceLinkDescription は resource_link の説明文を組み立てる。

@@ -258,3 +258,41 @@ func TestToolCallEventMiddleware_UpstreamHTTPError_RecordsStatusOnly(t *testing.
 	require.Equal(t, toolmetrics.StatusToolError, events[0].Status)
 	require.Equal(t, "upstream returned HTTP 404 Not Found", events[0].ErrorMessage)
 }
+
+// A relaying gateway receives the result over JSON: there is no UpstreamHTTPError behind it,
+// and _meta's status is a float64. The body must still stay out of the event.
+func TestSetToolCallEventStatus_RelayedUpstreamHTTPError_RecordsStatusOnly(t *testing.T) {
+	res := &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: "HTTP 502 Bad Gateway"},
+			&mcp.TextContent{Text: "secret-body"},
+		},
+		Meta: mcp.Meta{"manifold.httpStatus": float64(http.StatusBadGateway)},
+	}
+	var e toolmetrics.Event
+	setToolCallEventStatus(&e, res, nil)
+	require.Equal(t, toolmetrics.StatusToolError, e.Status)
+	require.Equal(t, "upstream returned HTTP 502 Bad Gateway", e.ErrorMessage)
+}
+
+func TestSetToolCallEventStatus_ToolErrorWithoutHTTPStatus_RecordsText(t *testing.T) {
+	for name, meta := range map[string]mcp.Meta{
+		"no meta":       nil,
+		"string status": {"manifold.httpStatus": "404"},
+		"fraction":      {"manifold.httpStatus": 404.5},
+		"out of range":  {"manifold.httpStatus": float64(42)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "boom"}},
+				Meta:    meta,
+			}
+			var e toolmetrics.Event
+			setToolCallEventStatus(&e, res, nil)
+			require.Equal(t, toolmetrics.StatusToolError, e.Status)
+			require.Equal(t, "boom", e.ErrorMessage)
+		})
+	}
+}

@@ -126,10 +126,28 @@ func TestUpstreamErrorResult_NonTextBodyIsText(t *testing.T) {
 		want        string
 	}{
 		{
-			name:        "readable body under an image type stays readable",
+			name:        "image body is summarized even when it is valid UTF-8",
 			contentType: "image/png",
 			body:        []byte("permission denied"),
-			want:        "permission denied",
+			want:        "(response body omitted: 17 bytes, image/png)",
+		},
+		{
+			name:        "svg body is summarized so it stays out of text",
+			contentType: "image/svg+xml",
+			body:        []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+			want:        "(response body omitted: 46 bytes, image/svg+xml)",
+		},
+		{
+			name:        "svg sniffed from octet-stream is summarized",
+			contentType: "application/octet-stream",
+			body:        []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+			want:        "(response body omitted: 46 bytes, application/octet-stream)",
+		},
+		{
+			name:        "text body is returned as is",
+			contentType: "text/plain; charset=utf-8",
+			body:        []byte("quota exceeded"),
+			want:        "quota exceeded",
 		},
 		{
 			name:        "readable body under octet-stream stays readable",
@@ -141,13 +159,13 @@ func TestUpstreamErrorResult_NonTextBodyIsText(t *testing.T) {
 			name:        "binary body is summarized",
 			contentType: "image/png; charset=binary",
 			body:        []byte{0x89, 'P', 'N', 'G', 0xff, 0xfe},
-			want:        "(binary response body omitted: 6 bytes, image/png)",
+			want:        "(response body omitted: 6 bytes, image/png)",
 		},
 		{
 			name:        "binary body without a content type is summarized",
 			contentType: "",
 			body:        []byte{0xff, 0xfe, 0xfd},
-			want:        "(binary response body omitted: 3 bytes, unknown content type)",
+			want:        "(response body omitted: 3 bytes, unknown content type)",
 		},
 	}
 	for _, tc := range cases {

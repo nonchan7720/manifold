@@ -2,7 +2,11 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,7 +15,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
-	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -89,17 +92,40 @@ func setToolCallEventStatus(e *toolmetrics.Event, res mcp.Result, err error) {
 	}
 	if result, ok := res.(*mcp.CallToolResult); ok && result.IsError {
 		e.Status = toolmetrics.StatusToolError
-		// 上流 API のエラーは、ボディ（上流が何を入れるか分からない）を記録せず、ステータスだけにする
-		if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](
-			result.GetError(),
-		); ok {
-			e.ErrorMessage = eventErrorMessage(upstreamErr.Error())
+		// 上流 API のエラーは、ボディ（上流が何を入れるか分からない）を記録せず、ステータスだけにする。
+		// Go の型（UpstreamHTTPError）ではなく _meta で判別する。別の Manifold を MCP バックエンドとして
+		// 中継した結果でも _meta はそのまま届くため、中継側でもボディを記録しない。
+		if status, ok := upstreamHTTPStatus(result); ok {
+			e.ErrorMessage = eventErrorMessage(fmt.Sprintf(
+				"upstream returned HTTP %d %s", status, http.StatusText(status),
+			))
 			return
 		}
 		e.ErrorMessage = eventErrorMessage(callToolResultText(result))
 		return
 	}
 	e.Status = toolmetrics.StatusSuccess
+}
+
+// upstreamHTTPStatusMetaKey は、上流 API の HTTP ステータスを入れる結果の _meta のキー。
+const upstreamHTTPStatusMetaKey = "manifold.httpStatus"
+
+// upstreamHTTPStatus は、結果の _meta から上流 API の HTTP ステータスを取り出す。
+// 同じプロセスで作った結果は int、中継で JSON を経た結果は float64 になる。
+func upstreamHTTPStatus(r *mcp.CallToolResult) (int, bool) {
+	switch v := r.Meta[upstreamHTTPStatusMetaKey].(type) {
+	case int:
+		return v, true
+	case float64:
+		if v == math.Trunc(v) && v >= 100 && v <= 999 {
+			return int(v), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n >= 100 && n <= 999 {
+			return int(n), true
+		}
+	}
+	return 0, false
 }
 
 // callToolResultText は r のテキストコンテンツを連結する。isError の結果では、
