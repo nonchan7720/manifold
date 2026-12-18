@@ -561,7 +561,9 @@ func upstreamErrorResult(upstreamErr *oastomcptool.UpstreamHTTPError) *mcp.CallT
 //
 // 型が octet-stream や空のときは、成功時（generateContent）と同じく実体から判定し直す。
 func upstreamErrorBody(contentType string, body []byte) string {
-	resolved := storage.ResolveContentType(contentType, body)
+	// メディア型は大文字小文字を区別しない。ResolveContentType は octet-stream を小文字でしか
+	// 判定しないので、小文字にしてから渡す（Application/Octet-Stream の SVG も判定し直す）。
+	resolved := storage.ResolveContentType(strings.ToLower(contentType), body)
 	baseType, _, _ := strings.Cut(resolved, ";")
 	baseType = strings.ToLower(strings.TrimSpace(baseType))
 	isMedia := strings.HasPrefix(baseType, "image/") ||

@@ -144,6 +144,18 @@ func TestUpstreamErrorResult_NonTextBodyIsText(t *testing.T) {
 			want:        "(response body omitted: 46 bytes, application/octet-stream)",
 		},
 		{
+			name:        "svg sniffed from a mixed-case octet-stream is summarized",
+			contentType: "Application/Octet-Stream",
+			body:        []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+			want:        "(response body omitted: 46 bytes, application/octet-stream)",
+		},
+		{
+			name:        "mixed-case image type is summarized",
+			contentType: "Image/SVG+XML",
+			body:        []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+			want:        "(response body omitted: 46 bytes, image/svg+xml)",
+		},
+		{
 			name:        "text body is returned as is",
 			contentType: "text/plain; charset=utf-8",
 			body:        []byte("quota exceeded"),

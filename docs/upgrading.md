@@ -24,6 +24,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 No config change is needed, and no persisted data (Redis / SQLite) changes. **During a rolling update**, pods still on 1.29.x answer as before, so the same upstream error can look different depending on the pod that served it. **Rolling back** needs no config change; the behavior simply returns to the old one.
 
+If one Manifold relays another as an MCP backend and the relaying one has `toolMetrics` enabled, update the relaying gateway first (and roll it back last). A relaying gateway on 1.29.x or earlier does not know `_meta["manifold.httpStatus"]`, so for an upstream error returned by a newer backend it records the error text, including the start of the upstream body (up to 1024 bytes), in the event's `ErrorMessage`. Events already sent are not removed by a later update.
+
 ## Upgrading from 1.28.x or earlier
 
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
