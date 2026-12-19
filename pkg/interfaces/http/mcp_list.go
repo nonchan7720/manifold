@@ -105,7 +105,11 @@ func NewMCPHandler(
 // identity denies without querying the Decider, and a nil Decider or a
 // Decider error both deny. The 403 body stays generic, so the reason (which
 // names the header at fault) is only ever logged.
-func (h *MCPHandler) allowToolCatalog(ctx context.Context, r *http.Request) bool {
+//
+// scope は判定の対象範囲。server 指定の一覧のときだけ Server を持つ。
+func (h *MCPHandler) allowToolCatalog(
+	ctx context.Context, r *http.Request, scope authz.CatalogScope,
+) bool {
 	principal, err := authz.PrincipalFromHeader(
 		r.Header, h.authzCfg.Headers, h.authzCfg.Input.FromHeaders,
 	)
@@ -119,7 +123,7 @@ func (h *MCPHandler) allowToolCatalog(ctx context.Context, r *http.Request) bool
 	if h.decider == nil {
 		return false
 	}
-	allowed, err := h.decider.AllowCatalog(ctx, principal)
+	allowed, err := h.decider.AllowCatalog(ctx, principal, scope)
 	if err != nil {
 		return false
 	}
@@ -167,7 +171,8 @@ func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
 
 	includeTools := r.URL.Query().Get("tools") == "true"
 	if includeTools && h.authzCfg.Enabled &&
-		!authz.BypassRequested(r.Header, h.authzCfg.Headers) && !h.allowToolCatalog(ctx, r) {
+		!authz.BypassRequested(r.Header, h.authzCfg.Headers) &&
+		!h.allowToolCatalog(ctx, r, h.catalogScope(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "forbidden"})
@@ -206,6 +211,23 @@ func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(&resp)
+}
+
+// catalogScope は、カタログ判定の対象範囲を返す。server 指定が無ければゼロ値（全件）。
+// 指定があれば、その名前のサーバーのサービスコードを引く。存在しない名前でも先に OPA へ
+// 問い合わせるので（判定の前に存在の有無を漏らさないため）、そのときは要求された名前を
+// server と service の両方に入れる。
+func (h *MCPHandler) catalogScope(r *http.Request) authz.CatalogScope {
+	name := r.URL.Query().Get("server")
+	if name == "" {
+		return authz.CatalogScope{}
+	}
+	for _, srv := range h.servers {
+		if srv.Name == name {
+			return authz.CatalogScope{Server: name, Service: srv.ServiceCode()}
+		}
+	}
+	return authz.CatalogScope{Server: name, Service: name}
 }
 
 // selectServer は server 指定のサーバーを探し、includeTools なら呼び出し元のトークンを

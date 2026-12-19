@@ -243,6 +243,20 @@ Servers that need the caller's own token (`forwardCallerToken: true`, `tokenExch
 
 To narrow the listing to one server, add `server=<name>`. The response keeps the same shape, `{"mcp": [entry]}`, with only that server's entry. An unknown name answers `404 {"error": "not found"}`. The `authz` check above applies first, as for the full listing. `server` also works without `tools=true` (the entry has no `tools`).
 
+With `server=<name>`, the `decisionPath.catalog` input also carries `server` (the requested name) and `service` (the server's service code, or the server name when it has none), under the same keys and with the same values as in a `tools/call` decision. This lets a policy grant the catalog per server. The full listing (no `server`) sends only `user` and `groups`, as before, so existing policies decide the same way. The check still runs before the server is looked up, so an unknown name is also sent to OPA (with the requested name as both `server` and `service`): a denied caller gets `403` and never learns whether the server exists, and an allowed caller gets `404`.
+
+```rego
+package mcp.authz
+
+# Only the ops team may read the petstore catalog.
+allow_catalog if {
+    input.server == "petstore"
+    "team-ops" in input.groups
+}
+```
+
+Note that a `fromHeaders` field named like the `server` / `service` input keys (`authz.input.server` / `authz.input.service`) collides with them. In `server=<name>` requests this is rejected (denied), the same as for `tools/call`; the full listing is unaffected because it has no such keys.
+
 With `server=<name>&tools=true`, the caller's `Authorization: Bearer` token is used for that server's catalog request, and for that server only, so servers that need the caller's own token are actually queried instead of reported as `authRequired`. The full listing (no `server`) never forwards the token.
 
 The `auth.jwt` verification and the use of the caller's token below happen only when `tools=true`. `server=<name>` without `tools=true` verifies nothing and returns only the server's name, description and service, the same public information as the full listing.
@@ -333,7 +347,7 @@ Every ambiguous or failing case denies the request rather than allowing it:
   | -------- | ----- | ------------- |
   | `allow` | `tools/call` | `user`, `groups`, `server`, `service`, `tool` |
   | `allowed_tools` | `tools/list` | `user`, `groups`, and a `tools` array of `{server, service, name}` entries |
-  | `allow_catalog` | `GET /mcp/list?tools=true` | `user`, `groups` |
+  | `allow_catalog` | `GET /mcp/list?tools=true` | `user`, `groups` (plus `server`, `service` with `&server=<name>`) |
 
   Every `input.fromHeaders` field that resolved is present in all three, at the top level. A field with `required: false` is absent from the input on requests whose header was missing or empty, so a decision log missing it is expected rather than a dropped field.
 

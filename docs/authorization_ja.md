@@ -243,6 +243,20 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
 
 1 つのサーバーに絞るには `server=<name>` を付けます。レスポンスの形は同じ `{"mcp": [entry]}` で、そのサーバーの項目だけを返します。存在しない名前は `404 {"error": "not found"}` です。前述の `authz` の判定は、全件一覧と同じく先に効きます。`tools=true` なしでも `server` は効き、`tools` の無い 1 件を返します。
 
+`server=<name>` のときは、`decisionPath.catalog` の input に `server`（要求された名前）と `service`（そのサーバーのサービスコード。未設定ならサーバー名）も入ります。キーと値は `tools/call` の判定と同じです。これにより、サーバーごとにカタログの閲覧を許可するポリシーが書けます。`server` の無い全件一覧は、従来どおり `user` と `groups` だけを送るので、既存のポリシーの判定は変わりません。判定はサーバーの存在を調べる前に行うため、存在しない名前も OPA に問い合わせます（要求された名前を `server` と `service` の両方に入れます）。拒否された利用者は `403` になり、サーバーが存在するかどうかを知ることはできません。許可された利用者には `404` を返します。
+
+```rego
+package mcp.authz
+
+# petstore のカタログは ops チームだけが読める。
+allow_catalog if {
+    input.server == "petstore"
+    "team-ops" in input.groups
+}
+```
+
+`fromHeaders` のフィールド名が、`server` / `service` の input キー（`authz.input.server` / `authz.input.service`）と同じだと衝突します。`server=<name>` を付けたリクエストでは、`tools/call` と同じくエラーになり、拒否されます。全件一覧にはこれらのキーが無いので影響しません。
+
 `server=<name>&tools=true` のときに限り、呼び出し元の `Authorization: Bearer` のトークンを、そのサーバーのカタログ取得にだけ使います。そのため、呼び出し元の認証が要るサーバーも `authRequired` にせず、実際に問い合わせます。`server` の無い全件一覧は、トークンを転送しません。
 
 以下の `auth.jwt` の検証と呼び出し元トークンの使用が行われるのは、`tools=true` のときだけです。`tools=true` なしの `server=<name>` は検証をせず、サーバーの名前・説明・サービスだけを返します（全件一覧と同じ公開情報です）。
@@ -332,7 +346,7 @@ curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
   | ---- | ---------- | ------------------- |
   | `allow` | `tools/call` | `user`, `groups`, `server`, `service`, `tool` |
   | `allowed_tools` | `tools/list` | `user`, `groups`、および `{server, service, name}` の配列 `tools` |
-  | `allow_catalog` | `GET /mcp/list?tools=true` | `user`, `groups` |
+  | `allow_catalog` | `GET /mcp/list?tools=true` | `user`, `groups`（`&server=<name>` のときは `server`, `service` も） |
 
   解決できた `input.fromHeaders` のフィールドは、上記 3 種すべてにトップレベルで入ります。`required: false` のフィールドは、ヘッダーが無かったリクエストの input には現れません。decision log に出ていなくても想定どおりで、フィールドの取りこぼしではありません。
 
