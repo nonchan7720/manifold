@@ -18,7 +18,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
@@ -93,7 +92,6 @@ type RefreshTokenSession struct {
 type AuthHandler struct {
 	store       store.Client
 	servers     config.Servers
-	mu          sync.RWMutex
 	tokenEncKey []byte
 	// httpClient は運用者が設定した上流 URL（OAuth の token/discovery など）の取得に使う。
 	// 既定は client.SafeHTTPClient()（SKIP_SECURE_CLIENT で private IP 制限を緩和できる）。
@@ -302,8 +300,8 @@ func authorizationServerMetadata(baseURL, srvName string) map[string]any {
 // writeWellKnownMetadata は .well-known のメタデータ応答に共通する後処理を行う。
 // 上流 OAuth2 にスコープが設定されていれば scopes_supported を加え、JSON で書き出す。
 func writeWellKnownMetadata(w http.ResponseWriter, srv *config.Server, metadata map[string]any) {
-	if srv.OAuth2 != nil && len(srv.OAuth2.Scopes) > 0 {
-		metadata["scopes_supported"] = srv.OAuth2.Scopes
+	if o := srv.EffectiveOAuth2(); o != nil && len(o.Scopes) > 0 {
+		metadata["scopes_supported"] = o.Scopes
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(metadata)
@@ -467,18 +465,19 @@ func (h *AuthHandler) resolveUpstreamClient(
 	srv *config.Server,
 	downstreamClientID string,
 ) (clientID, clientSecret string, err error) {
-	if srv.OAuth2 == nil {
+	oauth2cfg := srv.EffectiveOAuth2()
+	if oauth2cfg == nil {
 		return "", "", fmt.Errorf("%w: oauth2 is not configured", errInvalidClient)
 	}
-	if upstream, ok := srv.OAuth2.UpstreamClient(downstreamClientID); ok {
+	if upstream, ok := oauth2cfg.UpstreamClient(downstreamClientID); ok {
 		return upstream.ClientID, upstream.ClientSecret, nil
 	}
-	if srv.OAuth2.UnknownClientMode() == config.OAuth2UnknownClientReject {
+	if oauth2cfg.UnknownClientMode() == config.OAuth2UnknownClientReject {
 		return "", "", fmt.Errorf(
 			"%w: no upstream client is mapped for this downstream client", errInvalidClient,
 		)
 	}
-	return srv.OAuth2.ClientID, srv.OAuth2.ClientSecret, nil
+	return oauth2cfg.ClientID, oauth2cfg.ClientSecret, nil
 }
 
 // clientAllowedForServer は解決したクライアントが srv の認可エンドポイントを使ってよいかを返す。
@@ -608,10 +607,10 @@ func (h *AuthHandler) resolveLoginServer(
 
 	// OAuth2 設定がない HTTP MCP バックエンドは OAuth2.1 Auto-Discovery を試みる。
 	// authValue / tokenExchange / googleServiceAccount で上流を認証しているサーバーは対象外:
-	// 検出結果を srv.OAuth2 に書き込むと transport の認証方式が oauth2 に切り替わり、
+	// 検出結果を srv.SetDiscoveredOAuth2 で記録すると transport の認証方式が oauth2 に切り替わり、
 	// 設定した認証が黙って無効化されたうえ下流のトークンが上流へ転送されてしまう。
 	// /register と /auth/login は未認証でも叩けるため、第三者がこの切り替えを起こせる。
-	if srv.OAuth2 == nil {
+	if srv.EffectiveOAuth2() == nil {
 		if !srv.IsMCPBackend() || srv.Transport != config.MCPTransportHTTP ||
 			srv.HasNonOAuth2BackendAuth() {
 			http.Error(w, "oauth2 not configured for this server", http.StatusInternalServerError)
@@ -625,7 +624,9 @@ func (h *AuthHandler) resolveLoginServer(
 			http.Error(w, "oauth2 discovery failed", http.StatusInternalServerError)
 			return nil
 		}
-		srv.OAuth2 = discovered
+		// discoverOAuth2 が返すのは採用済みの値。srv が h.servers と別のポインタでも、
+		// 先勝ちで同じ値にそろえる。
+		srv.SetDiscoveredOAuth2(discovered)
 	}
 
 	return srv
@@ -650,6 +651,12 @@ func (h *AuthHandler) startUpstreamAuthorization(
 		return err
 	}
 
+	// 検出結果は並行に書かれ得るため、1 回だけ読んで以降は同じ値を使う。
+	upstreamOAuth2 := srv.EffectiveOAuth2()
+	if upstreamOAuth2 == nil {
+		http.Error(w, "oauth2 not configured for this server", http.StatusInternalServerError)
+		return fmt.Errorf("%w: oauth2 is not configured", errInvalidClient)
+	}
 	sessionID := generateRandomString(32)
 	// 上流認可サーバー向けの PKCE verifier を生成（RFC 7636）
 	upstreamVerifier := generateRandomString(43)
@@ -663,8 +670,8 @@ func (h *AuthHandler) startUpstreamAuthorization(
 		Resource:             req.resource,
 		OAuth2ClientID:       upstreamClientID,
 		OAuth2ClientSecret:   upstreamClientSecret,
-		OAuth2TokenURL:       srv.OAuth2.TokenURL,
-		OAuth2Scopes:         srv.OAuth2.Scopes,
+		OAuth2TokenURL:       upstreamOAuth2.TokenURL,
+		OAuth2Scopes:         upstreamOAuth2.Scopes,
 		UpstreamCodeVerifier: upstreamVerifier,
 		MCPServerName:        srv.Name,
 	}
@@ -688,14 +695,14 @@ func (h *AuthHandler) startUpstreamAuthorization(
 		ClientID:     upstreamClientID,
 		ClientSecret: upstreamClientSecret,
 		RedirectURL:  callbackURL,
-		Scopes:       srv.OAuth2.Scopes,
+		Scopes:       upstreamOAuth2.Scopes,
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  srv.OAuth2.AuthURL,
-			TokenURL: srv.OAuth2.TokenURL,
+			AuthURL:  upstreamOAuth2.AuthURL,
+			TokenURL: upstreamOAuth2.TokenURL,
 		},
 	}
 	authCodeOpts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(upstreamVerifier)}
-	for name, value := range srv.OAuth2.AuthParams {
+	for name, value := range upstreamOAuth2.AuthParams {
 		authCodeOpts = append(authCodeOpts, oauth2.SetAuthURLParam(name, value))
 	}
 	redirectURL := oauthCfg.AuthCodeURL(sessionID, authCodeOpts...)
@@ -1085,12 +1092,11 @@ func (h *AuthHandler) discoverOAuth2(
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/discoverOAuth2")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 	// キャッシュを確認
-	h.mu.RLock()
-	if cached, ok := h.servers[srv.Name]; ok && cached.OAuth2 != nil {
-		h.mu.RUnlock()
-		return cached.OAuth2, nil
+	if cached, ok := h.servers[srv.Name]; ok {
+		if o := cached.EffectiveOAuth2(); o != nil {
+			return o, nil
+		}
 	}
-	h.mu.RUnlock()
 
 	// Step 1: バックエンドに probe リクエストを送り 401 を取得
 	wwwAuthenticate, err := sendProbeRequest(ctx, srv.URL, h.httpClient)
@@ -1174,12 +1180,15 @@ func (h *AuthHandler) discoverOAuth2(
 		Scopes:       authMeta.ScopesSupported,
 	}
 
-	// キャッシュに保存
-	h.mu.Lock()
+	// キャッシュに保存。並行に検出した別のリクエストが先に記録していれば、その値を使う
+	// （SetDiscoveredOAuth2 は先勝ち）。ここで登録した上流クライアントは使われずに残る。
 	if s, ok := h.servers[srv.Name]; ok {
-		s.OAuth2 = oauth2cfg
+		if winner := s.SetDiscoveredOAuth2(oauth2cfg); winner != oauth2cfg {
+			slog.InfoContext(ctx, "oauth2 already discovered by a concurrent request; using it",
+				slog.String("server", srv.Name))
+			return winner, nil
+		}
 	}
-	h.mu.Unlock()
 
 	slog.InfoContext(ctx, "oauth2 discovered for mcp backend",
 		slog.String("server", srv.Name),

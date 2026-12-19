@@ -214,7 +214,7 @@ func newURLPromptSource(server *config.Server) *urlPromptSource {
 		client: &http.Client{
 			Transport: httpClientRoundTripper(
 				server.AuthValue,
-				server.OAuth2,
+				server.EffectiveOAuth2(),
 				server.TokenExchange,
 				server.GoogleServiceAccount,
 				[]string{server.BaseURL, server.Prompts.URL},
