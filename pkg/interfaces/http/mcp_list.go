@@ -3,12 +3,16 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
+	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	"github.com/nonchan7720/manifold/pkg/services/authz"
 )
@@ -46,14 +50,34 @@ type mcpServerEntry struct {
 	Service     mcpServiceEntry `json:"service"`
 	Tools       *[]mcpToolEntry `json:"tools,omitempty"`
 	Dynamic     bool            `json:"dynamic,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	// AuthRequired は、呼び出し元の認証が要るため一覧では問い合わせなかったサーバー。
+	// 旧クライアントが取得失敗として扱えるよう、Error も併せて設定する。
+	AuthRequired bool   `json:"authRequired,omitempty"`
+	Error        string `json:"error,omitempty"`
+	// ErrorDetails は Error の内容（理由と取得方法）。
+	ErrorDetails string `json:"errorDetails,omitempty"`
 }
+
+// errAuthRequired は呼び出し元の認証が要るサーバーの Error に入れる固定文言。
+const errAuthRequired = "authentication required"
 
 type MCPHandler struct {
 	servers  []*config.Server
 	catalog  ToolCataloger
 	authzCfg config.AuthzConfig
 	decider  authz.Decider
+	// verifiers は auth.jwt を持つサーバーのトークン検証器（サーバー名がキー）。
+	// server 指定の一覧でだけ使う。
+	verifiers map[string]middleware.TokenVerifier
+}
+
+// MCPHandlerOption は NewMCPHandler の任意設定。
+type MCPHandlerOption func(*MCPHandler)
+
+// WithMCPTokenVerifiers は、server 指定の一覧で呼び出し元のトークンを検証するための
+// 検証器を渡す。/mcp/<name> の middleware.WithTokenVerifiers と同じ map を渡す。
+func WithMCPTokenVerifiers(verifiers map[string]middleware.TokenVerifier) MCPHandlerOption {
+	return func(h *MCPHandler) { h.verifiers = verifiers }
 }
 
 // NewMCPHandler builds an MCPHandler. decider is nil when authzCfg.Enabled
@@ -62,13 +86,18 @@ type MCPHandler struct {
 // Decider.
 func NewMCPHandler(
 	cfg config.Servers, catalog ToolCataloger, authzCfg config.AuthzConfig, decider authz.Decider,
+	opts ...MCPHandlerOption,
 ) *MCPHandler {
 	servers := make([]*config.Server, 0, len(cfg))
 	for _, srv := range cfg {
 		servers = append(servers, srv)
 	}
 	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
-	return &MCPHandler{servers: servers, catalog: catalog, authzCfg: authzCfg, decider: decider}
+	h := &MCPHandler{servers: servers, catalog: catalog, authzCfg: authzCfg, decider: decider}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // allowToolCatalog reports whether r may read the unfiltered tool catalog,
@@ -97,18 +126,27 @@ func (h *MCPHandler) allowToolCatalog(ctx context.Context, r *http.Request) bool
 	return allowed
 }
 
-// toolCatalogFields resolves the tools/dynamic/error portion of srv's
-// listing entry. Reverse-transport servers have no catalog until a browser
-// connects, so they're reported as dynamic instead of queried.
+// toolCatalogFields resolves the tools/dynamic/authRequired/error portion of
+// srv's listing entry. Reverse-transport servers have no catalog until a
+// browser connects, so they're reported as dynamic instead of queried.
+// Servers that need the caller's own token (forwardCallerToken / oauth2 / tokenExchange) are
+// reported as authRequired instead of queried: /mcp/list passes no JWT
+// middleware and spans many servers, and one caller token is only valid for
+// one server, so it must never be forwarded to every backend.
+// single が true（server 指定）のときは、呼び出し元のトークンが ctx に入っているので、
+// それらのサーバーも問い合わせる。
 func (h *MCPHandler) toolCatalogFields(
-	ctx context.Context, srv *config.Server,
-) (tools *[]mcpToolEntry, dynamic bool, errMsg string) {
+	ctx context.Context, srv *config.Server, single bool,
+) (tools *[]mcpToolEntry, dynamic, authRequired bool, errMsg string) {
 	if srv.IsReverseBackend() {
-		return nil, true, ""
+		return nil, true, false, ""
+	}
+	if !single && srv.RequiresCallerAuth() {
+		return nil, false, true, errAuthRequired
 	}
 	infos, err := h.catalog.ToolCatalog(ctx, srv.Name)
 	if err != nil {
-		return nil, false, err.Error()
+		return nil, false, false, err.Error()
 	}
 	entries := make([]mcpToolEntry, len(infos))
 	for i, info := range infos {
@@ -118,7 +156,7 @@ func (h *MCPHandler) toolCatalogFields(
 			Description: info.Description,
 		}
 	}
-	return &entries, false, ""
+	return &entries, false, false, ""
 }
 
 func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
@@ -139,18 +177,115 @@ func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
 	type response struct {
 		MCP []mcpServerEntry `json:"mcp"`
 	}
-	resp := response{MCP: make([]mcpServerEntry, len(h.servers))}
-	for idx, srv := range h.servers {
+	servers := h.servers
+	_, single := r.URL.Query()["server"]
+	if single {
+		var ok bool
+		if servers, ctx, ok = h.selectServer(ctx, w, r, includeTools); !ok {
+			return
+		}
+	}
+	resp := response{MCP: make([]mcpServerEntry, len(servers))}
+	for idx, srv := range servers {
 		entry := mcpServerEntry{
 			Name:        srv.Name,
 			Description: srv.Description,
 			Service:     mcpServiceEntry{Code: srv.ServiceCode(), Name: srv.ServiceName()},
 		}
 		if includeTools {
-			entry.Tools, entry.Dynamic, entry.Error = h.toolCatalogFields(ctx, srv)
+			entry.Tools, entry.Dynamic, entry.AuthRequired, entry.Error = h.toolCatalogFields(
+				ctx,
+				srv,
+				single,
+			)
+			if entry.AuthRequired {
+				entry.ErrorDetails = authRequiredDetails(srv.Name)
+			}
 		}
 		resp.MCP[idx] = entry
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(&resp)
+}
+
+// selectServer は server 指定のサーバーを探し、includeTools なら呼び出し元のトークンを
+// ctx に入れる。エラー応答を書いたときは ok=false を返す。
+func (h *MCPHandler) selectServer(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, includeTools bool,
+) ([]*config.Server, context.Context, bool) {
+	name := r.URL.Query().Get("server")
+	for _, srv := range h.servers {
+		if srv.Name != name {
+			continue
+		}
+		if includeTools {
+			var ok bool
+			if ctx, ok = h.withCallerToken(ctx, w, r, name); !ok {
+				return nil, ctx, false
+			}
+		}
+		return []*config.Server{srv}, ctx, true
+	}
+	writeListError(w, http.StatusNotFound, "not found")
+	return nil, ctx, false
+}
+
+// withCallerToken は server 指定の一覧で、呼び出し元の Bearer をカタログ取得の ctx に入れる。
+// 検証器があるサーバーはトークンを検証し（失敗・欠落は 401 を書いて ok=false）、
+// 成功したらクレームも入れる。検証器が無ければ /mcp/<name> と同じく素通しする。
+// トークンが無ければ何も入れない。失敗の詳細はログにだけ出し、トークンは出さない。
+func (h *MCPHandler) withCallerToken(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, name string,
+) (context.Context, bool) {
+	token := middleware.ExtractBearerToken(r)
+	verifier, hasVerifier := h.verifiers[name]
+	if !hasVerifier {
+		if token != "" {
+			ctx = contexts.ToRequestAuthHeader(ctx, token)
+		}
+		return ctx, true
+	}
+	if token == "" {
+		slog.InfoContext(ctx, "MCPList: bearer token required",
+			slog.String("server", name))
+		writeListUnauthorized(w, r, name)
+		return ctx, false
+	}
+	claims, err := verifier.Verify(ctx, token)
+	if err != nil {
+		slog.WarnContext(ctx, "MCPList: caller token verification failed",
+			slog.String("server", name), slog.String("error", err.Error()))
+		writeListUnauthorized(w, r, name)
+		return ctx, false
+	}
+	ctx = contexts.ToTokenClaims(ctx, claims)
+	return contexts.ToRequestAuthHeader(ctx, token), true
+}
+
+// writeListUnauthorized は 401 を返す。WWW-Authenticate は /mcp/<name> と同じ
+// protected resource metadata を案内する。
+func writeListUnauthorized(w http.ResponseWriter, r *http.Request, name string) {
+	pr := r.Clone(r.Context())
+	u := *r.URL
+	u.Path = "/mcp/" + url.PathEscape(name)
+	pr.URL = &u
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf(
+		`Bearer resource_metadata="%s"`, middleware.ProtectedResourceMetadataURL(pr)))
+	writeListError(w, http.StatusUnauthorized, "unauthorized")
+}
+
+func writeListError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// authRequiredDetails は authRequired のサーバーについて、問い合わせなかった理由と
+// ツールの取得方法を返す。トークンなどの秘匿値は含めない。
+func authRequiredDetails(name string) string {
+	return fmt.Sprintf(
+		"this server needs the caller's own token, which is valid for this server only and "+
+			"is not forwarded from the full /mcp/list; list its tools with "+
+			"GET /mcp/list?tools=true&server=%[1]s (Authorization: Bearer with a token for "+
+			"this server), or with tools/list on /mcp/%[1]s", name)
 }

@@ -239,6 +239,43 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
 - `authz.enabled` が `false` なら、誰でも取得できます。
 - `true` なら、`tools/call` が `decisionPath.call` に問い合わせるのと同様に、`decisionPath.catalog` に問い合わせます。呼び出し元は `headers.userID` / `headers.userGroups` で識別します。アイデンティティの欠落・ポリシーでの拒否・Decider のエラーのいずれでも、（静的な許可リストにフォールバックすることなく）`403 {"error": "forbidden"}` を返します。
 
+呼び出し元の認証が要るサーバー（`forwardCallerToken: true`、`tokenExchange`、または設定済み・自動検出された `oauth2`）は問い合わせません。エントリは `"authRequired": true` になり、`tools` は付きません。`error` を取得失敗として扱う既存のクライアントが動き続けるよう `"error": "authentication required"` は付けたままにし、問い合わせなかった理由とツールの取得方法を `errorDetails` で返します。呼び出し元のトークンは 1 つのサーバー向けで、`/mcp/list` は複数サーバーを横断するため、バックエンドへは転送しません。これらのツールは、そのサーバー用のトークンを付けた `GET /mcp/list?tools=true&server=<name>`（下記）か、`/mcp/<name>` の `tools/list` から取得してください。
+
+1 つのサーバーに絞るには `server=<name>` を付けます。レスポンスの形は同じ `{"mcp": [entry]}` で、そのサーバーの項目だけを返します。存在しない名前は `404 {"error": "not found"}` です。前述の `authz` の判定は、全件一覧と同じく先に効きます。`tools=true` なしでも `server` は効き、`tools` の無い 1 件を返します。
+
+`server=<name>&tools=true` のときに限り、呼び出し元の `Authorization: Bearer` のトークンを、そのサーバーのカタログ取得にだけ使います。そのため、呼び出し元の認証が要るサーバーも `authRequired` にせず、実際に問い合わせます。`server` の無い全件一覧は、トークンを転送しません。
+
+以下の `auth.jwt` の検証と呼び出し元トークンの使用が行われるのは、`tools=true` のときだけです。`tools=true` なしの `server=<name>` は検証をせず、サーバーの名前・説明・サービスだけを返します（全件一覧と同じ公開情報です）。
+
+- サーバーに `auth.jwt` がある場合、トークンは `/mcp/<name>` と同じ方法で検証します。トークンが無い・不正なときは `401 {"error": "unauthorized"}` を返し、そのサーバーのプロテクテッドリソースメタデータを指す `WWW-Authenticate` を付けます。バックエンドは問い合わせません。理由はログにだけ出します。
+- 呼び出し元のトークンは、そのサーバーのカタログ取得の ctx に入れるだけです。上流にどう使われるかは、`/mcp/<name>` と同じくサーバーの認証方式で決まります（[バックエンドが受け取るもの](authentication_ja.md#バックエンドが受け取るもの)参照）。
+  - `forwardCallerToken` / `oauth2`: そのまま転送します。
+  - `tokenExchange`: 交換の元にします。
+  - `authValue` / `googleServiceAccount` / 認証無し: 呼び出し元のトークンは送りません。
+
+  トークンが無ければ何も送らず、上流が `401` を返せば項目の `error` に入ります。
+
+```sh
+curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
+  "http://localhost:8080/mcp/list?tools=true&server=internal-tools"
+```
+
+### 呼び出し元の認証が要るサーバーと要らないサーバーの混在
+
+全件一覧では、項目ごとに独立して解決します。呼び出し元のトークンが要るサーバーや、失敗したバックエンドがあっても、一覧全体は失敗しません。レスポンスは `200` で、全サーバーの項目を返します。
+
+- 呼び出し元のトークンが要らないサーバーは、従来どおり `tools` を返します。
+- 呼び出し元のトークンが要るサーバーは、`tools` を付けず、`authRequired: true` と `error`・`errorDetails` を返します。
+- WebMCP reverse のサーバーは `dynamic: true` です。
+- それ以外の理由で失敗したバックエンドは、`error` だけを返します（`authRequired` は付きません）。
+
+全件一覧はバックエンドへ `Authorization` を転送しません。ただし `authz.enabled` で `authz.input.fromHeaders` などに `Authorization` を使っている場合は、前述の authz の判定で、ヘッダーの有無により `403` になり得ます。UI にツール一覧を出すサーバーなどのクライアントは、次の手順で全サーバーを埋められます。
+
+1. `GET /mcp/list?tools=true` を呼び、項目を表示する。
+2. `authRequired: true` の項目ごとに、そのサーバー用のトークンを付けて `GET /mcp/list?tools=true&server=<name>` を呼び、返った項目で置き換える。そのサーバーの有効なトークンを持っていなければ、その項目は要ログインとして表示する。ほかの項目には影響しない。
+
+混在したサーバーでの全件一覧（`GET /mcp/list?tools=true`）の例:
+
 ```jsonc
 {
   "mcp": [
@@ -254,6 +291,9 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
     // WebMCP reverse サーバーのツールはブラウザ接続後にしか決まらないため、
     // ツール一覧の代わりに "dynamic" を返す
     {"name": "billing-svc", "description": "browser app", "service": {"code": "billing-svc", "name": "billing-svc"}, "dynamic": true},
+    // 呼び出し元の認証が要るサーバー（forwardCallerToken / oauth2 / tokenExchange）は問い合わせず、
+    // ツール一覧の代わりに "authRequired" を返す
+    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true, "error": "authentication required", "errorDetails": "this server needs the caller's own token, which is valid for this server only and is not forwarded from the full /mcp/list; list its tools with GET /mcp/list?tools=true&server=internal-tools (Authorization: Bearer with a token for this server), or with tools/list on /mcp/internal-tools"},
     // 接続に失敗したバックエンドも "tools" の代わりに "error" を付けて一覧には残る
     {"name": "crm", "description": "CRM MCP backend", "service": {"code": "crm", "name": "crm"}, "error": "connect: dial tcp: connection refused"}
   ]
