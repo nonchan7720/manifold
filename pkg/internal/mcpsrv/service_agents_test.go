@@ -267,7 +267,11 @@ func (d *denyToolDecider) AllowedTools(
 	return allowed, nil
 }
 
-func (d *denyToolDecider) AllowCatalog(context.Context, authz.Principal) (bool, error) {
+func (d *denyToolDecider) AllowCatalog(
+	context.Context,
+	authz.Principal,
+	authz.CatalogScope,
+) (bool, error) {
 	return true, nil
 }
 

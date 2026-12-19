@@ -541,7 +541,7 @@ func TestOPADecider_AllowCatalog_PostsToCatalogDecisionPath(t *testing.T) {
 	s.response = `{"result": true}`
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.NoError(t, err)
 
 	req := s.lastRequest.Load()
@@ -555,6 +555,63 @@ func TestOPADecider_AllowCatalog_PostsToCatalogDecisionPath(t *testing.T) {
 	require.Equal(t, []any{"team-finance", "team-ops"}, input["groups"])
 }
 
+func TestOPADecider_AllowCatalog_NoScope_OmitsServerAndService(t *testing.T) {
+	s := newOPAStub(t)
+	s.response = `{"result": true}`
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
+	require.NoError(t, err)
+
+	input, ok := s.lastRequest.Load().body["input"].(map[string]any)
+	require.True(t, ok, "body must have an 'input' object")
+	require.Len(t, input, 2)
+	require.NotContains(t, input, "server")
+	require.NotContains(t, input, "service")
+}
+
+func TestOPADecider_AllowCatalog_Scope_AddsServerAndService(t *testing.T) {
+	tests := []struct {
+		name        string
+		scope       CatalogScope
+		wantService string
+	}{
+		{"explicit service", CatalogScope{Server: "petstore", Service: "pets"}, "pets"},
+		{"service falls back to server", CatalogScope{Server: "petstore"}, "petstore"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newOPAStub(t)
+			s.response = `{"result": true}`
+			d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+
+			_, err := d.AllowCatalog(t.Context(), testPrincipal(), tt.scope)
+			require.NoError(t, err)
+
+			input, ok := s.lastRequest.Load().body["input"].(map[string]any)
+			require.True(t, ok, "body must have an 'input' object")
+			require.Equal(t, "user-042", input["user"])
+			require.Equal(t, "petstore", input["server"])
+			require.Equal(t, tt.wantService, input["service"])
+		})
+	}
+}
+
+func TestOPADecider_AllowCatalog_Scope_ExtraCollidesWithServer_ErrorsWithoutCallingOPA(
+	t *testing.T,
+) {
+	s := newOPAStub(t)
+	s.response = `{"result": true}`
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+
+	p := testPrincipal()
+	p.Extra = map[string]any{"server": "x"}
+	_, err := d.AllowCatalog(t.Context(), p, CatalogScope{Server: "petstore"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "server")
+	require.Zero(t, s.calls.Load())
+}
+
 func TestOPADecider_AllowCatalog_CustomInputKeys_PostsWithConfiguredNames(t *testing.T) {
 	s := newOPAStub(t)
 	s.response = `{"result": true}`
@@ -562,7 +619,7 @@ func TestOPADecider_AllowCatalog_CustomInputKeys_PostsWithConfiguredNames(t *tes
 	cfg.Input = config.AuthzInput{User: "acct", Groups: "roles"}
 	d := NewOPADecider(cfg, nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.NoError(t, err)
 
 	req := s.lastRequest.Load()
@@ -581,7 +638,7 @@ func TestOPADecider_AllowCatalog_FromHeaders_AddsTopLevelFields(t *testing.T) {
 
 	p := testPrincipal()
 	p.Extra = map[string]any{"tenant": "acme"}
-	_, err := d.AllowCatalog(t.Context(), p)
+	_, err := d.AllowCatalog(t.Context(), p, CatalogScope{})
 	require.NoError(t, err)
 
 	req := s.lastRequest.Load()
@@ -597,7 +654,7 @@ func TestOPADecider_AllowCatalog_ExtraCollidesWithInputKey_ErrorsWithoutCallingO
 
 	p := testPrincipal()
 	p.Extra = map[string]any{"groups": []string{"admin"}}
-	_, err := d.AllowCatalog(t.Context(), p)
+	_, err := d.AllowCatalog(t.Context(), p, CatalogScope{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "groups")
 	require.Zero(t, s.calls.Load())
@@ -610,7 +667,7 @@ func TestOPADecider_AllowCatalog_ResultTrue(t *testing.T) {
 	s.response = `{"result": true}`
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	allowed, err := d.AllowCatalog(t.Context(), testPrincipal())
+	allowed, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.NoError(t, err)
 	require.True(t, allowed)
 }
@@ -620,7 +677,7 @@ func TestOPADecider_AllowCatalog_ResultFalse(t *testing.T) {
 	s.response = `{"result": false}`
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	allowed, err := d.AllowCatalog(t.Context(), testPrincipal())
+	allowed, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.NoError(t, err)
 	require.False(t, allowed)
 }
@@ -630,7 +687,7 @@ func TestOPADecider_AllowCatalog_ResultMissing_Error(t *testing.T) {
 	s.response = `{}`
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.Error(t, err)
 }
 
@@ -639,7 +696,7 @@ func TestOPADecider_AllowCatalog_NonOKStatus_Error(t *testing.T) {
 	s.statusCode = http.StatusInternalServerError
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.Error(t, err)
 }
 
@@ -648,6 +705,6 @@ func TestOPADecider_AllowCatalog_ConnectionFailure_Error(t *testing.T) {
 	s.srv.Close()
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.Error(t, err)
 }

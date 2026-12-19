@@ -47,6 +47,7 @@ type fakeCatalogDecider struct {
 	allowCatalogErr    error
 	calls              int
 	lastPrincipal      authz.Principal
+	lastScope          authz.CatalogScope
 }
 
 func (d *fakeCatalogDecider) Allow(
@@ -61,9 +62,12 @@ func (d *fakeCatalogDecider) AllowedTools(
 	return nil, nil
 }
 
-func (d *fakeCatalogDecider) AllowCatalog(_ context.Context, p authz.Principal) (bool, error) {
+func (d *fakeCatalogDecider) AllowCatalog(
+	_ context.Context, p authz.Principal, scope authz.CatalogScope,
+) (bool, error) {
 	d.calls++
 	d.lastPrincipal = p
+	d.lastScope = scope
 	return d.allowCatalogResult, d.allowCatalogErr
 }
 
@@ -708,4 +712,61 @@ func TestMCPList_ServerQuery_AuthzDenied_Returns403BeforeAnything(t *testing.T) 
 
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Empty(t, catalog.called)
+}
+
+func getMCPListWithIdentity(t *testing.T, h *MCPHandler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	req.Header.Set("x-user-id", "user-1")
+	req.Header.Set("x-user-groups", "team-platform")
+	rec := httptest.NewRecorder()
+	h.MCPList(rec, req)
+	return rec
+}
+
+func TestMCPList_AuthzScope(t *testing.T) {
+	authzCfg := config.AuthzConfig{Enabled: true, Headers: testMCPListAuthzHeaders()}
+	tests := []struct {
+		name      string
+		target    string
+		allow     bool
+		wantCode  int
+		wantScope authz.CatalogScope
+	}{
+		{
+			"all servers has zero scope",
+			"/mcp/list?tools=true",
+			true,
+			http.StatusOK,
+			authz.CatalogScope{},
+		},
+		{
+			"known server carries service code", "/mcp/list?tools=true&server=petstore", true,
+			http.StatusOK, authz.CatalogScope{Server: "petstore", Service: "pets"},
+		},
+		{
+			"server without service falls back to its name", "/mcp/list?tools=true&server=reverse",
+			true, http.StatusOK, authz.CatalogScope{Server: "reverse", Service: "reverse"},
+		},
+		{
+			"unknown server denied is 403", "/mcp/list?tools=true&server=nope", false,
+			http.StatusForbidden, authz.CatalogScope{Server: "nope", Service: "nope"},
+		},
+		{
+			"unknown server allowed is 404", "/mcp/list?tools=true&server=nope", true,
+			http.StatusNotFound, authz.CatalogScope{Server: "nope", Service: "nope"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decider := &fakeCatalogDecider{allowCatalogResult: tt.allow}
+			h := NewMCPHandler(testMCPListServers(), &fakeToolCatalog{}, authzCfg, decider)
+
+			rec := getMCPListWithIdentity(t, h, tt.target)
+
+			require.Equal(t, tt.wantCode, rec.Code)
+			require.Equal(t, 1, decider.calls)
+			require.Equal(t, tt.wantScope, decider.lastScope)
+		})
+	}
 }
