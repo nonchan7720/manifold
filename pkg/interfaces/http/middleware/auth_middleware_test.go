@@ -213,7 +213,7 @@ func TestJWT_WithPublicURL_ResourceMetadataIgnoresForgedHost(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/{server_name}",
-		JWT(servers, "server_name", WithPublicURL("https://mcp.example.com"))(next))
+		JWT(servers, "server_name", WithJWTPublicURL("https://mcp.example.com"))(next))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/test", nil)
 	req.Host = "evil.example.net"

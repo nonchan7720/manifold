@@ -28,9 +28,9 @@ type jwtOptions struct {
 	publicURL string
 }
 
-// WithPublicURL は 401 の resource_metadata を、リクエストの Host /
+// WithJWTPublicURL は 401 の resource_metadata を、リクエストの Host /
 // X-Forwarded-Proto ではなく gateway.publicURL から作るようにする。空なら従来どおり。
-func WithPublicURL(publicURL string) JWTOption {
+func WithJWTPublicURL(publicURL string) JWTOption {
 	return func(o *jwtOptions) {
 		o.publicURL = publicURL
 	}

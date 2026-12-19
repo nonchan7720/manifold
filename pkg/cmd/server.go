@@ -193,7 +193,7 @@ func mcpAuthMiddleware(
 	publicURL string,
 	jwtOpts ...middleware.JWTOption,
 ) func(http.Handler) http.Handler {
-	jwtOpts = append([]middleware.JWTOption{middleware.WithPublicURL(publicURL)}, jwtOpts...)
+	jwtOpts = append([]middleware.JWTOption{middleware.WithJWTPublicURL(publicURL)}, jwtOpts...)
 	jwt := middleware.JWT(servers, pathValueName, jwtOpts...)
 	return func(next http.Handler) http.Handler {
 		withJWT := jwt(next)
