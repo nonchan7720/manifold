@@ -18,17 +18,19 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 | バックエンド | 送られる `Authorization` ヘッダー |
 | ------------ | --------------------------------- |
 | OpenAPI / Swagger | 呼び出し元のトークン（`Authorization: Bearer`） |
-| MCP の `http` | 呼び出し元のトークン。ただし、バックエンドが OAuth 2.1 を広告していることを Manifold が検出した後だけです（下記）。それ以外は送りません |
+| MCP の `http` | 呼び出し元のトークン。ただし、バックエンドが OAuth 2.1 を広告していることを Manifold が検出した後（下記）か、[`forwardCallerToken`](#呼び出し元のトークンの転送forwardcallertoken) を設定した場合だけです。それ以外は送りません |
 | A2A エージェント | 送りません |
 | MCP の `stdio` | 送りません（HTTP リクエストがありません） |
 
 検出は `tools/list` や `tools/call` では始まりません。クライアントがゲートウェイ経由でログインしたとき（`/{server_name}/auth/login`）に実行し、結果はそのログインを処理したゲートウェイのプロセスがメモリに保持します。それまでの間と、そのプロセスを再起動した後は、`/mcp/<name>` に送った Bearer トークンをバックエンドへ転送しません。
 
+`forwardCallerToken: true` を設定した場合は、MCP の `http` バックエンドへ、検出なしで毎回呼び出し元のトークンを送ります。OAuth を広告しない、単純な Bearer 認証のバックエンド向けです。
+
 `oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します。
 
 `headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。優先順位は最も低く、上記の転送や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。
 
-- OAuth を使わない（検出もされず、`oauth2` も設定していない）MCP の `http` バックエンド
+- OAuth を使わない（検出もされず、`oauth2` も `forwardCallerToken` も設定していない）MCP の `http` バックエンド。`forwardCallerToken` を設定した場合も、呼び出し元のトークンが空のときは `headers` の値が届きます
 - `oauth2` を設定していない A2A エージェント
 - A2A エージェントの Agent Card の取得（`authValue` が `Authorization` を付ける場合を除く）。このリクエストに適用されるのは `authValue` と `headers` だけです。そのため `oauth2` を設定したエージェントには、Agent Card の取得時は `headers` の値が、`message/send` では呼び出し元のトークンが届きます
 
@@ -36,7 +38,7 @@ OpenAPI / Swagger バックエンドには届きません。呼び出し元の�
 
 ## バックエンドへの認証
 
-`authValue`・`oauth2`・`tokenExchange`・`googleServiceAccount` は排他で、1 つのサーバーに設定できるのは 1 つだけです。
+`authValue`・`oauth2`・`tokenExchange`・`googleServiceAccount`・`forwardCallerToken` は排他で、1 つのサーバーに設定できるのは 1 つだけです。
 
 | 設定 | 使いどころ |
 | ---- | ---------- |
@@ -44,6 +46,7 @@ OpenAPI / Swagger バックエンドには届きません。呼び出し元の�
 | `oauth2` | ユーザーごとに、上流の OAuth 2.0 認可サーバーでログインさせる |
 | `tokenExchange` | クライアントが送ってきた API キーを OAuth トークンに交換して使う |
 | `googleServiceAccount` | サービスアカウント（または Application Default Credentials）で Google の API を呼ぶ |
+| `forwardCallerToken` | MCP の `http` バックエンドが単純な Bearer 認証で OAuth を広告せず、呼び出し元自身のトークンを渡したい |
 
 ### 静的ヘッダー（`authValue`）
 
@@ -136,6 +139,22 @@ mcpServers:
 | フィールド | 型     | 説明                                             |
 | ---------- | ------ | ------------------------------------------------ |
 | `url`      | string | トークン交換エンドポイントの絶対 URL（**必須**） |
+
+### 呼び出し元のトークンの転送（`forwardCallerToken`）
+
+`/mcp/<name>` の呼び出し元の `Authorization: Bearer` のトークンを、そのままバックエンドへ送ります。対象は MCP の `http` バックエンドだけです（`stdio`・`reverse`・OpenAPI のサーバーは読み込み時にエラーになります。OpenAPI バックエンドは元から呼び出し元のトークンを受け取ります）。既定は `false` で、既存のサーバーの挙動は変わりません。
+
+```yaml
+mcpServers:
+  internal-tools:
+    transport: http
+    url: https://tools.example.com/mcp
+    forwardCallerToken: true
+```
+
+- トークンは `url` と同じホスト（とポート）にだけ送ります。別ホストへのリダイレクトには付けず、そのリクエストの `Authorization` も外します。
+- `oauth2` と違い、トークンが空でもゲートウェイは `401` を返しません。`Authorization` を付けず（`headers` にあればその値で）送り、バックエンドに判断させます。
+- `authValue`・`oauth2`・`tokenExchange`・`googleServiceAccount` とは併用できません。呼び出し元が自前のトークンを持ち込むため、このサーバーでは上流 OAuth の自動検出も行いません。
 
 ### Google サービスアカウント（`googleServiceAccount`）
 

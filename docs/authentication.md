@@ -18,17 +18,19 @@ With none of the [backend authentication](#backend-authentication) settings:
 | Backend | `Authorization` header sent to it |
 | ------- | --------------------------------- |
 | OpenAPI / Swagger | The caller's token, as `Authorization: Bearer` |
-| MCP `http` | The caller's token, but only once Manifold has discovered that the backend advertises OAuth 2.1 (see below). Otherwise none |
+| MCP `http` | The caller's token, but only once Manifold has discovered that the backend advertises OAuth 2.1 (see below), or always when [`forwardCallerToken`](#forwarding-the-callers-token-forwardcallertoken) is set. Otherwise none |
 | A2A agent | None |
 | MCP `stdio` | None (there is no HTTP request) |
 
 Discovery does not run on `tools/list` or `tools/call`. It runs when a client logs in through the gateway (`/{server_name}/auth/login`), and the gateway process that handled the login keeps the result in memory. Until then, and again after that process restarts, a Bearer token sent to `/mcp/<name>` is not forwarded to the backend.
 
+With `forwardCallerToken: true`, the caller's token is sent to an MCP `http` backend on every request, with no discovery. This is for a backend that uses plain Bearer authentication and does not advertise OAuth.
+
 With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).
 
 A header written under `headers` is a configured value, not the caller's token, and it has the lowest precedence: whenever the forwarding described above, or a backend authentication setting, puts its own `Authorization` header on the request, the backend does not receive the one from `headers`. An `Authorization` header written under `headers` therefore reaches the backend as is only where nothing else sets one:
 
-- an MCP `http` backend without OAuth (neither discovered nor configured with `oauth2`)
+- an MCP `http` backend without OAuth (neither discovered nor configured with `oauth2`, and without `forwardCallerToken`); with `forwardCallerToken` it also reaches the backend when the caller's token is empty
 - an A2A agent without `oauth2`
 - the Agent Card fetch of any A2A agent, unless `authValue` sets `Authorization`: only `authValue` and `headers` apply to that request, so an agent with `oauth2` receives the `headers` value when its card is fetched and the caller's token on `message/send`
 
@@ -36,7 +38,7 @@ On an OpenAPI / Swagger backend it never does: the caller's token replaces it, a
 
 ## Backend authentication
 
-`authValue`, `oauth2`, `tokenExchange`, and `googleServiceAccount` are mutually exclusive: set at most one per server.
+`authValue`, `oauth2`, `tokenExchange`, `googleServiceAccount`, and `forwardCallerToken` are mutually exclusive: set at most one per server.
 
 | Setting | Use it when |
 | ------- | ----------- |
@@ -44,6 +46,7 @@ On an OpenAPI / Swagger backend it never does: the caller's token replaces it, a
 | `oauth2` | Each user logs in to the upstream OAuth 2.0 authorization server |
 | `tokenExchange` | The client sends an API key that has to be exchanged for an OAuth token |
 | `googleServiceAccount` | The backend is a Google API called with a service account (or Application Default Credentials) |
+| `forwardCallerToken` | An MCP `http` backend uses plain Bearer authentication, does not advertise OAuth, and should receive the caller's own token |
 
 ### Static header (`authValue`)
 
@@ -136,6 +139,22 @@ Exchanges the API key received from the client for an OAuth token at the specifi
 | Field | Type   | Description                                                |
 | ----- | ------ | ---------------------------------------------------------- |
 | `url` | string | Absolute URL of the token exchange endpoint (**required**) |
+
+### Forwarding the caller's token (`forwardCallerToken`)
+
+Sends the `Authorization: Bearer` token of the caller of `/mcp/<name>` to the backend as is. For an MCP `http` backend only (`stdio`, `reverse` and OpenAPI servers are rejected at load; an OpenAPI backend already receives the caller's token). The default is `false`, so existing servers are unchanged.
+
+```yaml
+mcpServers:
+  internal-tools:
+    transport: http
+    url: https://tools.example.com/mcp
+    forwardCallerToken: true
+```
+
+- The token is sent only to the host (and port) of `url`. A redirect to another host does not receive it, and any `Authorization` is removed from that request.
+- Unlike `oauth2`, an empty token does not produce a `401` from the gateway: the request goes out without `Authorization` (or with the one from `headers`) and the backend decides.
+- It cannot be combined with `authValue`, `oauth2`, `tokenExchange`, or `googleServiceAccount`. Because the caller brings its own token, upstream OAuth auto-discovery is not run for the server.
 
 ### Google service account (`googleServiceAccount`)
 

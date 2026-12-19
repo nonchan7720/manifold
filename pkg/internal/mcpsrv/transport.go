@@ -32,6 +32,7 @@ func httpClientRoundTripper(
 		auth,
 		oauth2,
 		tokenExchange,
+		false,
 		headers,
 	)
 }
@@ -53,10 +54,17 @@ func newHTTPClientRoundTripper(
 	auth *config.AuthValue,
 	oauth2 *config.OAuth2,
 	tokenExchange *config.TokenExchange,
+	forwardCallerToken bool,
 	headers map[string]string,
 ) http.RoundTripper {
 	var base http.RoundTripper
 	switch {
+	case forwardCallerToken:
+		// 呼び出し元のトークンを url と同じホストにだけ転送する。トークンが空でも
+		// 401 を合成せず、上流に判断させる。設定検証で他の認証と排他にしてあるが、
+		// OAuth 自動検出で oauth2 が後付けされ得るため、最初に判定して優先する
+		// （どちらも呼び出し元トークンの転送で、結果は矛盾しない）。
+		base = client.NewCallerTokenRoundTripper(transport, googleURLs...)
 	case auth != nil:
 		// AuthValue が設定されている場合は API キー等の静的認証。
 		// コンテキストのトークンは転送せず、AuthValue のヘッダーを付加する。
