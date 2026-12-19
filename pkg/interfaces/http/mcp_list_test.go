@@ -94,7 +94,8 @@ type mcpListEntry struct {
 	Dynamic bool            `json:"dynamic"`
 	Error   string          `json:"error"`
 
-	AuthRequired bool `json:"authRequired"`
+	AuthRequired bool   `json:"authRequired"`
+	ErrorDetails string `json:"errorDetails"`
 }
 
 func decodeMCPList(t *testing.T, rec *httptest.ResponseRecorder) []mcpListEntry {
@@ -471,7 +472,9 @@ func TestMCPList_ToolsQuery_CallerAuthServers_AreNotQueriedAndMarkAuthRequired(t
 		e := findMCPListEntry(t, entries, name)
 		require.True(t, e.AuthRequired, name)
 		require.Nil(t, e.Tools, name)
-		require.Empty(t, e.Error, name)
+		// 旧クライアントが取得失敗と判断できるよう error を残し、内容は errorDetails で返す。
+		require.Equal(t, "authentication required", e.Error, name)
+		require.Contains(t, e.ErrorDetails, "/mcp/"+name, name)
 		require.False(t, e.Dynamic, name)
 		require.NotContains(t, catalog.called, name)
 	}
@@ -479,6 +482,7 @@ func TestMCPList_ToolsQuery_CallerAuthServers_AreNotQueriedAndMarkAuthRequired(t
 	// A plain http backend is still queried and is not marked authRequired.
 	backend := findMCPListEntry(t, entries, "backend")
 	require.False(t, backend.AuthRequired)
+	require.Empty(t, backend.ErrorDetails)
 	require.NotNil(t, backend.Tools)
 	require.Contains(t, catalog.called, "backend")
 

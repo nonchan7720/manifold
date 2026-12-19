@@ -239,7 +239,7 @@ Writing a policy requires knowing every `<server>/<tool>` pair that exists, but 
 - When `authz.enabled` is `false`, it's open to anyone.
 - When `true`, it queries `decisionPath.catalog` the same way `tools/call` queries `decisionPath.call`. The caller is identified by `headers.userID` / `headers.userGroups`. A missing identity, a policy deny, or a Decider error all answer `403 {"error": "forbidden"}`, without ever falling back to a static allowlist.
 
-Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` with no `tools` or `error`. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `tools/list` on `/mcp/<name>`, using that server's own token.
+Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` and no `tools`. It still has `"error": "authentication required"`, so a client that treats `error` as a failed lookup keeps working, and `errorDetails` explains why the server was skipped and how to get its tools. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `tools/list` on `/mcp/<name>`, using that server's own token.
 
 ```jsonc
 {
@@ -258,7 +258,7 @@ Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2
     {"name": "billing-svc", "description": "browser app", "service": {"code": "billing-svc", "name": "billing-svc"}, "dynamic": true},
     // A server that needs the caller's own token (forwardCallerToken / oauth2)
     // is not queried: it reports "authRequired" instead of a tool list.
-    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true},
+    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true, "error": "authentication required", "errorDetails": "this server needs the caller's own token, which is valid for this server only and is not forwarded from /mcp/list; list its tools with tools/list on /mcp/internal-tools using a token for this server"},
     // A backend that failed to connect still lists (with "error" instead of
     // "tools") rather than dropping out of the response.
     {"name": "crm", "description": "CRM MCP backend", "service": {"code": "crm", "name": "crm"}, "error": "connect: dial tcp: connection refused"}

@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -47,9 +48,15 @@ type mcpServerEntry struct {
 	Tools       *[]mcpToolEntry `json:"tools,omitempty"`
 	Dynamic     bool            `json:"dynamic,omitempty"`
 	// AuthRequired は、呼び出し元の認証が要るため一覧では問い合わせなかったサーバー。
+	// 旧クライアントが取得失敗として扱えるよう、Error も併せて設定する。
 	AuthRequired bool   `json:"authRequired,omitempty"`
 	Error        string `json:"error,omitempty"`
+	// ErrorDetails は Error の内容（理由と取得方法）。
+	ErrorDetails string `json:"errorDetails,omitempty"`
 }
+
+// errAuthRequired は呼び出し元の認証が要るサーバーの Error に入れる固定文言。
+const errAuthRequired = "authentication required"
 
 type MCPHandler struct {
 	servers  []*config.Server
@@ -113,7 +120,7 @@ func (h *MCPHandler) toolCatalogFields(
 		return nil, true, false, ""
 	}
 	if srv.RequiresCallerAuth() {
-		return nil, false, true, ""
+		return nil, false, true, errAuthRequired
 	}
 	infos, err := h.catalog.ToolCatalog(ctx, srv.Name)
 	if err != nil {
@@ -160,9 +167,21 @@ func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
 				ctx,
 				srv,
 			)
+			if entry.AuthRequired {
+				entry.ErrorDetails = authRequiredDetails(srv.Name)
+			}
 		}
 		resp.MCP[idx] = entry
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(&resp)
+}
+
+// authRequiredDetails は authRequired のサーバーについて、問い合わせなかった理由と
+// ツールの取得方法を返す。トークンなどの秘匿値は含めない。
+func authRequiredDetails(name string) string {
+	return fmt.Sprintf(
+		"this server needs the caller's own token, which is valid for this server only and "+
+			"is not forwarded from /mcp/list; list its tools with tools/list on /mcp/%s "+
+			"using a token for this server", name)
 }

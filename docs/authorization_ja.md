@@ -239,7 +239,7 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
 - `authz.enabled` が `false` なら、誰でも取得できます。
 - `true` なら、`tools/call` が `decisionPath.call` に問い合わせるのと同様に、`decisionPath.catalog` に問い合わせます。呼び出し元は `headers.userID` / `headers.userGroups` で識別します。アイデンティティの欠落・ポリシーでの拒否・Decider のエラーのいずれでも、（静的な許可リストにフォールバックすることなく）`403 {"error": "forbidden"}` を返します。
 
-呼び出し元の認証が要るサーバー（`forwardCallerToken: true`、または設定済み・自動検出された `oauth2`）は問い合わせません。エントリは `"authRequired": true` になり、`tools` も `error` も付きません。呼び出し元のトークンは 1 つのサーバー向けで、`/mcp/list` は複数サーバーを横断するため、バックエンドへは転送しません。これらのツールは、そのサーバー用のトークンで `/mcp/<name>` の `tools/list` から取得してください。
+呼び出し元の認証が要るサーバー（`forwardCallerToken: true`、または設定済み・自動検出された `oauth2`）は問い合わせません。エントリは `"authRequired": true` になり、`tools` は付きません。`error` を取得失敗として扱う既存のクライアントが動き続けるよう `"error": "authentication required"` は付けたままにし、問い合わせなかった理由とツールの取得方法を `errorDetails` で返します。呼び出し元のトークンは 1 つのサーバー向けで、`/mcp/list` は複数サーバーを横断するため、バックエンドへは転送しません。これらのツールは、そのサーバー用のトークンで `/mcp/<name>` の `tools/list` から取得してください。
 
 ```jsonc
 {
@@ -258,7 +258,7 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
     {"name": "billing-svc", "description": "browser app", "service": {"code": "billing-svc", "name": "billing-svc"}, "dynamic": true},
     // 呼び出し元の認証が要るサーバー（forwardCallerToken / oauth2）は問い合わせず、
     // ツール一覧の代わりに "authRequired" を返す
-    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true},
+    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true, "error": "authentication required", "errorDetails": "this server needs the caller's own token, which is valid for this server only and is not forwarded from /mcp/list; list its tools with tools/list on /mcp/internal-tools using a token for this server"},
     // 接続に失敗したバックエンドも "tools" の代わりに "error" を付けて一覧には残る
     {"name": "crm", "description": "CRM MCP backend", "service": {"code": "crm", "name": "crm"}, "error": "connect: dial tcp: connection refused"}
   ]
