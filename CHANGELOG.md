@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.31.1](https://github.com/nonchan7720/manifold/compare/v1.31.0...v1.31.1) (2026-12-19)
+
+
+### Miscellaneous
+
+* **deps:** update dependency github:nonchan7720/depgraph to v0.1.17 ([#571](https://github.com/nonchan7720/manifold/issues/571)) ([6880e8d](https://github.com/nonchan7720/manifold/commit/6880e8d242f004e69d23cbf11ee0d7593a8ef467))
+
 ## [1.31.0](https://github.com/nonchan7720/manifold/compare/v1.30.0...v1.31.0) (2026-12-19)
 
 
