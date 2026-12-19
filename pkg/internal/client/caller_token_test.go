@@ -86,3 +86,56 @@ func TestCallerTokenRoundTripper(t *testing.T) {
 		require.Empty(t, gotAuth)
 	})
 }
+
+type captureRoundTripper struct{ auth string }
+
+func (c *captureRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.auth = req.Header.Get("Authorization")
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+}
+
+// https を設定したホストでは、同一ホスト・実効ポートの平文 http のホップ
+// （https → http のリダイレクトなど）にトークンを付けず、Authorization も外す。
+// http を明示したホストには、平文でも付ける。
+func TestCallerTokenRoundTripper_SchemeDowngrade(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured string
+		target     string
+		wantAuth   string
+	}{
+		{
+			"https configured, https hop",
+			"https://tools.example.com/mcp",
+			"https://tools.example.com/mcp",
+			"Bearer caller",
+		},
+		{
+			"https configured, http hop on 443",
+			"https://tools.example.com/mcp",
+			"http://tools.example.com:443/mcp",
+			"",
+		},
+		{
+			"http configured, http hop",
+			"http://backend:8087/mcp",
+			"http://backend:8087/mcp",
+			"Bearer caller",
+		},
+		{
+			"http configured, https hop",
+			"http://backend:8087/mcp",
+			"https://backend:8087/mcp",
+			"Bearer caller",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := &captureRoundTripper{}
+			rt := NewCallerTokenRoundTripper(base, tt.configured)
+			doCallerTokenRequest(t, rt, tt.target, "Bearer caller",
+				map[string]string{"Authorization": "Bearer fixed"})
+			require.Equal(t, tt.wantAuth, base.auth)
+		})
+	}
+}

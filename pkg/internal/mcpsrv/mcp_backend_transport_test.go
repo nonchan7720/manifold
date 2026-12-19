@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,11 +156,21 @@ func TestMCPBackendClient_Stdio_ProcessDetachedFromRequestCtx(t *testing.T) {
 	}
 }
 
+// lastAuth はハンドラのゴルーチンが書き、テストが読む Authorization を保持する。
+type lastAuth struct {
+	mu sync.Mutex
+	v  string
+}
+
+func (a *lastAuth) set(v string) { a.mu.Lock(); a.v = v; a.mu.Unlock() }
+
+func (a *lastAuth) get() string { a.mu.Lock(); defer a.mu.Unlock(); return a.v }
+
 // newTestMCPHTTPBackendWithAuth は、受けた最後のリクエストの Authorization を
 // auth に記録する MCP バックエンドを起動する。
 func newTestMCPHTTPBackendWithAuth(
 	t *testing.T,
-	auth *string,
+	auth *lastAuth,
 ) (*httptest.Server, *testConnCounter) {
 	t.Helper()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "backend", Version: "0.0.1"}, nil)
@@ -173,7 +184,7 @@ func newTestMCPHTTPBackendWithAuth(
 		&mcp.StreamableHTTPOptions{Stateless: true},
 	)
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*auth = r.Header.Get("Authorization")
+		auth.set(r.Header.Get("Authorization"))
 		h.ServeHTTP(w, r)
 	}))
 	t.Cleanup(hs.Close)
@@ -184,7 +195,7 @@ func newTestMCPHTTPBackendWithAuth(
 // headers の Authorization より優先され、トークンが空なら headers の値が残る。
 func TestMCPBackendClient_ForwardCallerToken(t *testing.T) {
 	t.Setenv("TEST", "true")
-	var gotAuth string
+	var gotAuth lastAuth
 	hs, _ := newTestMCPHTTPBackendWithAuth(t, &gotAuth)
 	c := &MCPBackendClient{name: "b", cfg: &config.Server{
 		Transport:          config.MCPTransportHTTP,
@@ -197,9 +208,9 @@ func TestMCPBackendClient_ForwardCallerToken(t *testing.T) {
 	ctx := contexts.ToRequestAuthHeader(t.Context(), "Bearer caller")
 	_, err := c.ListTools(ctx, nil)
 	require.NoError(t, err)
-	require.Equal(t, "Bearer caller", gotAuth)
+	require.Equal(t, "Bearer caller", gotAuth.get())
 
 	_, err = c.ListTools(t.Context(), nil)
 	require.NoError(t, err)
-	require.Equal(t, "Bearer fixed", gotAuth)
+	require.Equal(t, "Bearer fixed", gotAuth.get())
 }

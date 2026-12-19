@@ -153,6 +153,7 @@ mcpServers:
 ```
 
 - The token is sent only to the host (and port) of `url`. A redirect to another host does not receive it, and any `Authorization` is removed from that request.
+- When `url` is `https`, the token is never sent over plain `http`, even to the same host and port (for example, after a redirect from `https` to `http`); `Authorization` is removed from that request as well. Only when `url` itself is `http://` is the token sent in cleartext, so use `http://` only on a trusted network.
 - Unlike `oauth2`, an empty token does not produce a `401` from the gateway: the request goes out without `Authorization` (or with the one from `headers`) and the backend decides.
 - It cannot be combined with `authValue`, `oauth2`, `tokenExchange`, or `googleServiceAccount`. Because the caller brings its own token, upstream OAuth auto-discovery is not run for the server.
 
