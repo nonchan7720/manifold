@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.31.0](https://github.com/nonchan7720/manifold/compare/v1.30.0...v1.31.0) (2026-12-19)
+
+
+### Features
+
+* **authz:** /mcp/list の server 指定時にカタログ判定の input へ server を渡す ([#572](https://github.com/nonchan7720/manifold/issues/572)) ([55bba7f](https://github.com/nonchan7720/manifold/commit/55bba7f792dd8c7c7cb5d641c8236ea3d1330fc9))
+
+
+### Bug Fixes
+
+* **mcp:** /mcp/list で呼び出し元の認証が要るサーバーを扱えるようにする ([#569](https://github.com/nonchan7720/manifold/issues/569)) ([e501665](https://github.com/nonchan7720/manifold/commit/e5016651b433b815cbe2e12edd197786c3c7d270))
+
 ## [1.30.0](https://github.com/nonchan7720/manifold/compare/v1.29.0...v1.30.0) (2026-12-19)
 
 
