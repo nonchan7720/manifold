@@ -486,7 +486,7 @@ func TestResolveLoginServer_NonOAuth2BackendAuth_DoesNotDiscover(t *testing.T) {
 			require.Nil(t, got)
 			require.Equal(t, http.StatusInternalServerError, rw.Code)
 			require.False(t, probed, "must not probe the backend for OAuth metadata")
-			require.Nil(t, srv.OAuth2)
+			require.Nil(t, srv.EffectiveOAuth2())
 		})
 	}
 }
@@ -2853,7 +2853,7 @@ func TestDiscoverOAuth2_ClientRegistrationCIMD_NoFallbackToDCR(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "clientRegistration is cimd")
 	require.Zero(t, dcrCalls.Load())
-	require.Nil(t, h.servers["testsrv"].OAuth2)
+	require.Nil(t, h.servers["testsrv"].EffectiveOAuth2())
 }
 
 // clientRegistration=cimd: 上流が CIMD 対応なら DCR も可能でも CIMD を使う
@@ -2903,7 +2903,7 @@ func TestDiscoverOAuth2_ClientRegistrationDCR_NoRegistrationEndpointFails(t *tes
 	_, err := h.discoverOAuth2(t.Context(), srv, "http://gateway.example.com")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "clientRegistration is dcr")
-	require.Nil(t, h.servers["testsrv"].OAuth2)
+	require.Nil(t, h.servers["testsrv"].EffectiveOAuth2())
 }
 
 // newCIMDAuthServer は CIMD 対応を広告する認可サーバーを立てて URL を返す。
@@ -3003,7 +3003,7 @@ func TestDiscoverOAuth2_NoRegistrationMethodFails(t *testing.T) {
 	_, err := h.discoverOAuth2(t.Context(), srv, "http://gateway.example.com")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "neither cimd nor dynamic client registration")
-	require.Nil(t, h.servers["testsrv"].OAuth2)
+	require.Nil(t, h.servers["testsrv"].EffectiveOAuth2())
 }
 
 // すべての認可サーバーが失敗すれば、最後のエラーを返す
