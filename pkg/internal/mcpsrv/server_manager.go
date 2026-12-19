@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -461,10 +463,13 @@ func attachTools(
 				spanName := fmt.Sprintf("mcpsrv/MCPServer/Handler/%s", ctr.Params.Name)
 				ctx = trace.StartSpan(ctx, spanName, attribute.String("tool-name", ctr.Params.Name))
 				defer func() {
+					// スパンに記録するエラーは別の変数で組み立てる。rErr（戻り値）に足すと、
+					// isError の結果が SDK からプロトコルエラーとして返ってしまう。
+					spanErr := rErr
 					if res.IsError {
-						rErr = errors.Join(rErr, res.GetError())
+						spanErr = errors.Join(spanErr, res.GetError())
 					}
-					trace.EndSpan(ctx, rErr)
+					trace.EndSpan(ctx, spanErr)
 				}()
 				slog.InfoContext(ctx, "call tool", slog.String("tool-name", ctr.Params.Name))
 
@@ -477,6 +482,9 @@ func attachTools(
 				var result mcp.CallToolResult
 				resp, contentType, err := tool.handler(ctx, input)
 				if err != nil {
+					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
+						return upstreamErrorResult(upstreamErr), nil
+					}
 					result.SetError(err)
 					return &result, nil
 				}
@@ -522,6 +530,60 @@ func attachTools(
 		})
 	}
 	return infos
+}
+
+// upstreamErrorResult は、上流 API の 4xx/5xx を isError の tools/call 結果にする。
+//
+// content の先頭に "HTTP 404 Not Found" の 1 行を置き、続けて上流のボディを text で並べる
+// （upstreamErrorBody）。ステータスは _meta の manifold.httpStatus にも入れる。
+// structuredContent は設定しない（エラーのボディはツールの出力スキーマに従わない）。
+// SetError に渡すのはステータスだけの UpstreamHTTPError なので、トレースのスパンに
+// ボディは載らない。
+func upstreamErrorResult(upstreamErr *oastomcptool.UpstreamHTTPError) *mcp.CallToolResult {
+	var result mcp.CallToolResult
+	result.SetError(upstreamErr)
+
+	statusLine := fmt.Sprintf("HTTP %d", upstreamErr.StatusCode)
+	if text := http.StatusText(upstreamErr.StatusCode); text != "" {
+		statusLine += " " + text
+	}
+	result.Content = []mcp.Content{
+		&mcp.TextContent{Text: statusLine},
+		&mcp.TextContent{Text: upstreamErrorBody(upstreamErr.ContentType, upstreamErr.Body)},
+	}
+	result.Meta = mcp.Meta{upstreamHTTPStatusMetaKey: upstreamErr.StatusCode}
+	return &result
+}
+
+// upstreamErrorBody は、上流のエラーのボディを text の content に入れる文字列にする。
+//
+// エラーの理由を読めるよう、ボディは text で返す。image / audio への変換やメディアストレージへの
+// アップロードはしない（失敗時の扱いを、エラーの経路に持ち込まないため）。
+// ただし次のボディは、中身の代わりに型とサイズだけを書く。
+//   - image/・audio/・video/ のボディ: UTF-8 として読めても（SVG など）text にしない。
+//     成功時と同じく、ガードレールのファイルの上限と検査（files）の対象外へ出さないため。
+//   - UTF-8 として読めないボディ（本物のバイナリ）。
+//
+// 型が octet-stream や空のときは、成功時（generateContent）と同じく実体から判定し直す。
+func upstreamErrorBody(contentType string, body []byte) string {
+	// メディア型は大文字小文字を区別しない。ResolveContentType は octet-stream を小文字でしか
+	// 判定しないので、小文字にしてから渡す（Application/Octet-Stream の SVG も判定し直す）。
+	resolved := storage.ResolveContentType(strings.ToLower(contentType), body)
+	baseType, _, _ := strings.Cut(resolved, ";")
+	baseType = strings.ToLower(strings.TrimSpace(baseType))
+	isMedia := strings.HasPrefix(baseType, "image/") ||
+		strings.HasPrefix(baseType, "audio/") ||
+		strings.HasPrefix(baseType, "video/")
+	if !isMedia && utf8.Valid(body) {
+		return string(body)
+	}
+	// 書くのは上流が宣言した型（判定し直した型は推測なので、運用者が上流と突き合わせにくい）
+	declared, _, _ := strings.Cut(contentType, ";")
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	if declared == "" {
+		declared = "unknown content type"
+	}
+	return fmt.Sprintf("(response body omitted: %d bytes, %s)", len(body), declared)
 }
 
 // resourceLinkDescription は resource_link の説明文を組み立てる。

@@ -14,6 +14,18 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - **Rolling update and rollback**: older versions accept `callTimeout` on OpenAPI servers and ignore it, so no config change is needed. Pods on 1.29.x or earlier keep the `10s` limit, so during a rolling update the limit differs from pod to pod, and after a rollback it returns to `10s`.
 - When you raise `callTimeout`, an Ingress or load balancer in front of the gateway with a shorter timeout cuts the call first, and graceful shutdown cuts calls still running after `shutdown.timeout` (default `30s`). Raise those too if you rely on long calls.
 
+**On an OpenAPI / Swagger server, a 4xx / 5xx answer from the upstream API is now an error result.** In 1.29.x and earlier, `tools/call` returned the upstream error body as a normal result (`isError` was not set), so the call looked successful. From the next release, it returns `isError: true` (see [Upstream errors](openapi.md#upstream-errors-4xx--5xx)). What changes:
+
+- A client that looks at `isError` now sees these calls as failures and may retry or stop.
+- The audit log `outcome` changes from `success` to `tool_error`, and the tool metrics count these calls as errors, so error rates and alerts that use them go up.
+- `structuredContent` is no longer set on these results.
+- The first text item is a new line such as `HTTP 404 Not Found`, followed by the upstream body. A client that parsed the first text item as JSON must skip that line or read `_meta["manifold.httpStatus"]` instead.
+- Other tool failures (for example a network error while calling the upstream API) are also returned as `isError` results now, not as protocol errors.
+
+No config change is needed, and no persisted data (Redis / SQLite) changes. **During a rolling update**, pods still on 1.29.x answer as before, so the same upstream error can look different depending on the pod that served it. **Rolling back** needs no config change; the behavior simply returns to the old one.
+
+If one Manifold relays another as an MCP backend and the relaying one has `toolMetrics` enabled, update the relaying gateway first (and roll it back last). A relaying gateway on 1.29.x or earlier does not know `_meta["manifold.httpStatus"]`, so for an upstream error returned by a newer backend it records the error text, including the start of the upstream body (up to 1024 bytes), in the event's `ErrorMessage`. Events already sent are not removed by a later update.
+
 ## Upgrading from 1.28.x or earlier
 
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.

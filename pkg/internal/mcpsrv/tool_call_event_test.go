@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -230,5 +231,68 @@ func TestToolCallEventMiddleware_TruncatesLongFields(t *testing.T) {
 	e := events[0]
 	for _, v := range []string{e.GetServer(), e.GetService(), e.GetTool(), e.GetUser()} {
 		require.Len(t, v, toolmetrics.MaxFieldLength)
+	}
+}
+
+func TestToolCallEventMiddleware_UpstreamHTTPError_RecordsStatusOnly(t *testing.T) {
+	srv := newBillingServer(t)
+	srv.AddTool(
+		&mcp.Tool{Name: "upstream_fail", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return upstreamErrorResult(&oastomcptool.UpstreamHTTPError{
+				StatusCode: http.StatusNotFound, Body: []byte("secret-body"),
+				ContentType: "text/plain",
+			}), nil
+		},
+	)
+	rec := &fakeToolCallEventRecorder{}
+	session := newToolCallEventTestServer(t, srv, http.Header{},
+		NewToolCallEventMiddleware("billing-svc", "billing", "x-user-id", rec))
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "upstream_fail"})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+
+	events := rec.recorded()
+	require.Len(t, events, 1)
+	require.Equal(t, toolmetrics.StatusToolError, events[0].Status)
+	require.Equal(t, "upstream returned HTTP 404 Not Found", events[0].ErrorMessage)
+}
+
+// A relaying gateway receives the result over JSON: there is no UpstreamHTTPError behind it,
+// and _meta's status is a float64. The body must still stay out of the event.
+func TestSetToolCallEventStatus_RelayedUpstreamHTTPError_RecordsStatusOnly(t *testing.T) {
+	res := &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: "HTTP 502 Bad Gateway"},
+			&mcp.TextContent{Text: "secret-body"},
+		},
+		Meta: mcp.Meta{"manifold.httpStatus": float64(http.StatusBadGateway)},
+	}
+	var e toolmetrics.Event
+	setToolCallEventStatus(&e, res, nil)
+	require.Equal(t, toolmetrics.StatusToolError, e.Status)
+	require.Equal(t, "upstream returned HTTP 502 Bad Gateway", e.ErrorMessage)
+}
+
+func TestSetToolCallEventStatus_ToolErrorWithoutHTTPStatus_RecordsText(t *testing.T) {
+	for name, meta := range map[string]mcp.Meta{
+		"no meta":       nil,
+		"string status": {"manifold.httpStatus": "404"},
+		"fraction":      {"manifold.httpStatus": 404.5},
+		"out of range":  {"manifold.httpStatus": float64(42)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "boom"}},
+				Meta:    meta,
+			}
+			var e toolmetrics.Event
+			setToolCallEventStatus(&e, res, nil)
+			require.Equal(t, toolmetrics.StatusToolError, e.Status)
+			require.Equal(t, "boom", e.ErrorMessage)
+		})
 	}
 }

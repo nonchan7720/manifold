@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -533,50 +534,6 @@ func TestCreateToolFunctionSwagger_InvalidPathParam(t *testing.T) {
 	)
 	_, _, err := fn(context.Background(), map[string]any{"id": "../evil"})
 	require.Error(t, err)
-}
-
-func TestCreateToolFunctionSwagger_HTTPError(t *testing.T) {
-	t.Setenv("TEST", "true")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(`bad request`)) //nolint: errcheck
-	}))
-	defer srv.Close()
-
-	op := &openapi2.Operation{}
-	spec := &openapi2.T{}
-
-	fn := CreateToolFunctionSwagger(
-		http.DefaultClient,
-		"/resource",
-		"get",
-		op,
-		nil,
-		spec,
-		srv.URL,
-		nil,
-		false,
-	)
-	// OpenAPI 3.x と同じく、400以上のステータスはエラーにならず、レスポンスボディをそのまま返す
-	result, _, err := fn(context.Background(), map[string]any{})
-	require.NoError(t, err)
-	require.Equal(t, "bad request", string(result))
-}
-
-func TestCreateToolFunctionSwagger_HTTPError_EmptyBodyUsesStatusText(t *testing.T) {
-	t.Setenv("TEST", "true")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/resource", "get", &openapi2.Operation{}, nil, &openapi2.T{},
-		srv.URL, nil, false,
-	)
-	result, _, err := fn(context.Background(), map[string]any{})
-	require.NoError(t, err)
-	require.Equal(t, http.StatusText(http.StatusNotFound), string(result))
 }
 
 func TestCreateToolFunctionSwagger_AuthOverrideFromContext(t *testing.T) {
@@ -1970,8 +1927,10 @@ func TestCreateToolFunctionSwagger_BinaryResponseIsBase64Encoded(t *testing.T) {
 	require.Equal(t, base64.URLEncoding.EncodeToString(payload), string(body))
 
 	// エラー応答は base64 化せず、生のまま返す。
-	body, contentType, err = fn(context.Background(), map[string]any{"fail": "1"})
-	require.NoError(t, err)
-	require.Equal(t, "application/json", contentType)
-	require.JSONEq(t, `{"error":"not found"}`, string(body))
+	_, _, err = fn(context.Background(), map[string]any{"fail": "1"})
+	upstreamErr, ok := errors.AsType[*UpstreamHTTPError](err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusNotFound, upstreamErr.StatusCode)
+	require.Equal(t, "application/json", upstreamErr.ContentType)
+	require.JSONEq(t, `{"error":"not found"}`, string(upstreamErr.Body))
 }
