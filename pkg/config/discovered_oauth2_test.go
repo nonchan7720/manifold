@@ -26,6 +26,18 @@ func TestServer_EffectiveOAuth2(t *testing.T) {
 		s.SetDiscoveredOAuth2(discovered)
 		require.Same(t, configured, s.EffectiveOAuth2())
 	})
+	t.Run("first discovered value wins", func(t *testing.T) {
+		s := &Server{}
+		first := &OAuth2{ClientID: "first"}
+		second := &OAuth2{ClientID: "second"}
+		require.Same(t, first, s.SetDiscoveredOAuth2(first))
+		require.Same(t, first, s.SetDiscoveredOAuth2(second))
+		require.Same(t, first, s.EffectiveOAuth2())
+	})
+	t.Run("configured is returned from set", func(t *testing.T) {
+		s := &Server{OAuth2: configured}
+		require.Same(t, configured, s.SetDiscoveredOAuth2(discovered))
+	})
 	t.Run("concurrent set and get", func(t *testing.T) {
 		s := &Server{}
 		var wg sync.WaitGroup

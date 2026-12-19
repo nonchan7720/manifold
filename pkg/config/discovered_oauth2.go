@@ -29,11 +29,23 @@ func (s *Server) EffectiveOAuth2() *OAuth2 {
 	return nil
 }
 
-// SetDiscoveredOAuth2 は自動検出で得た上流 OAuth2 設定を記録する。
-// Server.OAuth2 は書き換えない。並行に呼んでよい。
-func (s *Server) SetDiscoveredOAuth2(o *OAuth2) {
-	if s == nil || o == nil {
-		return
+// SetDiscoveredOAuth2 は自動検出で得た上流 OAuth2 設定を記録し、実際に採用された値を返す。
+// 最初に記録した値が勝ち、以後の呼び出しは記録済みの値を返して o を捨てる。
+// 初回の検出が並行に走ると、それぞれが DCR で別の上流クライアントを登録しうる。後勝ちで
+// 上書きすると、先に始めたログインの認可コード（旧クライアント向け）を、コールバックで
+// 新しいクライアントで交換しようとして失敗するため、全員が同じ値を使うようにする。
+// 設定の OAuth2 があればそれを返す（Server.OAuth2 は書き換えない）。並行に呼んでよい。
+func (s *Server) SetDiscoveredOAuth2(o *OAuth2) *OAuth2 {
+	if s == nil {
+		return nil
 	}
-	discoveredOAuth2.Store(s, o)
+	if s.OAuth2 != nil {
+		return s.OAuth2
+	}
+	if o == nil {
+		return s.EffectiveOAuth2()
+	}
+	v, _ := discoveredOAuth2.LoadOrStore(s, o)
+	winner, _ := v.(*OAuth2)
+	return winner
 }

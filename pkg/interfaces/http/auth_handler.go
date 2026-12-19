@@ -624,6 +624,8 @@ func (h *AuthHandler) resolveLoginServer(
 			http.Error(w, "oauth2 discovery failed", http.StatusInternalServerError)
 			return nil
 		}
+		// discoverOAuth2 が返すのは採用済みの値。srv が h.servers と別のポインタでも、
+		// 先勝ちで同じ値にそろえる。
 		srv.SetDiscoveredOAuth2(discovered)
 	}
 
@@ -1178,9 +1180,14 @@ func (h *AuthHandler) discoverOAuth2(
 		Scopes:       authMeta.ScopesSupported,
 	}
 
-	// キャッシュに保存
+	// キャッシュに保存。並行に検出した別のリクエストが先に記録していれば、その値を使う
+	// （SetDiscoveredOAuth2 は先勝ち）。ここで登録した上流クライアントは使われずに残る。
 	if s, ok := h.servers[srv.Name]; ok {
-		s.SetDiscoveredOAuth2(oauth2cfg)
+		if winner := s.SetDiscoveredOAuth2(oauth2cfg); winner != oauth2cfg {
+			slog.InfoContext(ctx, "oauth2 already discovered by a concurrent request; using it",
+				slog.String("server", srv.Name))
+			return winner, nil
+		}
 	}
 
 	slog.InfoContext(ctx, "oauth2 discovered for mcp backend",
