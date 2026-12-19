@@ -47,7 +47,12 @@ type AuthSession struct {
 	OAuth2Scopes       []string `json:"oauth2_scopes,omitempty"`
 	// 上流認可サーバーへのリクエストで使用した PKCE code_verifier
 	UpstreamCodeVerifier string `json:"upstream_code_verifier,omitempty"`
-	MCPServerName        string `json:"mcp_server_name"`
+	// UpstreamRedirectURI は認可開始時に上流へ渡したコールバック URI。トークン交換では
+	// redirect_uri が完全一致でなければならないので、コールバックを受けた Pod で作り直さず
+	// これを使う（gateway.publicURL が Pod ごとに違う切り替え中でも一致させるため）。
+	// この項目を持たない旧バージョンのセッションでは、従来どおりリクエストから作る。
+	UpstreamRedirectURI string `json:"upstream_redirect_uri,omitempty"`
+	MCPServerName       string `json:"mcp_server_name"`
 }
 
 // AuthCodeData 認証コードとトークンの交換に関するデータを保持。
@@ -682,6 +687,7 @@ func (h *AuthHandler) startUpstreamAuthorization(
 
 	baseURL := h.getBaseURL(r)
 	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
+	session.UpstreamRedirectURI = callbackURL
 
 	sessionJSON, _ := json.Marshal(session)
 	if err = h.store.Set(
@@ -813,8 +819,12 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 
-	baseURL := h.getBaseURL(r)
-	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
+	// 認可開始時に上流へ渡したコールバック URI を使う（redirect_uri は完全一致が必要）。
+	// 旧バージョンが保存したセッションには無いので、そのときだけリクエストから作る。
+	callbackURL := session.UpstreamRedirectURI
+	if callbackURL == "" {
+		callbackURL = fmt.Sprintf("%s/%s/auth/callback", h.getBaseURL(r), srv.Name)
+	}
 
 	// Exchange code with upstream OAuth2 server
 	upstreamToken, err := h.exchangeUpstreamToken(ctx, session, code, callbackURL)

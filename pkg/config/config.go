@@ -171,8 +171,18 @@ type Gateway struct {
 }
 
 // PublicBaseURL は PublicURL から末尾の "/" を除いた値を返す。未指定なら空文字。
+// スキームとホストは小文字にそろえる（URL パーサーは大文字のスキームも受け付けるが、
+// issuer と authorization_servers は完全一致で照合されるため、表記を 1 つに固定する）。
 func (c Gateway) PublicBaseURL() string {
-	return strings.TrimRight(c.PublicURL, "/")
+	if c.PublicURL == "" {
+		return ""
+	}
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || u.Host == "" {
+		// 検証を通った値ではここに来ない。念のため従来どおりの値を返す。
+		return strings.TrimRight(c.PublicURL, "/")
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 // validatePublicURL は gateway.publicURL を検証する。空は未指定として許可する。
@@ -188,7 +198,8 @@ func validatePublicURL(value any) error {
 	if err != nil {
 		return fmt.Errorf("must be a valid URL: %w", err)
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" {
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" || u.Opaque != "" {
 		return fmt.Errorf("must be an absolute http or https URL")
 	}
 	if u.User != nil {
@@ -197,7 +208,9 @@ func validatePublicURL(value any) error {
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(v, "#") {
 		return fmt.Errorf("must not contain a query or fragment")
 	}
-	if strings.Trim(u.Path, "/") != "" {
+	// 末尾の "/" だけを許す。EscapedPath で見るのは、%2F のようにエンコードされた "/" を
+	// パスとして拒否するため（u.Path ではデコード後の "//" になり、Trim で消えてしまう）。
+	if p := u.EscapedPath(); p != "" && p != "/" {
 		return fmt.Errorf("must not contain a path (sub-path deployments are not supported)")
 	}
 	return nil

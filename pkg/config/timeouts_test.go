@@ -48,6 +48,11 @@ func TestGateway_Validate_PublicURL(t *testing.T) {
 		{"path only", "/mcp", true},
 		{"ftp", "ftp://mcp.example.com", true},
 		{"no host", "https://", true},
+		{"empty hostname with port https", "https://:443", true},
+		{"empty hostname with port http", "http://:8080", true},
+		{"encoded slash path", "https://mcp.example.com/%2F", true},
+		{"upper-case scheme", "HTTPS://Mcp.Example.com", false},
+		{"with port", "https://mcp.example.com:8443", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,4 +74,10 @@ func TestGateway_PublicBaseURL(t *testing.T) {
 		config.Gateway{PublicURL: "https://mcp.example.com/"}.PublicBaseURL(),
 	)
 	require.Empty(t, config.Gateway{}.PublicBaseURL())
+	// issuer と authorization_servers が完全一致するよう、スキームとホストを小文字にそろえる。
+	require.Equal(
+		t,
+		"https://mcp.example.com:8443",
+		config.Gateway{PublicURL: "HTTPS://Mcp.Example.COM:8443/"}.PublicBaseURL(),
+	)
 }
