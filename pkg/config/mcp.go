@@ -651,6 +651,27 @@ func (s *Server) HasNonOAuth2BackendAuth() bool {
 		s.ForwardCallerToken
 }
 
+// ForwardsCallerTokenInCleartext は forwardCallerToken が真で、バックエンドの URL が
+// ループバック以外の http:// のとき真を返す。呼び出し元のトークンが平文で流れる設定で、
+// 起動時の警告に使う（拒否はしない）。
+func (s *Server) ForwardsCallerTokenInCleartext() bool {
+	if !s.ForwardCallerToken {
+		return false
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") && !IsLoopbackHost(u.Hostname())
+}
+
+// UsesOwnAuthorizationServer は Manifold がこのサーバーの認可サーバーとして振る舞うかを返す。
+// forwardCallerToken のサーバーは呼び出し元が自前のトークンを持ち込むので、
+// Manifold の認可エンドポイントは使えない。
+func (s *Server) UsesOwnAuthorizationServer() bool {
+	return !s.ForwardCallerToken
+}
+
 // IsA2ABackend はこの Server が agents ディレクティブ由来の A2A エージェントかどうかを返す。
 func (s *Server) IsA2ABackend() bool {
 	return s.Transport == MCPTransportA2A

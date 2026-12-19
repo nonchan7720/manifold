@@ -156,6 +156,8 @@ mcpServers:
 - `url` が `https` のときは、同じホストとポートでも、平文の `http` には送りません（`https` から `http` へのリダイレクトなど）。そのリクエストの `Authorization` も外します。トークンを平文で送るのは、`url` 自体が `http://` の場合だけです。`http://` は信頼できるネットワーク内でだけ使ってください。
 - `oauth2` と違い、トークンが空でもゲートウェイは `401` を返しません。`Authorization` を付けず（`headers` にあればその値で）送り、バックエンドに判断させます。
 - `authValue`・`oauth2`・`tokenExchange`・`googleServiceAccount` とは併用できません。呼び出し元が自前のトークンを持ち込むため、このサーバーでは上流 OAuth の自動検出も行いません。
+- Manifold はこのサーバーの認可サーバーになりません。`/.well-known/oauth-protected-resource/mcp/<name>` は `authorization_servers` を返さず（`auth.jwt` があればその `issuer` を載せます）、`/.well-known/oauth-authorization-server/mcp/<name>` と `/<name>/auth/login`・`/<name>/auth/token`・`/<name>/auth/clients`・`/<name>/auth/callback` は `404` を返します。クライアントはバックエンド自身の認可サーバーからトークンを取得してください。
+- `url` がループバック以外の `http://` のときは、呼び出し元のトークンが平文で流れるため、起動時に警告をログへ出します。起動は止めません。
 
 ### Google サービスアカウント（`googleServiceAccount`）
 

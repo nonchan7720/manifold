@@ -156,6 +156,8 @@ mcpServers:
 - When `url` is `https`, the token is never sent over plain `http`, even to the same host and port (for example, after a redirect from `https` to `http`); `Authorization` is removed from that request as well. Only when `url` itself is `http://` is the token sent in cleartext, so use `http://` only on a trusted network.
 - Unlike `oauth2`, an empty token does not produce a `401` from the gateway: the request goes out without `Authorization` (or with the one from `headers`) and the backend decides.
 - It cannot be combined with `authValue`, `oauth2`, `tokenExchange`, or `googleServiceAccount`. Because the caller brings its own token, upstream OAuth auto-discovery is not run for the server.
+- Manifold does not act as an authorization server for this server. `/.well-known/oauth-protected-resource/mcp/<name>` omits `authorization_servers` (or lists the `issuer` of `auth.jwt` when it is set), and `/.well-known/oauth-authorization-server/mcp/<name>` and the `/<name>/auth/login`, `/<name>/auth/token`, `/<name>/auth/clients` and `/<name>/auth/callback` endpoints return `404`. Clients must obtain the token from the backend's own authorization server.
+- At startup, a warning is logged when `url` is a non-loopback `http://` URL, because the caller's token is sent in cleartext. Startup is not blocked.
 
 ### Google service account (`googleServiceAccount`)
 

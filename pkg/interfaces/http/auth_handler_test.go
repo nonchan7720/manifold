@@ -231,6 +231,99 @@ func TestMetadataEndpoint_NoOAuth2(t *testing.T) {
 	require.False(t, hasScopes)
 }
 
+func TestForwardCallerToken_ProtectedResource(t *testing.T) {
+	tests := []struct {
+		name       string
+		srv        *config.Server
+		wantServer []any
+	}{
+		{
+			name: "no authorization_servers without auth.jwt",
+			srv:  &config.Server{Name: "fwd", ForwardCallerToken: true},
+		},
+		{
+			name: "auth.jwt issuer is advertised",
+			srv: &config.Server{
+				Name:               "fwd",
+				ForwardCallerToken: true,
+				Auth: &config.ServerAuth{
+					JWT: &config.DownstreamJWT{Issuer: "https://idp.example.com"},
+				},
+			},
+			wantServer: []any{"https://idp.example.com"},
+		},
+		{
+			name:       "regular server still advertises Manifold",
+			srv:        &config.Server{Name: "plain"},
+			wantServer: []any{"https://gateway.example.com/mcp/plain"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &AuthHandler{}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			req.Host = "gateway.example.com"
+			req.Header.Set("X-Forwarded-Proto", "https")
+			rw := httptest.NewRecorder()
+
+			h.OauthProtectedResource(rw, req, tt.srv)
+
+			require.Equal(t, http.StatusOK, rw.Code)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &body))
+			require.Contains(t, body, "resource")
+			require.Contains(t, body, "bearer_methods_supported")
+			if tt.wantServer == nil {
+				require.NotContains(t, body, "authorization_servers")
+				return
+			}
+			require.Equal(t, tt.wantServer, body["authorization_servers"])
+		})
+	}
+}
+
+func TestForwardCallerToken_AuthEndpointsNotFound(t *testing.T) {
+	h := &AuthHandler{}
+	srv := &config.Server{Name: "fwd", ForwardCallerToken: true}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, *config.Server){
+		"metadata": h.MetadataEndpoint,
+		"login":    ownAuthServerOnly(h.LoginEndpoint),
+		"callback": ownAuthServerOnly(h.CallbackEndpoint),
+		"token":    ownAuthServerOnly(h.TokenEndpoint),
+		"clients":  ownAuthServerOnly(h.RegisterClientEndpoint),
+	}
+	for name, fn := range handlers {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			rw := httptest.NewRecorder()
+			fn(rw, req, srv)
+			require.Equal(t, http.StatusNotFound, rw.Code)
+		})
+	}
+}
+
+func TestForwardCallerToken_ResolveLoginServerNotFound(t *testing.T) {
+	h := &AuthHandler{servers: config.Servers{
+		"fwd": {Name: "fwd", ForwardCallerToken: true},
+	}}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/authorize", nil)
+	rw := httptest.NewRecorder()
+	got := h.resolveLoginServer(
+		t.Context(), rw, req, nil, &StoreClientRegistration{MCPServerName: "fwd"},
+	)
+	require.Nil(t, got)
+	require.Equal(t, http.StatusNotFound, rw.Code)
+}
+
+func TestMetadataEndpoint_RegularServerUnchanged(t *testing.T) {
+	h := &AuthHandler{}
+	rw := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Host = "gateway.example.com"
+	h.MetadataEndpoint(rw, req, &config.Server{Name: "plain"})
+	require.Equal(t, http.StatusOK, rw.Code)
+}
+
 // --- wrapMCPServer ---
 
 func TestWrapMCPServer_WithServerContext(t *testing.T) {
