@@ -554,6 +554,7 @@ func (c *MCPBackendClient) connect(ctx context.Context) (_ *mcp.ClientSession, r
 		Name:    "manifold",
 		Version: version.Version,
 	}, c.clientOptions(ctx))
+	registerSkillsMethods(client)
 
 	transport, err := c.buildTransport(ctx)
 	if err != nil {

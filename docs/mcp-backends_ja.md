@@ -58,6 +58,12 @@ mcpServers:
 
 リソースはツールの認可・`tools.include` / `exclude` の対象外で、エンドポイントの認証のみが掛かります。
 
+## Skills over MCP（`skill://`）
+
+上流の MCP サーバーのスキルをパススルーします（`skills/list`・`skills/get`、`skill://` の URI の `resources/list`・`resources/read`）。別のサーバーのスキルと衝突しないよう、URI にサーバー名を挟み（`skill://pdf/SKILL.md` は `skill://<サーバー名>/pdf/SKILL.md`）、上流へ渡すときは元に戻します。別のスキームの URI は書き換えません。上流が拡張を宣言していなければ、`skills/list` は空の一覧を返します。
+
+OpenAPI の spec に宣言したスキルの配信は [Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照してください。
+
 ## 関連ドキュメント
 
 - [認証](authentication_ja.md) — バックエンドへの認証。`oauth2` を書かない `http` バックエンドでは、OAuth 2.1 を自動検出します（[下流クライアントの登録](oauth-clients_ja.md#下流クライアントと上流クライアントのマッピング)と[上流向け CIMD](cimd/upstream-cimd_ja.md) を参照）

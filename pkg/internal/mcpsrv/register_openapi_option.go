@@ -16,6 +16,9 @@ type registerOpenAPIOption struct {
 	// operationId or derived tool name matches one is not turned into a
 	// tool (see config.ToolsConfig).
 	excludeTools []string
+	// toolsCfg is the whole tools config. Skills read include / overrides
+	// from it to render {{tool "..."}} into the exposed tool name.
+	toolsCfg *config.ToolsConfig
 	// operationOverrides は tools.operationOverrides。operationId ごとに spec の
 	// summary / description を差し替えてからツールを作る。
 	operationOverrides []config.OperationOverride
@@ -75,14 +78,17 @@ func WithGeneratedToolsFile(path string) RegisterOpenAPIOption {
 // WithToolsConfig applies the catalog-building part of a server's tools
 // config: tools.exclude, so excluded operations are never turned into tools,
 // and tools.operationOverrides, so an operation's summary / description are
-// replaced before its tool is built. include / overrides are not applied
-// here; they run when the tool list is served. A nil cfg is a no-op.
+// replaced before its tool is built. include / overrides are not applied to
+// the tools here; they run when the tool list is served. Skills do read them,
+// to render {{tool "..."}} into the name the tool is exposed under. A nil cfg
+// is a no-op.
 func WithToolsConfig(cfg *config.ToolsConfig) RegisterOpenAPIOption {
 	return func(opt *registerOpenAPIOption) {
 		if cfg == nil {
 			return
 		}
 		opt.excludeTools = cfg.Exclude
+		opt.toolsCfg = cfg
 		opt.operationOverrides = cfg.OperationOverrides
 	}
 }

@@ -58,6 +58,12 @@ Toward the backend, an `http` backend is told the caller supports MCP Apps (in i
 
 Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
 
+## Skills over MCP (`skill://`)
+
+The skills of an upstream MCP server are passed through (`skills/list`, `skills/get`, and `resources/list` / `resources/read` for its `skill://` URIs). The gateway puts the server name into the URI (`skill://pdf/SKILL.md` becomes `skill://<server name>/pdf/SKILL.md`) so that skills of different servers do not collide, and rewrites it back on the way to the upstream. URIs with another scheme are not rewritten. If the upstream does not declare the extension, `skills/list` returns an empty list.
+
+For serving skills declared in an OpenAPI spec, see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills).
+
 ## Related
 
 - [Authentication](authentication.md) — authenticating to the backend. For an `http` backend without `oauth2`, Manifold discovers OAuth 2.1 automatically (see [Downstream client registration](oauth-clients.md#mapping-downstream-clients-to-upstream-clients) and [Upstream CIMD](cimd/upstream-cimd.md))
