@@ -128,6 +128,7 @@ allow if {
 | `timeouts.read` | duration | Max time to read a whole request including the body (default: unlimited). Leave unset: MCP Streamable HTTP / SSE and the edge WebSocket are long-lived |
 | `timeouts.write` | duration | Max time to write a response (default: unlimited). Leave unset for the same reason as `timeouts.read` |
 | `maxRequestBodySize` | int | Max request body size in bytes for `/mcp/{server_name}`; larger requests get `413` (default: `0` = unlimited). Tool arguments carrying base64 file content travel in this body, so if you use them set it to at least `fileFetch.maxSize` × 4/3 (base64 overhead) plus headroom
+| `publicURL` | string | External base URL of the gateway (for example `https://mcp.example.com`; default: unset). `http` or `https`, origin only: a path, query, or fragment is rejected, and a trailing `/` is dropped. When set, the callback URIs, the authorization server metadata (`issuer` and endpoints), the protected resource metadata, and the `resource_metadata` of a `401` are built from it instead of the request's `Host` / `X-Forwarded-Proto`. Set it whenever the external URL is fixed, such as behind a reverse proxy (see [Authentication](authentication.md#fixing-the-external-url-gatewaypublicurl)) |
 
 ## `mcpServers.<name>`
 

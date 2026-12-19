@@ -102,6 +102,17 @@ type AuthHandler struct {
 	// 既定は client.StrictHTTPClient()（環境変数で private IP 制限を緩和できない）。
 	cimdHTTPClient *http.Client
 	cimd           config.CIMDConfig
+	// publicURL は gateway.publicURL（末尾 "/" 無し）。空でなければ getBaseURL が
+	// リクエストの Host / X-Forwarded-Proto の代わりに返す。
+	publicURL string
+}
+
+// WithPublicURL は外向きのベース URL（gateway.publicURL）を固定する。空なら従来どおり
+// リクエストの Host / X-Forwarded-Proto から作る。
+func WithPublicURL(publicURL string) AuthHandlerOption {
+	return func(h *AuthHandler) {
+		h.publicURL = strings.TrimRight(publicURL, "/")
+	}
 }
 
 type AuthHandlerOption func(h *AuthHandler)
@@ -1227,6 +1238,10 @@ func describeRegistrationUnsupported(srv *config.Server) string {
 }
 
 func (h *AuthHandler) getBaseURL(r *http.Request) string {
+	// 固定の外向き URL があれば、攻撃者が送れる Host / X-Forwarded-Proto は見ない。
+	if h.publicURL != "" {
+		return h.publicURL
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"

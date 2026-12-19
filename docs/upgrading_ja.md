@@ -6,6 +6,10 @@
 
 変更の一覧は [CHANGELOG](../CHANGELOG.md) を参照してください。
 
+## 1.31.x 以前からのアップグレード
+
+**推奨: `gateway.publicURL` を設定してください。** 互換性を破る変更ではありません。既存の設定はそのまま起動し、`publicURL` が未設定なら、外向きの URL はこれまでどおりリクエストの `Host` / `X-Forwarded-Proto` から作ります。その場合、OAuth 2.1 の自動検出で上流に登録されるコールバック URI は、最初のログインの `Host` に再起動まで固定されるため、`Host` を偽装したリクエストで正規のホストからのログインを壊せます。リバースプロキシの裏など外向きの URL が決まっている構成では、`gateway.publicURL`（例: `https://mcp.example.com`）を設定してください（[認証](authentication_ja.md#外向きの-url-を固定する-gatewaypublicurl)）。永続データは変わりません。**ローリングアップデート中**は、1.31.x のままの Pod は `Host` ヘッダーを使い続けます。**ロールバック**しても安全です。旧バージョンは未知のキー `gateway.publicURL` を拒否せず（設定の読み込みは未知のキーを無視します）、無視して `Host` から URL を作る挙動に戻ります。
+
 ## 1.30.x 以前からのアップグレード
 
 **`oauth2` は、呼び出し元のトークンを設定したホストにだけ送るようになります。** 1.30.x 以前は、`oauth2` のサーバー（MCP `http`・OpenAPI・prompts）が、別ホストへのリダイレクトを含むすべてのリクエストに `Authorization: Bearer <呼び出し元のトークン>` を付けていました。今後は、サーバーに設定した URL（`url` / `baseURL`）のホストにだけ付け、それ以外のホストへのリクエストからは `Authorization` を外します（`forwardCallerToken` と同じ規則です）。`https://` で設定したホストへの平文 `http://` のホップにも付けません。あわせて、全件一覧（`/mcp/list?tools=true`）では、呼び出し元のトークンが要る `tokenExchange` のサーバーも `authRequired: true` として返します。

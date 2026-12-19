@@ -6,6 +6,10 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.31.x or earlier
+
+**Recommended: set `gateway.publicURL`.** This is not a breaking change: existing configs start unchanged, and without `publicURL` the external URL is still built from the request's `Host` / `X-Forwarded-Proto`. In that mode the callback URI registered upstream by OAuth 2.1 auto-discovery is pinned to the `Host` of the first login until restart, so a request with a forged `Host` can break logins from the real host. Set `gateway.publicURL` (for example `https://mcp.example.com`) whenever the external URL is fixed, such as behind a reverse proxy; see [Authentication](authentication.md#fixing-the-external-url-gatewaypublicurl). Persisted data does not change. **Rolling update**: pods still on 1.31.x keep using the `Host` header. **Rolling back** is safe: an older version does not reject the unknown key `gateway.publicURL` (the config loader ignores unknown keys), but it ignores it and goes back to building the URL from `Host`.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.

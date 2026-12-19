@@ -30,3 +30,43 @@ func TestGateway_Validate_NegativeMaxRequestBodySize(t *testing.T) {
 	g.MaxRequestBodySize = 1024
 	require.NoError(t, g.ValidateWithContext(t.Context()))
 }
+
+func TestGateway_Validate_PublicURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		wantErr bool
+	}{
+		{"empty", "", false},
+		{"https", "https://mcp.example.com", false},
+		{"http", "http://localhost:8080", false},
+		{"trailing slash", "https://mcp.example.com/", false},
+		{"with path", "https://mcp.example.com/gateway", true},
+		{"with query", "https://mcp.example.com?a=b", true},
+		{"with fragment", "https://mcp.example.com#frag", true},
+		{"relative", "mcp.example.com", true},
+		{"path only", "/mcp", true},
+		{"ftp", "ftp://mcp.example.com", true},
+		{"no host", "https://", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := config.Gateway{PublicURL: tt.url}
+			err := g.ValidateWithContext(t.Context())
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestGateway_PublicBaseURL(t *testing.T) {
+	require.Equal(
+		t,
+		"https://mcp.example.com",
+		config.Gateway{PublicURL: "https://mcp.example.com/"}.PublicBaseURL(),
+	)
+	require.Empty(t, config.Gateway{}.PublicBaseURL())
+}

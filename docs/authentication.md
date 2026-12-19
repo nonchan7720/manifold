@@ -204,6 +204,19 @@ ADC is resolved lazily on the first request, not at configuration load (no metad
 
 The token is only sent to the configured backend host (`baseURL`, or `url` for the `http` transport; `prompts.url` is also allowed) and only over `https` (plain `http` is accepted for loopback addresses only; configuration with a non-loopback `http://` URL is rejected). A request to any other host, such as a redirect target, is forwarded without an `Authorization` header.
 
+## Fixing the external URL (`gateway.publicURL`)
+
+Manifold builds its own external URL for the OAuth callback URI (`<base>/<name>/auth/callback`), the authorization server metadata (`issuer` and endpoints), the protected resource metadata, and the `resource_metadata` of a `401`. Without `gateway.publicURL`, it takes that URL from the request's `Host` and `X-Forwarded-Proto` headers. The first login that completes OAuth 2.1 auto-discovery registers its callback URI with the upstream, and the result is cached until the process restarts. A request with a different `Host` (a client can send any value) can therefore pin the callback URI to another host, after which logins from the real host are rejected upstream as a `redirect_uri` mismatch.
+
+Set `gateway.publicURL` whenever the external URL is fixed, such as behind a reverse proxy or load balancer:
+
+```yaml
+gateway:
+  publicURL: https://mcp.example.com
+```
+
+It takes an `http` or `https` origin with no path, query, or fragment. See [Configuration](configuration.md).
+
 ## Verifying client JWTs at the gateway (`auth.jwt`)
 
 By default the gateway only checks that `/mcp/<name>` requests carry a Bearer token; it does not verify the token and leaves that to the backend that receives it (see [What the backend receives](#what-the-backend-receives)). With `auth.jwt` the gateway verifies the token before forwarding, with the same verifier as `identities` (`source: jwt`): signature against the JWKS, `iss`, `aud` and `exp` (a token without `exp` is rejected). A token that fails verification gets `401` with the usual `WWW-Authenticate: Bearer resource_metadata=...` challenge. Servers without `auth.jwt` keep the pass-through behavior. The JWKS is fetched at startup (an unreachable `jwksURL` fails startup) and cached and refreshed by the verifier. `transport: reverse` servers authenticate through `identity` instead and reject `auth`. A top-level [`agents`](a2a-agents.md) entry has no `auth` field, so the gateway never verifies the token sent to it; attach the agent under `mcpServers.<name>.agents` to have that server's `auth.jwt` cover it.

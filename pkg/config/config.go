@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
+	"strings"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/nonchan7720/manifold/pkg/internal/telemetry"
@@ -161,6 +163,44 @@ type Gateway struct {
 	// MaxRequestBodySize は /mcp/{server} のリクエスト本文の上限（バイト）。
 	// 0（未設定）は無制限。
 	MaxRequestBodySize int64 `mapstructure:"maxRequestBodySize"`
+	// PublicURL はゲートウェイの外向きのベース URL（例: https://mcp.example.com）。
+	// 指定すると、コールバック URI・認可サーバーのメタデータの issuer と各エンドポイント・
+	// protected resource metadata・401 の resource_metadata は、リクエストの Host /
+	// X-Forwarded-Proto ではなくこの値から作る。未指定なら従来どおりリクエストから作る。
+	PublicURL string `mapstructure:"publicURL"`
+}
+
+// PublicBaseURL は PublicURL から末尾の "/" を除いた値を返す。未指定なら空文字。
+func (c Gateway) PublicBaseURL() string {
+	return strings.TrimRight(c.PublicURL, "/")
+}
+
+// validatePublicURL は gateway.publicURL を検証する。空は未指定として許可する。
+func validatePublicURL(value any) error {
+	v, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("must be string type")
+	}
+	if v == "" {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return fmt.Errorf("must be a valid URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" {
+		return fmt.Errorf("must be an absolute http or https URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("must not contain user info")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(v, "#") {
+		return fmt.Errorf("must not contain a query or fragment")
+	}
+	if strings.Trim(u.Path, "/") != "" {
+		return fmt.Errorf("must not contain a path (sub-path deployments are not supported)")
+	}
+	return nil
 }
 
 func (c Gateway) ValidateWithContext(ctx context.Context) error {
@@ -188,6 +228,7 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Shutdown),
 		validation.Field(&c.Timeouts),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
+		validation.Field(&c.PublicURL, validation.By(validatePublicURL)),
 	)
 }
 
