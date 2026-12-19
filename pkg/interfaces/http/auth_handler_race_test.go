@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,9 +64,11 @@ func TestDiscoverOAuth2_ConcurrentFirstDiscoveryAgreesOnOneClient(t *testing.T) 
 	const n = 4
 	var (
 		dcrCalls atomic.Int64
-		arrived  sync.WaitGroup
+		arrivals atomic.Int64
 	)
-	arrived.Add(n)
+	// allArrived は n 件の登録がそろったら閉じる。どれかの検出が登録の前に失敗しても
+	// 待ち続けないよう、待機は allArrived かタイムアウトのどちらかで抜ける。
+	allArrived := make(chan struct{})
 	var authServerURL string
 	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -82,8 +85,16 @@ func TestDiscoverOAuth2_ConcurrentFirstDiscoveryAgreesOnOneClient(t *testing.T) 
 		case "/register":
 			id := dcrCalls.Add(1)
 			// 全員の登録がそろうまで待たせ、検出が確実に重なるようにする。
-			arrived.Done()
-			arrived.Wait()
+			if arrivals.Add(1) == n {
+				close(allArrived)
+			}
+			select {
+			case <-allArrived:
+			case <-r.Context().Done():
+				return
+			case <-time.After(5 * time.Second):
+				// 一部の検出が登録まで来なかった。待たずに進め、テストの失敗として扱わせる。
+			}
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(map[string]any{ //nolint: errcheck
 				"client_id":     fmt.Sprintf("dcr-client-%d", id),
