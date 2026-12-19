@@ -468,6 +468,10 @@ func TestMCPList_ToolsQuery_CallerAuthServers_AreNotQueriedAndMarkAuthRequired(t
 		Name: "oauth", Description: "oauth", Transport: config.MCPTransportHTTP,
 		URL: "http://oauth.example.com/mcp", OAuth2: &config.OAuth2{ClientID: "id"},
 	}
+	servers["exchange"] = &config.Server{
+		Name: "exchange", Description: "exchange", Transport: config.MCPTransportHTTP,
+		URL: "http://exchange.example.com/mcp", TokenExchange: &config.TokenExchange{},
+	}
 	catalog := &fakeToolCatalog{}
 	h := NewMCPHandler(servers, catalog, config.AuthzConfig{}, nil)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/list?tools=true", nil)
@@ -477,7 +481,7 @@ func TestMCPList_ToolsQuery_CallerAuthServers_AreNotQueriedAndMarkAuthRequired(t
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	entries := decodeMCPList(t, rec)
-	for _, name := range []string{"fwd", "oauth"} {
+	for _, name := range []string{"fwd", "oauth", "exchange"} {
 		e := findMCPListEntry(t, entries, name)
 		require.True(t, e.AuthRequired, name)
 		require.Nil(t, e.Tools, name)

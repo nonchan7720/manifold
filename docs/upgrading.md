@@ -8,6 +8,12 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 ## Upgrading from 1.29.x or earlier
 
+**`oauth2` now sends the caller's token only to the configured host.** In 1.29.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.
+
+- A setup that relies on the token reaching a different host (for example an upstream that redirects to a separate API host) stops working. Put the real host in the configured URL.
+- A2A agents are unchanged (the token is still attached without checking the host).
+- No config change and no persisted data change. **Rolling update**: pods still on 1.29.x keep sending the token to every host. **Rolling back** returns to the old behavior.
+
 **`callTimeout` now applies to OpenAPI / Swagger servers.** In 1.29.x and earlier, the HTTP request that a `tools/call` sends to the upstream API was cut off after a fixed `10s`, and `callTimeout` was accepted but ignored there. It now uses `callTimeout`. The default when unset stays `10s`, so configs without `callTimeout` behave as before. Set `callTimeout` to let slow upstream APIs finish, or take it from an environment variable with `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`. Fetching the spec (including `specRefresh`) has its own timeout and is not affected.
 
 - If an OpenAPI server already has `callTimeout` set, that value now takes effect in place of `10s`. Check it before upgrading.

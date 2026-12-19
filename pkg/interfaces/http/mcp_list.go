@@ -129,7 +129,7 @@ func (h *MCPHandler) allowToolCatalog(ctx context.Context, r *http.Request) bool
 // toolCatalogFields resolves the tools/dynamic/authRequired/error portion of
 // srv's listing entry. Reverse-transport servers have no catalog until a
 // browser connects, so they're reported as dynamic instead of queried.
-// Servers that need the caller's own token (forwardCallerToken / oauth2) are
+// Servers that need the caller's own token (forwardCallerToken / oauth2 / tokenExchange) are
 // reported as authRequired instead of queried: /mcp/list passes no JWT
 // middleware and spans many servers, and one caller token is only valid for
 // one server, so it must never be forwarded to every backend.

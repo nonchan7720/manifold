@@ -20,6 +20,11 @@ func TestServer_RequiresCallerAuth(t *testing.T) {
 		},
 		{"http oauth2", Server{Transport: MCPTransportHTTP, OAuth2: &OAuth2{ClientID: "id"}}, true},
 		{
+			"http tokenExchange",
+			Server{Transport: MCPTransportHTTP, TokenExchange: &TokenExchange{}},
+			true,
+		},
+		{
 			"http authValue only",
 			Server{Transport: MCPTransportHTTP, AuthValue: &AuthValue{}},
 			false,
