@@ -253,6 +253,22 @@ curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
   "http://localhost:8080/mcp/list?tools=true&server=internal-tools"
 ```
 
+### 呼び出し元の認証が要るサーバーと要らないサーバーの混在
+
+全件一覧では、項目ごとに独立して解決します。呼び出し元のトークンが要るサーバーや、失敗したバックエンドがあっても、一覧全体は失敗しません。レスポンスは `200` で、全サーバーの項目を返します。
+
+- 呼び出し元のトークンが要らないサーバーは、従来どおり `tools` を返します。
+- 呼び出し元のトークンが要るサーバーは、`tools` を付けず、`authRequired: true` と `error`・`errorDetails` を返します。
+- WebMCP reverse のサーバーは `dynamic: true` です。
+- それ以外の理由で失敗したバックエンドは、`error` だけを返します（`authRequired` は付きません）。
+
+全件一覧は `Authorization` を転送しないので、ヘッダーの有無で結果は変わりません。UI にツール一覧を出すサーバーなどのクライアントは、次の手順で全サーバーを埋められます。
+
+1. `GET /mcp/list?tools=true` を呼び、項目を表示する。
+2. `authRequired: true` の項目ごとに、そのサーバー用のトークンを付けて `GET /mcp/list?tools=true&server=<name>` を呼び、返った項目で置き換える。そのサーバーの有効なトークンを持っていなければ、その項目は要ログインとして表示する。ほかの項目には影響しない。
+
+混在したサーバーでの全件一覧（`GET /mcp/list?tools=true`）の例:
+
 ```jsonc
 {
   "mcp": [

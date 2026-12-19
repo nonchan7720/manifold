@@ -253,6 +253,22 @@ curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
   "http://localhost:8080/mcp/list?tools=true&server=internal-tools"
 ```
 
+### Servers with and without caller authentication in one listing
+
+In the full listing, each entry is resolved on its own. One server that needs the caller's token, or one backend that fails, does not fail the listing: the response is still `200` with an entry for every server.
+
+- A server that needs no caller token lists its `tools` as before.
+- A server that needs the caller's own token has `authRequired: true` with `error` and `errorDetails`, and no `tools`.
+- A WebMCP reverse server has `dynamic: true`.
+- A backend that fails for another reason has only `error` (no `authRequired`).
+
+The full listing never forwards `Authorization`, so its result is the same with or without the header. A client such as a server that shows the tool list in a UI can fill in every server like this:
+
+1. Call `GET /mcp/list?tools=true` and show the entries.
+2. For each entry with `authRequired: true`, call `GET /mcp/list?tools=true&server=<name>` with a token for that server, and replace the entry with the one returned. If the client has no valid token for that server, show the entry as needing sign-in. The other entries are not affected.
+
+An example of the full listing (`GET /mcp/list?tools=true`) with mixed servers:
+
 ```jsonc
 {
   "mcp": [
