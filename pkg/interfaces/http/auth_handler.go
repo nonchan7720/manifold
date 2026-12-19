@@ -729,6 +729,16 @@ func (h *AuthHandler) LoginEndpoint(w http.ResponseWriter, r *http.Request, srv 
 	}
 }
 
+// ownAuthServerDisabled は、name のサーバーが自前の認可サーバーを持たない設定
+// （forwardCallerToken）に切り替わっているかを返す。パスにサーバー名の無い /token と
+// /callback は、切り替え前に発行された認可コード・リフレッシュトークン・ログインセッション
+// を受け付けてしまうので、保存データのサーバー名から現在の設定を引いて判定する。
+// h.servers に無い名前は、従来どおりの扱いに任せるため false を返す。
+func (h *AuthHandler) ownAuthServerDisabled(name string) bool {
+	v, ok := h.servers[name]
+	return ok && v != nil && !v.UsesOwnAuthorizationServer()
+}
+
 func (h *AuthHandler) CallbackEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -779,6 +789,16 @@ func (h *AuthHandler) CallbackEndpoint(
 	}
 	if srv == nil {
 		http.Error(w, "server not found", http.StatusNotFound)
+		return
+	}
+	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
+	if !srv.UsesOwnAuthorizationServer() {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
 
@@ -927,6 +947,18 @@ func (h *AuthHandler) TokenEndpoint(
 	if err = json.Unmarshal([]byte(authCodeJSON), &authCodeData); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal auth code data", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// forwardCallerToken へ切り替えたサーバーのコードは使わせない（コードは消費する）
+	if h.ownAuthServerDisabled(authCodeData.MCPServerName) {
+		slog.WarnContext(
+			ctx,
+			"auth code rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(authCodeData.MCPServerName)),
+		)
+		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 
@@ -1404,6 +1436,18 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	if err = json.Unmarshal(rtSessionJSON, &rtSession); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal refresh session", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// forwardCallerToken へ切り替えたサーバーのトークンは、上流へリフレッシュせず拒否する
+	if h.ownAuthServerDisabled(rtSession.MCPServerName) {
+		slog.WarnContext(
+			ctx,
+			"refresh rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(rtSession.MCPServerName)),
+		)
+		h.delSecretKeyed(r.Context(), refreshSessionKeyPrefix, refreshToken)
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 

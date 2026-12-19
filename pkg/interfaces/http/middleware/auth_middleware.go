@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -103,7 +104,16 @@ func ProtectedResourceMetadataURL(r *http.Request) string {
 	if forwardedProto := r.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
 		scheme = forwardedProto
 	}
-	return fmt.Sprintf("%s://%s/.well-known/oauth-protected-resource", scheme, r.Host)
+	base := fmt.Sprintf("%s://%s/.well-known/oauth-protected-resource", scheme, r.Host)
+	// 登録されているルートは /.well-known/oauth-protected-resource/mcp/{name} だけなので、
+	// /mcp/<name>[/...] のリクエストにはサーバー別の URL を案内する。
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/mcp/"); ok {
+		name, _, _ := strings.Cut(rest, "/")
+		if name != "" {
+			return base + "/mcp/" + url.PathEscape(name)
+		}
+	}
+	return base
 }
 
 func extractBearerToken(r *http.Request) string {

@@ -3412,3 +3412,126 @@ func TestSanitizeDCRError_KeepsRegistrationError(t *testing.T) {
 	require.ErrorAs(t, sanitizeDCRError(rawErr), &regErr)
 	require.Equal(t, "invalid_redirect_uri", regErr.ErrorCode)
 }
+
+// forwardCallerToken へ切り替えたサーバーの旧認可経路が、共通の /token・/callback で拒否されること
+func TestTokenEndpoint_AuthCode_RejectedAfterSwitchToForwardCallerToken(t *testing.T) {
+	verifier := generateRandomString(43)
+	authCodeJSON, _ := json.Marshal(AuthCodeData{
+		CodeChallenge:    generateS256Challenge(verifier),
+		UpstreamTokenKey: "upstream_token:abc",
+		MCPServerName:    "switched",
+	})
+	st := newMockStore(map[string]string{"auth_code:testcode": string(authCodeJSON)})
+	h := &AuthHandler{store: st, servers: config.Servers{
+		"switched": &config.Server{Name: "switched", ForwardCallerToken: true},
+	}}
+
+	body := "grant_type=authorization_code&code=testcode&code_verifier=" + verifier
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/token",
+		strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rw := httptest.NewRecorder()
+
+	h.TokenEndpoint(rw, req, nil)
+
+	require.Equal(t, http.StatusBadRequest, rw.Code)
+	require.Contains(t, rw.Body.String(), "invalid_grant")
+	_, exists := st.data["auth_code:testcode"]
+	require.False(t, exists, "rejected code should be deleted")
+}
+
+func TestTokenEndpoint_AuthCode_OrdinaryServerStillWorksAfterGuard(t *testing.T) {
+	verifier := generateRandomString(43)
+	authCodeJSON, _ := json.Marshal(AuthCodeData{
+		CodeChallenge:    generateS256Challenge(verifier),
+		UpstreamTokenKey: "upstream_token:abc",
+		MCPServerName:    "normal",
+	})
+	st := newMockStore(map[string]string{
+		"auth_code:testcode": string(authCodeJSON),
+		"upstream_token:abc": "THIS IS NOT JSON",
+	})
+	h := &AuthHandler{store: st, servers: config.Servers{
+		"normal": &config.Server{Name: "normal"},
+	}}
+
+	body := "grant_type=authorization_code&code=testcode&code_verifier=" + verifier
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/token",
+		strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rw := httptest.NewRecorder()
+
+	h.TokenEndpoint(rw, req, nil)
+
+	// 拒否されず、後続の処理（壊れた上流トークン）まで進む
+	require.Equal(t, http.StatusInternalServerError, rw.Code)
+}
+
+func TestTokenEndpoint_RefreshToken_RejectedAfterSwitchToForwardCallerToken(t *testing.T) {
+	upstreamCalled := false
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		upstreamCalled = true
+	}))
+	defer upstreamSrv.Close()
+
+	st := newMockStore(map[string]string{})
+	h := NewAuthHandler(st, config.Servers{
+		"switched": &config.Server{Name: "switched", ForwardCallerToken: true},
+	}, WithEncryptKey(make([]byte, 32)))
+	h.httpClient = http.DefaultClient
+
+	rtJSON, _ := json.Marshal(RefreshTokenSession{
+		OAuth2ClientID: "upstream-client",
+		OAuth2TokenURL: upstreamSrv.URL + "/token",
+		MCPServerName:  "switched",
+	})
+	encrypted, err := h.encryptToken(rtJSON)
+	require.NoError(t, err)
+	st.data["refresh_session:mytoken"] = encrypted
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/token",
+		strings.NewReader("grant_type=refresh_token&refresh_token=mytoken"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rw := httptest.NewRecorder()
+
+	h.TokenEndpoint(rw, req, nil)
+
+	require.Equal(t, http.StatusBadRequest, rw.Code)
+	require.Contains(t, rw.Body.String(), "invalid_grant")
+	require.False(t, upstreamCalled, "upstream must not be called")
+}
+
+func TestCallbackEndpoint_RejectedAfterSwitchToForwardCallerToken(t *testing.T) {
+	upstreamCalled := false
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		upstreamCalled = true
+	}))
+	defer tokenSrv.Close()
+
+	sessionJSON, _ := json.Marshal(AuthSession{
+		ClientID:       "client1",
+		RedirectURI:    "http://localhost:3000/callback",
+		State:          "mystate",
+		OAuth2ClientID: "upstream-client",
+		OAuth2TokenURL: tokenSrv.URL + "/token",
+		MCPServerName:  "switched",
+	})
+	st := newMockStore(map[string]string{"auth_session:mystate": string(sessionJSON)})
+	h := NewAuthHandler(st, config.Servers{
+		"switched": &config.Server{Name: "switched", ForwardCallerToken: true},
+	}, WithEncryptKey(make([]byte, 32)))
+	h.httpClient = http.DefaultClient
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/callback?state=mystate&code=upstream-code", nil)
+	req.Host = "gateway.example.com"
+	rw := httptest.NewRecorder()
+
+	h.CallbackEndpoint(rw, req, nil)
+
+	require.Equal(t, http.StatusBadRequest, rw.Code)
+	require.False(t, upstreamCalled, "upstream token exchange must not run")
+	for k := range st.data {
+		require.False(t, strings.Contains(k, authCodeKeyPrefix), "no auth code should be issued")
+	}
+}

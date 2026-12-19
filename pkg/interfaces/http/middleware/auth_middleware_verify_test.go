@@ -103,12 +103,18 @@ func (f *verifyFixture) serve(
 	return rw, seen
 }
 
-func requireChallenge(t *testing.T, rw *httptest.ResponseRecorder, seen *http.Request) {
+func requireChallenge(
+	t *testing.T,
+	rw *httptest.ResponseRecorder,
+	seen *http.Request,
+	server string,
+) {
 	t.Helper()
 	require.Equal(t, http.StatusUnauthorized, rw.Code)
 	require.Equal(
 		t,
-		`Bearer resource_metadata="http://gateway.example.com/.well-known/oauth-protected-resource"`,
+		`Bearer resource_metadata="http://gateway.example.com/.well-known/oauth-protected-resource/mcp/`+
+			server+`"`,
 		rw.Header().Get("WWW-Authenticate"),
 	)
 	require.Nil(t, seen, "request must not reach the backend")
@@ -150,7 +156,7 @@ func TestJWT_Verify_Rejected(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rw, seen := f.serve(t, "verified", tt.token)
-			requireChallenge(t, rw, seen)
+			requireChallenge(t, rw, seen, "verified")
 		})
 	}
 }
@@ -167,5 +173,5 @@ func TestJWT_Verify_UnconfiguredServerPassesThrough(t *testing.T) {
 
 	// トークンが無いのは従来どおり 401。
 	rw, seen = f.serve(t, "plain", "")
-	requireChallenge(t, rw, seen)
+	requireChallenge(t, rw, seen, "plain")
 }
