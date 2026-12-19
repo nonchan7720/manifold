@@ -128,7 +128,7 @@ allow if {
 | `timeouts.read` | duration | 本文を含むリクエスト全体の読み取り上限（デフォルト: 無制限）。MCP の Streamable HTTP / SSE や edge の WebSocket は長時間接続なので、通常は未設定のままにする |
 | `timeouts.write` | duration | レスポンス書き込みの上限（デフォルト: 無制限）。`timeouts.read` と同じ理由で通常は未設定 |
 | `maxRequestBodySize` | int | `/mcp/{server_name}` のリクエスト本文の上限（バイト）。超えると `413`（デフォルト: `0` = 無制限）。base64 のファイル内容をツール引数で渡す場合はこの本文に含まれるため、利用するなら `fileFetch.maxSize` × 4/3（base64 のオーバーヘッド）に余裕を足した値以上にする
-| `publicURL` | string | ゲートウェイの外向きのベース URL（例: `https://mcp.example.com`、デフォルト: 未設定）。`http` か `https` で、オリジンだけを書きます（パス・クエリ・フラグメントは拒否し、末尾の `/` は取り除きます）。設定すると、コールバック URI・認可サーバーのメタデータ（`issuer` と各エンドポイント）・protected resource metadata・`401` の `resource_metadata` を、リクエストの `Host` / `X-Forwarded-Proto` ではなくこの値から作ります。リバースプロキシの裏など外向きの URL が決まっている構成では必ず設定してください（[認証](authentication_ja.md#外向きの-url-を固定する-gatewaypublicurl)） |
+| `publicURL` | string | ゲートウェイの外向きのベース URL（例: `https://mcp.example.com`、デフォルト: 未設定）。`http` か `https` で、オリジンだけを書きます（パス・クエリ・フラグメントは拒否し、末尾の `/` は取り除きます）。設定すると、コールバック URI・認可サーバーのメタデータ（`issuer` と各エンドポイント）・protected resource metadata・`401` の `resource_metadata` を、リクエストの `Host` / `X-Forwarded-Proto` ではなくこの値から作ります。リバースプロキシの裏など外向きの URL が決まっている構成では必ず設定してください（[認証](authentication_ja.md#外向きの-url-を固定するgatewaypublicurl)） |
 
 ## `mcpServers.<name>`
 
