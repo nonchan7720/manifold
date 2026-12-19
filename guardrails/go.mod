@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
-	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.4
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.65.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/stretchr/testify v1.12.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sync v0.25.0
