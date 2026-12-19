@@ -176,25 +176,40 @@ func (h *AuthHandler) RegisterRoutes(
 	)
 	mux.HandleFunc(
 		fmt.Sprintf("GET /{%s}/auth/login", pathServerName),
-		middleware(wrapMCPServer(h.LoginEndpoint)),
+		middleware(wrapMCPServer(ownAuthServerOnly(h.LoginEndpoint))),
 	)
 	mux.HandleFunc("GET /authorize", wrapMCPServer(h.LoginEndpoint))
 	mux.HandleFunc(
 		fmt.Sprintf("GET /{%s}/auth/callback", pathServerName),
-		middleware(wrapMCPServer(h.CallbackEndpoint)),
+		middleware(wrapMCPServer(ownAuthServerOnly(h.CallbackEndpoint))),
 	)
 	mux.HandleFunc("GET /callback", wrapMCPServer(h.CallbackEndpoint))
 	mux.HandleFunc(
 		fmt.Sprintf("POST /{%s}/auth/token", pathServerName),
-		middleware(wrapMCPServer(h.TokenEndpoint)),
+		middleware(wrapMCPServer(ownAuthServerOnly(h.TokenEndpoint))),
 	)
 	mux.HandleFunc("POST /token", wrapMCPServer(h.TokenEndpoint))
 	// // Dynamic Client Registration (RFC 7591)
 	mux.HandleFunc(
 		fmt.Sprintf("POST /{%s}/auth/clients", pathServerName),
-		middleware(wrapMCPServer(h.RegisterClientEndpoint)),
+		middleware(wrapMCPServer(ownAuthServerOnly(h.RegisterClientEndpoint))),
 	)
 	mux.HandleFunc("POST /register", h.RegisterClientEndpointByClaudeCode)
+}
+
+// ownAuthServerOnly は Manifold を認可サーバーとして使わないサーバー（forwardCallerToken）
+// への認可系エンドポイントの呼び出しを 404 で打ち切る。サーバー名がパスに無い
+// /authorize などは、ここではなく resolveLoginServer が解決後に同じ判定を行う。
+func ownAuthServerOnly(
+	next func(w http.ResponseWriter, r *http.Request, srv *config.Server),
+) func(w http.ResponseWriter, r *http.Request, srv *config.Server) {
+	return func(w http.ResponseWriter, r *http.Request, srv *config.Server) {
+		if srv != nil && !srv.UsesOwnAuthorizationServer() {
+			http.NotFound(w, r)
+			return
+		}
+		next(w, r, srv)
+	}
 }
 
 func wrapMCPServer(
@@ -229,12 +244,20 @@ func (h *AuthHandler) OauthProtectedResource(
 		return
 	}
 	mcpServerURL := u.JoinPath("/mcp", srv.Name).String()
-	writeWellKnownMetadata(w, srv, map[string]any{
-		"authorization_servers":    []string{u.JoinPath("/mcp", srv.Name).String()},
+	metadata := map[string]any{
 		"bearer_methods_supported": []string{"header"},
 		"resource":                 mcpServerURL,
 		"resource_documentation":   mcpServerURL,
-	})
+	}
+	switch {
+	case srv.UsesOwnAuthorizationServer():
+		metadata["authorization_servers"] = []string{mcpServerURL}
+	case srv.Auth != nil && srv.Auth.JWT != nil:
+		// forwardCallerToken: Manifold は認可サーバーにならない。トークンを検証する
+		// issuer があればそれを案内し、無ければ authorization_servers（RFC 9728 で任意）を省く。
+		metadata["authorization_servers"] = []string{srv.Auth.JWT.Issuer}
+	}
+	writeWellKnownMetadata(w, srv, metadata)
 }
 
 // MetadataEndpoint serves /.well-known/oauth-authorization-server
@@ -243,6 +266,10 @@ func (h *AuthHandler) MetadataEndpoint(w http.ResponseWriter, r *http.Request, s
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/MetadataEndpoint")
 	defer func() { trace.EndSpan(ctx, nil) }()
 
+	if !srv.UsesOwnAuthorizationServer() {
+		http.NotFound(w, r)
+		return
+	}
 	metadata := authorizationServerMetadata(h.getBaseURL(r), srv.Name)
 	if h.cimd.Enabled {
 		metadata["client_id_metadata_document_supported"] = true
@@ -574,6 +601,10 @@ func (h *AuthHandler) resolveLoginServer(
 		http.Error(w, "server not found", http.StatusNotFound)
 		return nil
 	}
+	if !srv.UsesOwnAuthorizationServer() {
+		http.NotFound(w, r)
+		return nil
+	}
 
 	// OAuth2 設定がない HTTP MCP バックエンドは OAuth2.1 Auto-Discovery を試みる。
 	// authValue / tokenExchange / googleServiceAccount で上流を認証しているサーバーは対象外:
@@ -698,6 +729,16 @@ func (h *AuthHandler) LoginEndpoint(w http.ResponseWriter, r *http.Request, srv 
 	}
 }
 
+// ownAuthServerDisabled は、name のサーバーが自前の認可サーバーを持たない設定
+// （forwardCallerToken）に切り替わっているかを返す。パスにサーバー名の無い /token と
+// /callback は、切り替え前に発行された認可コード・リフレッシュトークン・ログインセッション
+// を受け付けてしまうので、保存データのサーバー名から現在の設定を引いて判定する。
+// h.servers に無い名前は、従来どおりの扱いに任せるため false を返す。
+func (h *AuthHandler) ownAuthServerDisabled(name string) bool {
+	v, ok := h.servers[name]
+	return ok && v != nil && !v.UsesOwnAuthorizationServer()
+}
+
 func (h *AuthHandler) CallbackEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -748,6 +789,16 @@ func (h *AuthHandler) CallbackEndpoint(
 	}
 	if srv == nil {
 		http.Error(w, "server not found", http.StatusNotFound)
+		return
+	}
+	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
+	if !srv.UsesOwnAuthorizationServer() {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
 
@@ -896,6 +947,18 @@ func (h *AuthHandler) TokenEndpoint(
 	if err = json.Unmarshal([]byte(authCodeJSON), &authCodeData); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal auth code data", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// forwardCallerToken へ切り替えたサーバーのコードは使わせない（コードは消費する）
+	if h.ownAuthServerDisabled(authCodeData.MCPServerName) {
+		slog.WarnContext(
+			ctx,
+			"auth code rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(authCodeData.MCPServerName)),
+		)
+		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 
@@ -1373,6 +1436,18 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	if err = json.Unmarshal(rtSessionJSON, &rtSession); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal refresh session", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// forwardCallerToken へ切り替えたサーバーのトークンは、上流へリフレッシュせず拒否する
+	if h.ownAuthServerDisabled(rtSession.MCPServerName) {
+		slog.WarnContext(
+			ctx,
+			"refresh rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(rtSession.MCPServerName)),
+		)
+		h.delSecretKeyed(r.Context(), refreshSessionKeyPrefix, refreshToken)
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 

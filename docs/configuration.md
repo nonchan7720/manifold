@@ -153,6 +153,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `clientRegistration` | string | How Manifold registers with this upstream MCP server during OAuth auto-discovery (`http` transport): `dcr` or `cimd`. Unset: try CIMD first (when `cimdClientID` is set and the upstream supports it), otherwise DCR. When set, only that method is used with no fallback: `cimd` requires `cimdClientID` and fails discovery if no authorization server supports CIMD; `dcr` cannot be combined with `cimdClientID` and needs a `registration_endpoint`. Cannot be combined with `oauth2` |
 | `cimdClientID`  | string            | OAuth Client ID Metadata Document URL (`https://`) that Manifold presents to this upstream MCP server (`http` transport). Used instead of DCR when the upstream supports CIMD; cannot be combined with `oauth2`. See [docs/cimd/upstream-cimd.md](cimd/upstream-cimd.md) |
 | `googleServiceAccount` | object     | Google service account settings, OpenAPI mode and `http` transport only (see [Authentication](authentication.md#google-service-account-googleserviceaccount)) |
+| `forwardCallerToken` | bool | Forward the caller's `Authorization: Bearer` token to the backend (`http` transport only; default `false`). Only to the host of `url`. Cannot be combined with `authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`, and disables upstream OAuth auto-discovery for the server (see [Authentication](authentication.md#forwarding-the-callers-token-forwardcallertoken)) |
 | `auth.jwt`      | object            | Verify the client's Bearer JWT at the gateway (see [Authentication](authentication.md#verifying-client-jwts-at-the-gateway-authjwt))            |
 | `specRefreshInterval` | duration    | Per-server override of `gateway.specRefresh.interval`. `0` disables refreshing for this server |
 | `specRefreshRejectOn` | string      | Per-server override of `gateway.specRefresh.rejectOn` (`ERR`, `WARN`, `INFO`). `NONE` (or `""`) never rejects for this server |
@@ -165,7 +166,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `apps`          | bool              | Treat hosts that don't declare MCP Apps support per request as supporting it. `http` / `stdio` only (see [MCP Apps](mcp-backends.md#mcp-apps-apps)) |
 | `prompts.url` / `prompts.file` | string | Source of the prompts document for an OpenAPI-mode server; exactly one (see [Prompts for an OpenAPI backend](openapi.md#prompts-for-an-openapi-backend-prompts)) |
 
-`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` are mutually exclusive; only one may be configured at a time. `auth.jwt` is independent of them: it governs the client-to-gateway side, the others the gateway-to-backend side.
+`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` / `forwardCallerToken` are mutually exclusive; only one may be configured at a time. `auth.jwt` is independent of them: it governs the client-to-gateway side, the others the gateway-to-backend side.
 
 ## Session and token store
 

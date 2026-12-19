@@ -222,6 +222,11 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			// MCP バックエンドモード: 遅延接続クライアントを登録し、
 			// tools/list・tools/call はバックエンドへ毎回転送する。
 			// パススルーは ServerToolMiddlewares より先に追加して内側に置く。
+			if server.ForwardsCallerTokenInCleartext() {
+				slog.WarnContext(ctx, "forwardCallerToken is enabled for a non-loopback http:// "+
+					"backend: the caller's token is sent in cleartext",
+					slog.String("server", name))
+			}
 			bc := &MCPBackendClient{name: name, cfg: server}
 			s.backendClients[name] = bc
 			// MCP Apps: resources/* も転送し、その外側で呼び出し元の UI 対応を

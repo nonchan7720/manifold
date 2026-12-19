@@ -153,6 +153,7 @@ allow if {
 | `clientRegistration` | string | OAuth 自動検出時に、この上流 MCP サーバー（`http` トランスポート）へ Manifold が使うクライアント登録方式。`dcr` または `cimd`。未設定: `cimdClientID` があり上流が対応していれば CIMD、使えなければ DCR の順に試します。設定した場合はその方式のみを使いフォールバックしません。`cimd` は `cimdClientID` 必須で、CIMD 対応の認可サーバーが無ければ検出エラー。`dcr` は `cimdClientID` と併用不可で、`registration_endpoint` が必要。`oauth2` とは併用不可 |
 | `cimdClientID`  | string            | この上流 MCP サーバー（`http` トランスポート）に対して Manifold が名乗る OAuth Client ID Metadata Document の URL（`https://`）。上流が CIMD 対応なら DCR の代わりに使います。`oauth2` とは併用不可。[docs/cimd/upstream-cimd_ja.md](cimd/upstream-cimd_ja.md) を参照 |
 | `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（[認証](authentication_ja.md#google-サービスアカウントgoogleserviceaccount)参照） |
+| `forwardCallerToken` | bool | 呼び出し元の `Authorization: Bearer` のトークンをバックエンドへ転送する（`http` トランスポートのみ。既定 `false`）。送り先は `url` のホストだけ。`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` とは併用できず、このサーバーの上流 OAuth 自動検出も行わない（[認証](authentication_ja.md#呼び出し元のトークンの転送forwardcallertoken)参照） |
 | `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（[認証](authentication_ja.md#クライアントの-jwt-をゲートウェイで検証するauthjwt)参照） |
 | `specRefreshInterval` | duration    | `gateway.specRefresh.interval` のサーバー単位の上書き。`0` でこのサーバーのみリフレッシュ無効 |
 | `specRefreshRejectOn` | string      | `gateway.specRefresh.rejectOn` のサーバー単位の上書き（`ERR`・`WARN`・`INFO`）。`NONE`（または `""`）でこのサーバーのみ拒否しない |
@@ -165,7 +166,7 @@ allow if {
 | `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) 参照） |
 | `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi_ja.md#openapi-バックエンドの-promptsprompts) 参照） |
 
-`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
+`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` / `forwardCallerToken` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
 
 ## セッションとトークンのストア
 

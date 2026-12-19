@@ -151,3 +151,25 @@ func TestJWT_WithOAuth2_XForwardedProto(t *testing.T) {
 	wwwAuth := rw.Header().Get("WWW-Authenticate")
 	require.Contains(t, wwwAuth, "https://")
 }
+
+func TestProtectedResourceMetadataURL(t *testing.T) {
+	const base = "http://gateway.example.com/.well-known/oauth-protected-resource"
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"mcp server", "/mcp/foo", base + "/mcp/foo"},
+		{"mcp server with trailing path", "/mcp/foo/x", base + "/mcp/foo"},
+		{"other path", "/other", base},
+		{"mcp without name", "/mcp/", base},
+		{"name needing escape", "/mcp/a%20b", base + "/mcp/a%20b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.path, nil)
+			req.Host = "gateway.example.com"
+			require.Equal(t, tt.want, ProtectedResourceMetadataURL(req))
+		})
+	}
+}

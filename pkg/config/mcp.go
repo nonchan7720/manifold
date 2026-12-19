@@ -85,6 +85,11 @@ type Server struct {
 	// バックエンドへ付ける（OpenAPI モードと http トランスポートのみ）。
 	GoogleServiceAccount *GoogleServiceAccount `mapstructure:"googleServiceAccount"`
 
+	// ForwardCallerToken は呼び出し元の Authorization: Bearer を、そのままバックエンドへ
+	// 転送する（http トランスポートのみ）。OAuth を広告しない単純な Bearer 認証の
+	// 上流向け。authValue / oauth2 / tokenExchange / googleServiceAccount とは排他。
+	ForwardCallerToken bool `mapstructure:"forwardCallerToken"`
+
 	// Auth はこのサーバーの /mcp/{name} に対する下流（MCP クライアント → Manifold）
 	// 側の認証設定。バックエンドへの認証（authValue など）とは独立している。
 	Auth *ServerAuth `mapstructure:"auth"`
@@ -335,6 +340,7 @@ func (s Server) ValidateWithContext(ctx context.Context) error {
 				s.GoogleServiceAccount,
 			)
 		})),
+		validation.Field(&s.ForwardCallerToken, validation.By(s.validateForwardCallerToken)),
 		validation.Field(&s.OAuth2),
 		validation.Field(&s.TokenExchange),
 		validation.Field(&s.CIMDClientID, validation.By(s.validateCIMDClientID)),
@@ -455,6 +461,28 @@ func (s Server) validateReverseTransport(any) error {
 	default:
 		return nil
 	}
+}
+
+// validateForwardCallerToken は forwardCallerToken を使えるのが http トランスポートの
+// MCP バックエンドのみであること、他の認証設定と排他であることを検証する。
+// OpenAPI モードは元から呼び出し元のトークンを転送するため対象外。
+func (s Server) validateForwardCallerToken(any) error {
+	if !s.ForwardCallerToken {
+		return nil
+	}
+	if s.IsOpenAPI() || s.Transport != MCPTransportHTTP {
+		return fmt.Errorf(
+			"is only supported for the http transport " +
+				"(OpenAPI mode already forwards the caller's token)",
+		)
+	}
+	if s.AuthValue != nil || s.OAuth2 != nil || s.TokenExchange != nil ||
+		s.GoogleServiceAccount != nil {
+		return fmt.Errorf(
+			"cannot be combined with authValue, oauth2, tokenExchange or googleServiceAccount",
+		)
+	}
+	return nil
 }
 
 // validateGoogleServiceAccount は googleServiceAccount を使えるのが OpenAPI モードと
@@ -614,10 +642,34 @@ func (s *Server) IsMCPBackend() bool {
 }
 
 // HasNonOAuth2BackendAuth は上流への認証として oauth2 以外（authValue / tokenExchange /
-// googleServiceAccount）が設定されているかを返す。これらと oauth2 は排他（validateSingleAuth）
-// なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。
+// googleServiceAccount / forwardCallerToken）が設定されているかを返す。これらと oauth2 は
+// 排他なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。
+// forwardCallerToken は呼び出し元が自前のトークンを持ち込む設定で、gateway が上流へ
+// ログインさせる必要がないため、検出も止める。
 func (s *Server) HasNonOAuth2BackendAuth() bool {
-	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil
+	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil ||
+		s.ForwardCallerToken
+}
+
+// ForwardsCallerTokenInCleartext は forwardCallerToken が真で、バックエンドの URL が
+// ループバック以外の http:// のとき真を返す。呼び出し元のトークンが平文で流れる設定で、
+// 起動時の警告に使う（拒否はしない）。
+func (s *Server) ForwardsCallerTokenInCleartext() bool {
+	if !s.ForwardCallerToken {
+		return false
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") && !IsLoopbackHost(u.Hostname())
+}
+
+// UsesOwnAuthorizationServer は Manifold がこのサーバーの認可サーバーとして振る舞うかを返す。
+// forwardCallerToken のサーバーは呼び出し元が自前のトークンを持ち込むので、
+// Manifold の認可エンドポイントは使えない。
+func (s *Server) UsesOwnAuthorizationServer() bool {
+	return !s.ForwardCallerToken
 }
 
 // IsA2ABackend はこの Server が agents ディレクティブ由来の A2A エージェントかどうかを返す。
