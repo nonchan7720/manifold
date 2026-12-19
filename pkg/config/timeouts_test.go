@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -80,4 +81,16 @@ func TestGateway_PublicBaseURL(t *testing.T) {
 		"https://mcp.example.com:8443",
 		config.Gateway{PublicURL: "HTTPS://Mcp.Example.COM:8443/"}.PublicBaseURL(),
 	)
+	// 返した値は再解析でき、URL.String() と同じ表記になる（issuer と authorization_servers の一致）。
+	for _, raw := range []string{
+		"http://[fe80::1%25eth0]:8080",
+		"https://例え.テスト",
+		"https://mcp.example.com",
+	} {
+		got := config.Gateway{PublicURL: raw}.PublicBaseURL()
+		u, err := url.Parse(got)
+		require.NoError(t, err, raw)
+		require.Equal(t, got, u.String(), raw)
+		require.Equal(t, got+"/mcp/x", u.JoinPath("/mcp", "x").String(), raw)
+	}
 }

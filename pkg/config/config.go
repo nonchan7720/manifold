@@ -182,7 +182,10 @@ func (c Gateway) PublicBaseURL() string {
 		// 検証を通った値ではここに来ない。念のため従来どおりの値を返す。
 		return strings.TrimRight(c.PublicURL, "/")
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	// 文字列連結ではなく URL.String() で組み立てる。u.Host はデコード済みなので、連結すると
+	// IPv6 のゾーン（[fe80::1%25eth0]）が再解析できない形になり、非 ASCII のホストは
+	// authorization_servers 側（URL.String() 経由）とだけエスケープの有無が食い違う。
+	return (&url.URL{Scheme: strings.ToLower(u.Scheme), Host: strings.ToLower(u.Host)}).String()
 }
 
 // validatePublicURL は gateway.publicURL を検証する。空は未指定として許可する。
