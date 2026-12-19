@@ -455,8 +455,14 @@ func runGatewayServer(ctx context.Context) error {
 		return err
 	}
 	defer mcpSrv.Close()
+	tokenVerifiers, err := newTokenVerifiers(ctx, globalConfig.MCPServer)
+	if err != nil {
+		return err
+	}
+
 	mcpHandler := httphandler.NewMCPHandler(
 		globalConfig.MCPServer, mcpSrv, globalConfig.Authz.WithDefaults(), authzDecider,
+		httphandler.WithMCPTokenVerifiers(tokenVerifiers),
 	)
 
 	edgeCfg := globalConfig.Gateway.Edge.WithDefaults()
@@ -484,11 +490,6 @@ func runGatewayServer(ctx context.Context) error {
 		return fmt.Errorf("decode gateway.encryptKey: %w", err)
 	}
 	identityResolvers, err := identity.NewResolvers(ctx, globalConfig.Identities, encryptKey)
-	if err != nil {
-		return err
-	}
-
-	tokenVerifiers, err := newTokenVerifiers(ctx, globalConfig.MCPServer)
 	if err != nil {
 		return err
 	}

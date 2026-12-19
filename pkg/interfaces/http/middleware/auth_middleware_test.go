@@ -32,7 +32,7 @@ func TestExtractBearerToken(t *testing.T) {
 			if tt.header != "" {
 				r.Header.Set("Authorization", tt.header)
 			}
-			got := extractBearerToken(r)
+			got := ExtractBearerToken(r)
 			require.Equal(t, tt.expected, got)
 		})
 	}

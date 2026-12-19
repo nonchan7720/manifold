@@ -62,7 +62,7 @@ func JWT(
 				next.ServeHTTP(w, r)
 				return
 			}
-			tokenStr := extractBearerToken(r)
+			tokenStr := ExtractBearerToken(r)
 			if tokenStr == "" {
 				unauthorized(w, r)
 				return
@@ -116,7 +116,9 @@ func ProtectedResourceMetadataURL(r *http.Request) string {
 	return base
 }
 
-func extractBearerToken(r *http.Request) string {
+// ExtractBearerToken は Authorization ヘッダーから Bearer トークンを取り出す。
+// 無ければ空文字を返す。
+func ExtractBearerToken(r *http.Request) string {
 	value := r.Header.Get("Authorization")
 	if token, ok := strings.CutPrefix(value, "Bearer "); ok {
 		return token

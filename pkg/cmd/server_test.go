@@ -1388,3 +1388,80 @@ func TestNewToolMetricsRecorder_UnsupportedType(t *testing.T) {
 	_, err := newToolMetricsRecorder(t.Context(), config.ToolMetricsConfig{Type: "kafka"}, nil)
 	require.ErrorContains(t, err, "unsupported type")
 }
+
+// /mcp/list?tools=true&server=x は、呼び出し元の Bearer を実バックエンドへ届けてツールを返す。
+func TestNewMCPHandler_ServerQuery_ForwardsCallerBearerToBackend(t *testing.T) {
+	t.Setenv("TEST", "true")
+	backend := mcp.NewServer(&mcp.Implementation{Name: "backend", Version: "0.0.1"}, nil)
+	mcp.AddTool(backend, &mcp.Tool{Name: "echo"}, func(
+		_ context.Context, _ *mcp.CallToolRequest, _ map[string]any,
+	) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	mcpHTTP := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return backend },
+		&mcp.StreamableHTTPOptions{Stateless: true},
+	)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer caller-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mcpHTTP.ServeHTTP(w, r)
+	}))
+	t.Cleanup(hs.Close)
+
+	servers := config.Servers{
+		"x": {
+			Name:               "x",
+			Description:        "bearer backend",
+			Transport:          config.MCPTransportHTTP,
+			URL:                hs.URL,
+			ForwardCallerToken: true,
+		},
+	}
+	hostURL, err := url.Parse("https://example.com")
+	require.NoError(t, err)
+	mcpSrv, err := newMCPServer(
+		t.Context(),
+		servers,
+		storage.NewContentManagementService(hostURL, storage.NewNoopUploader()),
+		config.Gateway{},
+		nil,
+	)
+	require.NoError(t, err)
+	defer mcpSrv.Close()
+	h := httphandler.NewMCPHandler(servers, mcpSrv, config.AuthzConfig{}, nil)
+
+	list := func(target, bearer string) map[string]any {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		h.MCPList(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var body struct {
+			MCP []map[string]any `json:"mcp"`
+		}
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&body))
+		require.Len(t, body.MCP, 1)
+		return body.MCP[0]
+	}
+
+	e := list("/mcp/list?tools=true&server=x", "caller-token")
+	require.Nil(t, e["authRequired"])
+	require.Nil(t, e["error"])
+	tools, _ := e["tools"].([]any)
+	require.Len(t, tools, 1)
+
+	// トークン無しなら上流の 401 が error に入る（authRequired にはならない）。
+	e = list("/mcp/list?tools=true&server=x", "")
+	require.NotEmpty(t, e["error"])
+	require.Nil(t, e["authRequired"])
+	require.Nil(t, e["tools"])
+
+	// 全件一覧ではトークンを転送せず authRequired になる。
+	e = list("/mcp/list?tools=true", "caller-token")
+	require.Equal(t, true, e["authRequired"])
+}

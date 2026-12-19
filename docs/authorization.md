@@ -239,7 +239,19 @@ Writing a policy requires knowing every `<server>/<tool>` pair that exists, but 
 - When `authz.enabled` is `false`, it's open to anyone.
 - When `true`, it queries `decisionPath.catalog` the same way `tools/call` queries `decisionPath.call`. The caller is identified by `headers.userID` / `headers.userGroups`. A missing identity, a policy deny, or a Decider error all answer `403 {"error": "forbidden"}`, without ever falling back to a static allowlist.
 
-Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` and no `tools`. It still has `"error": "authentication required"`, so a client that treats `error` as a failed lookup keeps working, and `errorDetails` explains why the server was skipped and how to get its tools. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `tools/list` on `/mcp/<name>`, using that server's own token.
+Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` and no `tools`. It still has `"error": "authentication required"`, so a client that treats `error` as a failed lookup keeps working, and `errorDetails` explains why the server was skipped and how to get its tools. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `GET /mcp/list?tools=true&server=<name>` and that server's own token (see below), or with `tools/list` on `/mcp/<name>`.
+
+To narrow the listing to one server, add `server=<name>`. The response keeps the same shape, `{"mcp": [entry]}`, with only that server's entry. An unknown name answers `404 {"error": "not found"}`. The `authz` check above applies first, as for the full listing. `server` also works without `tools=true` (the entry has no `tools`).
+
+With `server`, the caller's `Authorization: Bearer` token is used for that server's catalog request, and for that server only, so servers that need the caller's own token are actually queried instead of reported as `authRequired`. The full listing (no `server`) never forwards the token.
+
+- If the server has `auth.jwt`, the token is verified the same way as on `/mcp/<name>`. A missing or invalid token answers `401 {"error": "unauthorized"}` with a `WWW-Authenticate` header pointing at the server's protected resource metadata, and the backend is not queried. The reason is only logged.
+- Without `auth.jwt`, the token is passed through as is, as on `/mcp/<name>`. Without a token, none is sent, and an upstream `401` appears in `error` of the entry.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
+  "http://localhost:8080/mcp/list?tools=true&server=internal-tools"
+```
 
 ```jsonc
 {
@@ -258,7 +270,7 @@ Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2
     {"name": "billing-svc", "description": "browser app", "service": {"code": "billing-svc", "name": "billing-svc"}, "dynamic": true},
     // A server that needs the caller's own token (forwardCallerToken / oauth2)
     // is not queried: it reports "authRequired" instead of a tool list.
-    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true, "error": "authentication required", "errorDetails": "this server needs the caller's own token, which is valid for this server only and is not forwarded from /mcp/list; list its tools with tools/list on /mcp/internal-tools using a token for this server"},
+    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true, "error": "authentication required", "errorDetails": "this server needs the caller's own token, which is valid for this server only and is not forwarded from the full /mcp/list; list its tools with GET /mcp/list?tools=true&server=internal-tools (Authorization: Bearer with a token for this server), or with tools/list on /mcp/internal-tools"},
     // A backend that failed to connect still lists (with "error" instead of
     // "tools") rather than dropping out of the response.
     {"name": "crm", "description": "CRM MCP backend", "service": {"code": "crm", "name": "crm"}, "error": "connect: dial tcp: connection refused"}

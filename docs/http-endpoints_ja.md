@@ -9,7 +9,7 @@ Manifold が公開する HTTP エンドポイントの一覧です。
 | メソッド | パス                 | 説明                                     |
 | -------- | -------------------- | ---------------------------------------- |
 | `POST`   | `/mcp/{server_name}` | MCP リクエスト（Streamable HTTP）。`{server_name}` は `mcpServers` または `agents` のエントリ |
-| `GET`    | `/mcp/list`          | 登録済みサーバーの一覧（名前・説明・サービス）取得。`?tools=true` でツール一覧も取得（[ポリシー作成用のツール一覧](authorization_ja.md#ポリシー作成用のツール一覧)参照）。呼び出し元の認証が要るサーバーは問い合わせず `authRequired: true`（と `error` / `errorDetails`）を返す |
+| `GET`    | `/mcp/list`          | 登録済みサーバーの一覧（名前・説明・サービス）取得。`?tools=true` でツール一覧も取得（[ポリシー作成用のツール一覧](authorization_ja.md#ポリシー作成用のツール一覧)参照）。呼び出し元の認証が要るサーバーは問い合わせず `authRequired: true`（と `error` / `errorDetails`）を返す。`&server=<name>` でそのサーバーの項目だけを返し、呼び出し元の `Authorization: Bearer` をそのサーバーにだけ使う（存在しない名前は `404`、`auth.jwt` があるサーバーでトークンが無い・不正なら `401`） |
 
 ## OAuth 2.1
 
