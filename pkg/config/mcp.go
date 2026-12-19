@@ -641,6 +641,16 @@ func (s *Server) IsMCPBackend() bool {
 		s.Transport != MCPTransportReverse && s.Transport != MCPTransportA2A
 }
 
+// RequiresCallerAuth は、このサーバーへ問い合わせるのに呼び出し元自身のトークンが要るかを返す。
+// MCP バックエンド（http）で forwardCallerToken か oauth2 が有効なとき真になる。
+// oauth2 は OAuth 自動検出で実行時に後付けされうるので、結果は呼び出し時点の値を反映する。
+// 呼び出し元のトークンは 1 つのサーバー向けなので、複数サーバーを横断する処理
+// （/mcp/list など）からは転送できず、そうした処理はこのサーバーを問い合わせない。
+func (s *Server) RequiresCallerAuth() bool {
+	return s.IsMCPBackend() && s.Transport == MCPTransportHTTP &&
+		(s.ForwardCallerToken || s.OAuth2 != nil)
+}
+
 // HasNonOAuth2BackendAuth は上流への認証として oauth2 以外（authValue / tokenExchange /
 // googleServiceAccount / forwardCallerToken）が設定されているかを返す。これらと oauth2 は
 // 排他なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。

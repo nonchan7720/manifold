@@ -46,7 +46,9 @@ type mcpServerEntry struct {
 	Service     mcpServiceEntry `json:"service"`
 	Tools       *[]mcpToolEntry `json:"tools,omitempty"`
 	Dynamic     bool            `json:"dynamic,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	// AuthRequired は、呼び出し元の認証が要るため一覧では問い合わせなかったサーバー。
+	AuthRequired bool   `json:"authRequired,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 type MCPHandler struct {
@@ -97,18 +99,25 @@ func (h *MCPHandler) allowToolCatalog(ctx context.Context, r *http.Request) bool
 	return allowed
 }
 
-// toolCatalogFields resolves the tools/dynamic/error portion of srv's
-// listing entry. Reverse-transport servers have no catalog until a browser
-// connects, so they're reported as dynamic instead of queried.
+// toolCatalogFields resolves the tools/dynamic/authRequired/error portion of
+// srv's listing entry. Reverse-transport servers have no catalog until a
+// browser connects, so they're reported as dynamic instead of queried.
+// Servers that need the caller's own token (forwardCallerToken / oauth2) are
+// reported as authRequired instead of queried: /mcp/list passes no JWT
+// middleware and spans many servers, and one caller token is only valid for
+// one server, so it must never be forwarded to every backend.
 func (h *MCPHandler) toolCatalogFields(
 	ctx context.Context, srv *config.Server,
-) (tools *[]mcpToolEntry, dynamic bool, errMsg string) {
+) (tools *[]mcpToolEntry, dynamic, authRequired bool, errMsg string) {
 	if srv.IsReverseBackend() {
-		return nil, true, ""
+		return nil, true, false, ""
+	}
+	if srv.RequiresCallerAuth() {
+		return nil, false, true, ""
 	}
 	infos, err := h.catalog.ToolCatalog(ctx, srv.Name)
 	if err != nil {
-		return nil, false, err.Error()
+		return nil, false, false, err.Error()
 	}
 	entries := make([]mcpToolEntry, len(infos))
 	for i, info := range infos {
@@ -118,7 +127,7 @@ func (h *MCPHandler) toolCatalogFields(
 			Description: info.Description,
 		}
 	}
-	return &entries, false, ""
+	return &entries, false, false, ""
 }
 
 func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +156,10 @@ func (h *MCPHandler) MCPList(w http.ResponseWriter, r *http.Request) {
 			Service:     mcpServiceEntry{Code: srv.ServiceCode(), Name: srv.ServiceName()},
 		}
 		if includeTools {
-			entry.Tools, entry.Dynamic, entry.Error = h.toolCatalogFields(ctx, srv)
+			entry.Tools, entry.Dynamic, entry.AuthRequired, entry.Error = h.toolCatalogFields(
+				ctx,
+				srv,
+			)
 		}
 		resp.MCP[idx] = entry
 	}

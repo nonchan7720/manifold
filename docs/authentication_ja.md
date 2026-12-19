@@ -157,6 +157,7 @@ mcpServers:
 - `oauth2` と違い、トークンが空でもゲートウェイは `401` を返しません。`Authorization` を付けず（`headers` にあればその値で）送り、バックエンドに判断させます。
 - `authValue`・`oauth2`・`tokenExchange`・`googleServiceAccount` とは併用できません。呼び出し元が自前のトークンを持ち込むため、このサーバーでは上流 OAuth の自動検出も行いません。
 - Manifold はこのサーバーの認可サーバーになりません。`/.well-known/oauth-protected-resource/mcp/<name>` は `authorization_servers` を返さず（`auth.jwt` があればその `issuer` を載せます）、`/.well-known/oauth-authorization-server/mcp/<name>` と `/<name>/auth/login`・`/<name>/auth/token`・`/<name>/auth/clients`・`/<name>/auth/callback` は `404` を返します。クライアントはバックエンド自身の認可サーバーからトークンを取得してください。
+- `GET /mcp/list?tools=true` はこのサーバーを問い合わせず `authRequired: true` を返します。呼び出し元のトークンはこのサーバー向けで他のバックエンドへ送れないためです。ツールは、このサーバー用のトークンで `/mcp/<name>` の `tools/list` から取得してください。
 - 既存の OAuth サーバーを同じ名前のまま `forwardCallerToken` に切り替えると、切り替え前に始めたログインは完了できません。発行済みの認可コードとリフレッシュトークンも、`/token` で `invalid_grant`（`400`）として拒否されます。`/callback` も、上流とのやり取りをせずに拒否します。上流側の旧グラントの失効が必要なら、上流で行ってください。
 - `/mcp/<name>` へのリクエストに返す `401` の `WWW-Authenticate` では、`resource_metadata` の URL がサーバー別（`/.well-known/oauth-protected-resource/mcp/<name>`）になります。
 - `url` がループバック以外の `http://` のときは、呼び出し元のトークンが平文で流れるため、起動時に警告をログへ出します。起動は止めません。

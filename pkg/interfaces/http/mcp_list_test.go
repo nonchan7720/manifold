@@ -18,9 +18,12 @@ import (
 type fakeToolCatalog struct {
 	infos map[string][]mcpsrv.ToolInfo
 	errs  map[string]error
+	// called records the server names ToolCatalog was invoked for.
+	called []string
 }
 
 func (f *fakeToolCatalog) ToolCatalog(_ context.Context, name string) ([]mcpsrv.ToolInfo, error) {
+	f.called = append(f.called, name)
 	if err, ok := f.errs[name]; ok {
 		return nil, err
 	}
@@ -90,6 +93,8 @@ type mcpListEntry struct {
 	Tools   json.RawMessage `json:"tools"`
 	Dynamic bool            `json:"dynamic"`
 	Error   string          `json:"error"`
+
+	AuthRequired bool `json:"authRequired"`
 }
 
 func decodeMCPList(t *testing.T, rec *httptest.ResponseRecorder) []mcpListEntry {
@@ -441,4 +446,44 @@ func TestMCPList_ToolsQuery_AuthzEnabled_BypassHeaderNotExactlyTrue_StillRequire
 
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Equal(t, 1, decider.calls)
+}
+
+func TestMCPList_ToolsQuery_CallerAuthServers_AreNotQueriedAndMarkAuthRequired(t *testing.T) {
+	servers := testMCPListServers()
+	servers["fwd"] = &config.Server{
+		Name: "fwd", Description: "forward", Transport: config.MCPTransportHTTP,
+		URL: "http://fwd.example.com/mcp", ForwardCallerToken: true,
+	}
+	servers["oauth"] = &config.Server{
+		Name: "oauth", Description: "oauth", Transport: config.MCPTransportHTTP,
+		URL: "http://oauth.example.com/mcp", OAuth2: &config.OAuth2{ClientID: "id"},
+	}
+	catalog := &fakeToolCatalog{}
+	h := NewMCPHandler(servers, catalog, config.AuthzConfig{}, nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/list?tools=true", nil)
+	rec := httptest.NewRecorder()
+
+	h.MCPList(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	entries := decodeMCPList(t, rec)
+	for _, name := range []string{"fwd", "oauth"} {
+		e := findMCPListEntry(t, entries, name)
+		require.True(t, e.AuthRequired, name)
+		require.Nil(t, e.Tools, name)
+		require.Empty(t, e.Error, name)
+		require.False(t, e.Dynamic, name)
+		require.NotContains(t, catalog.called, name)
+	}
+
+	// A plain http backend is still queried and is not marked authRequired.
+	backend := findMCPListEntry(t, entries, "backend")
+	require.False(t, backend.AuthRequired)
+	require.NotNil(t, backend.Tools)
+	require.Contains(t, catalog.called, "backend")
+
+	// reverse stays dynamic.
+	reverse := findMCPListEntry(t, entries, "reverse")
+	require.True(t, reverse.Dynamic)
+	require.False(t, reverse.AuthRequired)
 }

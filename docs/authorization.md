@@ -239,6 +239,8 @@ Writing a policy requires knowing every `<server>/<tool>` pair that exists, but 
 - When `authz.enabled` is `false`, it's open to anyone.
 - When `true`, it queries `decisionPath.catalog` the same way `tools/call` queries `decisionPath.call`. The caller is identified by `headers.userID` / `headers.userGroups`. A missing identity, a policy deny, or a Decider error all answer `403 {"error": "forbidden"}`, without ever falling back to a static allowlist.
 
+Servers that need the caller's own token (`forwardCallerToken: true`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` with no `tools` or `error`. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `tools/list` on `/mcp/<name>`, using that server's own token.
+
 ```jsonc
 {
   "mcp": [
@@ -254,6 +256,9 @@ Writing a policy requires knowing every `<server>/<tool>` pair that exists, but 
     // A WebMCP reverse server's tools only exist per-browser-connection, so
     // it reports "dynamic" instead of a tool list.
     {"name": "billing-svc", "description": "browser app", "service": {"code": "billing-svc", "name": "billing-svc"}, "dynamic": true},
+    // A server that needs the caller's own token (forwardCallerToken / oauth2)
+    // is not queried: it reports "authRequired" instead of a tool list.
+    {"name": "internal-tools", "description": "Bearer backend", "service": {"code": "internal-tools", "name": "internal-tools"}, "authRequired": true},
     // A backend that failed to connect still lists (with "error" instead of
     // "tools") rather than dropping out of the response.
     {"name": "crm", "description": "CRM MCP backend", "service": {"code": "crm", "name": "crm"}, "error": "connect: dial tcp: connection refused"}
