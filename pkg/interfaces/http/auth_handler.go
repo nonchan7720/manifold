@@ -47,7 +47,12 @@ type AuthSession struct {
 	OAuth2Scopes       []string `json:"oauth2_scopes,omitempty"`
 	// 上流認可サーバーへのリクエストで使用した PKCE code_verifier
 	UpstreamCodeVerifier string `json:"upstream_code_verifier,omitempty"`
-	MCPServerName        string `json:"mcp_server_name"`
+	// UpstreamRedirectURI は認可開始時に上流へ渡したコールバック URI。トークン交換では
+	// redirect_uri が完全一致でなければならないので、コールバックを受けた Pod で作り直さず
+	// これを使う（gateway.publicURL が Pod ごとに違う切り替え中でも一致させるため）。
+	// この項目を持たない旧バージョンのセッションでは、従来どおりリクエストから作る。
+	UpstreamRedirectURI string `json:"upstream_redirect_uri,omitempty"`
+	MCPServerName       string `json:"mcp_server_name"`
 }
 
 // AuthCodeData 認証コードとトークンの交換に関するデータを保持。
@@ -102,6 +107,17 @@ type AuthHandler struct {
 	// 既定は client.StrictHTTPClient()（環境変数で private IP 制限を緩和できない）。
 	cimdHTTPClient *http.Client
 	cimd           config.CIMDConfig
+	// publicURL は gateway.publicURL（末尾 "/" 無し）。空でなければ getBaseURL が
+	// リクエストの Host / X-Forwarded-Proto の代わりに返す。
+	publicURL string
+}
+
+// WithPublicURL は外向きのベース URL（gateway.publicURL）を固定する。空なら従来どおり
+// リクエストの Host / X-Forwarded-Proto から作る。
+func WithPublicURL(publicURL string) AuthHandlerOption {
+	return func(h *AuthHandler) {
+		h.publicURL = strings.TrimRight(publicURL, "/")
+	}
 }
 
 type AuthHandlerOption func(h *AuthHandler)
@@ -671,6 +687,7 @@ func (h *AuthHandler) startUpstreamAuthorization(
 
 	baseURL := h.getBaseURL(r)
 	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
+	session.UpstreamRedirectURI = callbackURL
 
 	sessionJSON, _ := json.Marshal(session)
 	if err = h.store.Set(
@@ -802,8 +819,12 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 
-	baseURL := h.getBaseURL(r)
-	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
+	// 認可開始時に上流へ渡したコールバック URI を使う（redirect_uri は完全一致が必要）。
+	// 旧バージョンが保存したセッションには無いので、そのときだけリクエストから作る。
+	callbackURL := session.UpstreamRedirectURI
+	if callbackURL == "" {
+		callbackURL = fmt.Sprintf("%s/%s/auth/callback", h.getBaseURL(r), srv.Name)
+	}
 
 	// Exchange code with upstream OAuth2 server
 	upstreamToken, err := h.exchangeUpstreamToken(ctx, session, code, callbackURL)
@@ -1227,6 +1248,10 @@ func describeRegistrationUnsupported(srv *config.Server) string {
 }
 
 func (h *AuthHandler) getBaseURL(r *http.Request) string {
+	// 固定の外向き URL があれば、攻撃者が送れる Host / X-Forwarded-Proto は見ない。
+	if h.publicURL != "" {
+		return h.publicURL
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"

@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
+	"strings"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/nonchan7720/manifold/pkg/internal/telemetry"
@@ -161,6 +163,60 @@ type Gateway struct {
 	// MaxRequestBodySize は /mcp/{server} のリクエスト本文の上限（バイト）。
 	// 0（未設定）は無制限。
 	MaxRequestBodySize int64 `mapstructure:"maxRequestBodySize"`
+	// PublicURL はゲートウェイの外向きのベース URL（例: https://mcp.example.com）。
+	// 指定すると、コールバック URI・認可サーバーのメタデータの issuer と各エンドポイント・
+	// protected resource metadata・401 の resource_metadata は、リクエストの Host /
+	// X-Forwarded-Proto ではなくこの値から作る。未指定なら従来どおりリクエストから作る。
+	PublicURL string `mapstructure:"publicURL"`
+}
+
+// PublicBaseURL は PublicURL から末尾の "/" を除いた値を返す。未指定なら空文字。
+// スキームとホストは小文字にそろえる（URL パーサーは大文字のスキームも受け付けるが、
+// issuer と authorization_servers は完全一致で照合されるため、表記を 1 つに固定する）。
+func (c Gateway) PublicBaseURL() string {
+	if c.PublicURL == "" {
+		return ""
+	}
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || u.Host == "" {
+		// 検証を通った値ではここに来ない。念のため従来どおりの値を返す。
+		return strings.TrimRight(c.PublicURL, "/")
+	}
+	// 文字列連結ではなく URL.String() で組み立てる。u.Host はデコード済みなので、連結すると
+	// IPv6 のゾーン（[fe80::1%25eth0]）が再解析できない形になり、非 ASCII のホストは
+	// authorization_servers 側（URL.String() 経由）とだけエスケープの有無が食い違う。
+	return (&url.URL{Scheme: strings.ToLower(u.Scheme), Host: strings.ToLower(u.Host)}).String()
+}
+
+// validatePublicURL は gateway.publicURL を検証する。空は未指定として許可する。
+func validatePublicURL(value any) error {
+	v, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("must be string type")
+	}
+	if v == "" {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return fmt.Errorf("must be a valid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" || u.Opaque != "" {
+		return fmt.Errorf("must be an absolute http or https URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("must not contain user info")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(v, "#") {
+		return fmt.Errorf("must not contain a query or fragment")
+	}
+	// 末尾の "/" だけを許す。EscapedPath で見るのは、%2F のようにエンコードされた "/" を
+	// パスとして拒否するため（u.Path ではデコード後の "//" になり、Trim で消えてしまう）。
+	if p := u.EscapedPath(); p != "" && p != "/" {
+		return fmt.Errorf("must not contain a path (sub-path deployments are not supported)")
+	}
+	return nil
 }
 
 func (c Gateway) ValidateWithContext(ctx context.Context) error {
@@ -188,6 +244,7 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Shutdown),
 		validation.Field(&c.Timeouts),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
+		validation.Field(&c.PublicURL, validation.By(validatePublicURL)),
 	)
 }
 

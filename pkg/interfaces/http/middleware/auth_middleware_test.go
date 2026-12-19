@@ -169,7 +169,61 @@ func TestProtectedResourceMetadataURL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.path, nil)
 			req.Host = "gateway.example.com"
-			require.Equal(t, tt.want, ProtectedResourceMetadataURL(req))
+			require.Equal(t, tt.want, ProtectedResourceMetadataURL(req, ""))
 		})
 	}
+}
+
+func TestProtectedResourceMetadataURL_PublicURL(t *testing.T) {
+	tests := []struct {
+		name      string
+		publicURL string
+		path      string
+		want      string
+	}{
+		{
+			"public url", "https://mcp.example.com", "/mcp/foo",
+			"https://mcp.example.com/.well-known/oauth-protected-resource/mcp/foo",
+		},
+		{
+			"trailing slash", "https://mcp.example.com/", "/other",
+			"https://mcp.example.com/.well-known/oauth-protected-resource",
+		},
+		{
+			"unset uses request", "", "/mcp/foo",
+			"http://evil.example.net/.well-known/oauth-protected-resource/mcp/foo",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.path, nil)
+			req.Host = "evil.example.net"
+			req.Header.Set("X-Forwarded-Proto", "http")
+			require.Equal(t, tt.want, ProtectedResourceMetadataURL(req, tt.publicURL))
+		})
+	}
+}
+
+func TestJWT_WithPublicURL_ResourceMetadataIgnoresForgedHost(t *testing.T) {
+	servers := config.Servers{
+		"test": &config.Server{OAuth2: &config.OAuth2{ClientID: "client1"}},
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/{server_name}",
+		JWT(servers, "server_name", WithJWTPublicURL("https://mcp.example.com"))(next))
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/test", nil)
+	req.Host = "evil.example.net"
+	req.Header.Set("X-Forwarded-Proto", "http")
+	rw := httptest.NewRecorder()
+	mux.ServeHTTP(rw, req)
+	require.Equal(t, http.StatusUnauthorized, rw.Code)
+	require.Equal(
+		t,
+		`Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp/test"`,
+		rw.Header().Get("WWW-Authenticate"),
+	)
 }

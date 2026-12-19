@@ -266,7 +266,16 @@ func newTestMCPAuthMux(
 	mux := http.NewServeMux()
 	mux.Handle(
 		"/mcp/{server_name}",
-		mcpAuthMiddleware(servers, reverseGateway, edgeCfg, identityResolvers, "server_name")(next),
+		mcpAuthMiddleware(
+			servers,
+			reverseGateway,
+			edgeCfg,
+			identityResolvers,
+			"server_name",
+			"",
+		)(
+			next,
+		),
 	)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -631,7 +640,7 @@ func TestMCPAuthMiddleware_RemotePairing_RoutesEachUserToTheirOwnBinding(t *test
 	mux := http.NewServeMux()
 	mux.Handle(
 		"/mcp/{server_name}",
-		mcpAuthMiddleware(servers, gateway, edgeCfg, resolvers, "server_name")(next),
+		mcpAuthMiddleware(servers, gateway, edgeCfg, resolvers, "server_name", "")(next),
 	)
 	httpSrv := httptest.NewServer(mux)
 	t.Cleanup(httpSrv.Close)
@@ -1464,4 +1473,34 @@ func TestNewMCPHandler_ServerQuery_ForwardsCallerBearerToBackend(t *testing.T) {
 	// 全件一覧ではトークンを転送せず authRequired になる。
 	e = list("/mcp/list?tools=true", "caller-token")
 	require.Equal(t, true, e["authRequired"])
+}
+
+func TestWriteIdentityError_ResourceMetadataUsesPublicURL(t *testing.T) {
+	tests := []struct {
+		name      string
+		publicURL string
+		want      string
+	}{
+		{
+			"public url",
+			"https://mcp.example.com",
+			`Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp/app1"`,
+		},
+		{
+			"unset (regression)",
+			"",
+			`Bearer resource_metadata="http://evil.example.net/.well-known/oauth-protected-resource/mcp/app1"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/app1", nil)
+			req.Host = "evil.example.net"
+			req.Header.Set("X-Forwarded-Proto", "http")
+			rw := httptest.NewRecorder()
+			writeIdentityError(rw, req, identity.ErrUnauthenticated, tt.publicURL)
+			require.Equal(t, http.StatusUnauthorized, rw.Code)
+			require.Equal(t, tt.want, rw.Header().Get("WWW-Authenticate"))
+		})
+	}
 }

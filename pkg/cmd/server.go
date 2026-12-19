@@ -156,14 +156,14 @@ func identityKeyFromReverseServer(
 // unreachable, 500 for anything else (a wiring bug, since config validation
 // should make every other case unreachable). Every case is logged since none
 // of them carry through to the response body beyond the short error code.
-func writeIdentityError(w http.ResponseWriter, r *http.Request, err error) {
+func writeIdentityError(w http.ResponseWriter, r *http.Request, err error, publicURL string) {
 	status, code := http.StatusInternalServerError, "internal_error"
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
 		w.Header().Set("WWW-Authenticate", fmt.Sprintf(
 			`Bearer resource_metadata="%s"`,
-			middleware.ProtectedResourceMetadataURL(r),
+			middleware.ProtectedResourceMetadataURL(r, publicURL),
 		))
 	case errors.Is(err, identity.ErrUnavailable):
 		status, code = http.StatusServiceUnavailable, "identity_unavailable"
@@ -190,8 +190,10 @@ func mcpAuthMiddleware(
 	edgeCfg config.EdgeConfig,
 	identityResolvers map[string]identity.Resolver,
 	pathValueName string,
+	publicURL string,
 	jwtOpts ...middleware.JWTOption,
 ) func(http.Handler) http.Handler {
+	jwtOpts = append([]middleware.JWTOption{middleware.WithJWTPublicURL(publicURL)}, jwtOpts...)
 	jwt := middleware.JWT(servers, pathValueName, jwtOpts...)
 	return func(next http.Handler) http.Handler {
 		withJWT := jwt(next)
@@ -207,7 +209,7 @@ func mcpAuthMiddleware(
 				r.Context(), srv, edgeCfg, identityResolvers, r,
 			)
 			if err != nil {
-				writeIdentityError(w, r, err)
+				writeIdentityError(w, r, err, publicURL)
 				return
 			}
 			ctx := domainedge.WithIdentityKey(r.Context(), identityKey)
@@ -248,6 +250,7 @@ func newAuthHandler(cfg *config.Config, storeClient store.Client) *httphandler.A
 		cfg.MCPServer,
 		httphandler.WithEncryptKeyByBase64(cfg.Gateway.EncryptKey),
 		httphandler.WithCIMD(cfg.OAuth.CIMD),
+		httphandler.WithPublicURL(cfg.Gateway.PublicBaseURL()),
 	)
 }
 
@@ -463,6 +466,7 @@ func runGatewayServer(ctx context.Context) error {
 	mcpHandler := httphandler.NewMCPHandler(
 		globalConfig.MCPServer, mcpSrv, globalConfig.Authz.WithDefaults(), authzDecider,
 		httphandler.WithMCPTokenVerifiers(tokenVerifiers),
+		httphandler.WithMCPPublicURL(globalConfig.Gateway.PublicBaseURL()),
 	)
 
 	edgeCfg := globalConfig.Gateway.Edge.WithDefaults()
@@ -510,6 +514,7 @@ func runGatewayServer(ctx context.Context) error {
 		middleware.MaxBodyBytes(globalConfig.Gateway.MaxRequestBodySize)(
 			mcpAuthMiddleware(
 				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, pathServerName,
+				globalConfig.Gateway.PublicBaseURL(),
 				middleware.WithTokenVerifiers(tokenVerifiers),
 			)(mcpHTTPSrv),
 		),

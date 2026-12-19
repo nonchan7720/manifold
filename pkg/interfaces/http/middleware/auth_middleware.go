@@ -25,6 +25,15 @@ type JWTOption func(*jwtOptions)
 
 type jwtOptions struct {
 	verifiers map[string]TokenVerifier
+	publicURL string
+}
+
+// WithJWTPublicURL は 401 の resource_metadata を、リクエストの Host /
+// X-Forwarded-Proto ではなく gateway.publicURL から作るようにする。空なら従来どおり。
+func WithJWTPublicURL(publicURL string) JWTOption {
+	return func(o *jwtOptions) {
+		o.publicURL = publicURL
+	}
 }
 
 // WithTokenVerifiers makes JWT verify the Bearer token of the servers named in
@@ -64,7 +73,7 @@ func JWT(
 			}
 			tokenStr := ExtractBearerToken(r)
 			if tokenStr == "" {
-				unauthorized(w, r)
+				unauthorized(w, r, o.publicURL)
 				return
 			}
 			if verifier, ok := o.verifiers[srvName]; ok {
@@ -72,7 +81,7 @@ func JWT(
 				if err != nil {
 					slog.WarnContext(ctx, "JWT: downstream token verification failed",
 						slog.String("server", srvName), slog.String("error", err.Error()))
-					unauthorized(w, r)
+					unauthorized(w, r, o.publicURL)
 					return
 				}
 				ctx = contexts.ToTokenClaims(ctx, claims)
@@ -84,27 +93,34 @@ func JWT(
 	}
 }
 
-func unauthorized(w http.ResponseWriter, r *http.Request) {
+func unauthorized(w http.ResponseWriter, r *http.Request, publicURL string) {
 	w.Header().Set("WWW-Authenticate", fmt.Sprintf(
 		`Bearer resource_metadata="%s"`,
-		ProtectedResourceMetadataURL(r),
+		ProtectedResourceMetadataURL(r, publicURL),
 	))
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
 }
 
 // ProtectedResourceMetadataURL builds the RFC 9728 resource metadata URL for
 // r's host/scheme, used as the WWW-Authenticate challenge's
-// resource_metadata parameter (RFC 6750) on a 401.
-func ProtectedResourceMetadataURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+// resource_metadata parameter (RFC 6750) on a 401. publicURL（gateway.publicURL）が
+// 空でなければ、Host / X-Forwarded-Proto の代わりにそれを使う。
+func ProtectedResourceMetadataURL(r *http.Request, publicURL string) string {
+	var origin string
+	if publicURL != "" {
+		origin = strings.TrimRight(publicURL, "/")
+	} else {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		// リバプロがいる場合
+		if forwardedProto := r.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
+			scheme = forwardedProto
+		}
+		origin = fmt.Sprintf("%s://%s", scheme, r.Host)
 	}
-	// リバプロがいる場合
-	if forwardedProto := r.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
-		scheme = forwardedProto
-	}
-	base := fmt.Sprintf("%s://%s/.well-known/oauth-protected-resource", scheme, r.Host)
+	base := origin + "/.well-known/oauth-protected-resource"
 	// 登録されているルートは /.well-known/oauth-protected-resource/mcp/{name} だけなので、
 	// /mcp/<name>[/...] のリクエストにはサーバー別の URL を案内する。
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/mcp/"); ok {

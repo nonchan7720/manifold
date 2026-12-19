@@ -69,6 +69,13 @@ type MCPHandler struct {
 	// verifiers は auth.jwt を持つサーバーのトークン検証器（サーバー名がキー）。
 	// server 指定の一覧でだけ使う。
 	verifiers map[string]middleware.TokenVerifier
+	// publicURL は gateway.publicURL。401 の resource_metadata に使う。
+	publicURL string
+}
+
+// WithMCPPublicURL は 401 の resource_metadata を gateway.publicURL から作るようにする。
+func WithMCPPublicURL(publicURL string) MCPHandlerOption {
+	return func(h *MCPHandler) { h.publicURL = publicURL }
 }
 
 // MCPHandlerOption は NewMCPHandler の任意設定。
@@ -270,14 +277,14 @@ func (h *MCPHandler) withCallerToken(
 	if token == "" {
 		slog.InfoContext(ctx, "MCPList: bearer token required",
 			slog.String("server", name))
-		writeListUnauthorized(w, r, name)
+		writeListUnauthorized(w, r, name, h.publicURL)
 		return ctx, false
 	}
 	claims, err := verifier.Verify(ctx, token)
 	if err != nil {
 		slog.WarnContext(ctx, "MCPList: caller token verification failed",
 			slog.String("server", name), slog.String("error", err.Error()))
-		writeListUnauthorized(w, r, name)
+		writeListUnauthorized(w, r, name, h.publicURL)
 		return ctx, false
 	}
 	ctx = contexts.ToTokenClaims(ctx, claims)
@@ -286,13 +293,15 @@ func (h *MCPHandler) withCallerToken(
 
 // writeListUnauthorized は 401 を返す。WWW-Authenticate は /mcp/<name> と同じ
 // protected resource metadata を案内する。
-func writeListUnauthorized(w http.ResponseWriter, r *http.Request, name string) {
+func writeListUnauthorized(
+	w http.ResponseWriter, r *http.Request, name, publicURL string,
+) {
 	pr := r.Clone(r.Context())
 	u := *r.URL
 	u.Path = "/mcp/" + url.PathEscape(name)
 	pr.URL = &u
 	w.Header().Set("WWW-Authenticate", fmt.Sprintf(
-		`Bearer resource_metadata="%s"`, middleware.ProtectedResourceMetadataURL(pr)))
+		`Bearer resource_metadata="%s"`, middleware.ProtectedResourceMetadataURL(pr, publicURL)))
 	writeListError(w, http.StatusUnauthorized, "unauthorized")
 }
 

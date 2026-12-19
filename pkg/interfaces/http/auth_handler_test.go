@@ -3535,3 +3535,99 @@ func TestCallbackEndpoint_RejectedAfterSwitchToForwardCallerToken(t *testing.T) 
 		require.False(t, strings.Contains(k, authCodeKeyPrefix), "no auth code should be issued")
 	}
 }
+
+// --- CallbackEndpoint: トークン交換の redirect_uri は、認可開始時にセッションへ保存した値を使う ---
+// gateway.publicURL が Pod ごとに違う切り替え中に別の Pod へ戻っても、上流の完全一致検証に
+// 通るようにするため。保存値が無い旧バージョンのセッションは、従来どおりリクエストから作る。
+func TestCallbackEndpoint_UsesStoredUpstreamRedirectURI(t *testing.T) {
+	tests := []struct {
+		name        string
+		stored      string
+		publicURL   string
+		wantRedirct string
+	}{
+		{
+			name:        "stored value wins over this pod's publicURL",
+			stored:      "https://old.example.com/myserver/auth/callback",
+			publicURL:   "https://new.example.com",
+			wantRedirct: "https://old.example.com/myserver/auth/callback",
+		},
+		{
+			name:        "session without the field falls back to the request",
+			stored:      "",
+			publicURL:   "",
+			wantRedirct: "http://gateway.example.com/myserver/auth/callback",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotRedirect string
+			tokenSrv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					require.NoError(t, r.ParseForm())
+					gotRedirect = r.FormValue("redirect_uri")
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token": "upstream-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   3600,
+					})
+				}),
+			)
+			defer tokenSrv.Close()
+
+			session := AuthSession{
+				ClientID:             "client1",
+				RedirectURI:          "http://localhost:3000/callback",
+				State:                "mystate",
+				CodeChallenge:        "challenge",
+				CodeChallengeMethod:  "S256",
+				OAuth2ClientID:       "upstream-client",
+				OAuth2TokenURL:       tokenSrv.URL + "/token",
+				UpstreamCodeVerifier: "verifier",
+				UpstreamRedirectURI:  tt.stored,
+				MCPServerName:        "myserver",
+			}
+			sessionJSON, _ := json.Marshal(session)
+			st := newMockStore(map[string]string{"auth_session:mystate": string(sessionJSON)})
+			h := NewAuthHandler(st, config.Servers{},
+				WithEncryptKey(make([]byte, 32)), WithPublicURL(tt.publicURL))
+			h.httpClient = http.DefaultClient
+			srv := &config.Server{
+				Name: "myserver",
+				OAuth2: &config.OAuth2{
+					ClientID: "upstream-client",
+					TokenURL: tokenSrv.URL + "/token",
+				},
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				"/myserver/auth/callback?state=mystate&code=upstream-code", nil)
+			req.Host = "gateway.example.com"
+			rw := httptest.NewRecorder()
+
+			h.CallbackEndpoint(rw, req, srv)
+
+			require.Equal(t, http.StatusFound, rw.Code, rw.Body.String())
+			require.Equal(t, tt.wantRedirct, gotRedirect)
+		})
+	}
+}
+
+// --- LoginEndpoint: 上流へ渡したコールバック URI をセッションに保存する ---
+func TestLoginEndpoint_StoresUpstreamRedirectURI(t *testing.T) {
+	h, st := newMappedLoginHandler(t)
+	srv := mappedLoginServer(&config.OAuth2{
+		ClientID: "shared",
+		AuthURL:  "https://auth.example.com/auth",
+		TokenURL: "https://auth.example.com/token",
+	})
+	rw := httptest.NewRecorder()
+
+	h.LoginEndpoint(rw, mappedLoginRequest(t), srv)
+
+	require.Equal(t, http.StatusFound, rw.Code, rw.Body.String())
+	sent := upstreamAuthQuery(t, rw).Get("redirect_uri")
+	require.Equal(t, "http://gateway.example.com/myserver/auth/callback", sent)
+	require.Equal(t, sent, storedAuthSession(t, st).UpstreamRedirectURI)
+}
