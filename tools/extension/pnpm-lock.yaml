@@ -14,11 +14,11 @@ importers:
   .:
     dependencies:
       '@mcp-b/transports':
-        specifier: 7.0.0
-        version: 7.0.0
+        specifier: 7.1.2
+        version: 7.1.2
       '@mcp-b/webmcp-ts-sdk':
-        specifier: 7.0.0
-        version: 7.0.0
+        specifier: 7.1.2
+        version: 7.1.2
       uuid:
         specifier: 14.0.3
         version: 14.0.3
@@ -40,7 +40,7 @@ importers:
         version: 4.5.1(@types/node@26.6.11)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@26.6.11)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.11)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.11)(yaml@2.9.1))
 
 packages:
 
@@ -88,25 +88,29 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@mcp-b/transports@7.0.0':
-    resolution: {integrity: sha512-8oB+sefNlro/CWv6mTOiRh1iLBRgxtvnhDxAlrprtNMSB9G7FMs83AbcXzQa6vwDPbooFH3oopuD/OMuvHC4vg==}
+  '@mcp-b/transports@7.1.2':
+    resolution: {integrity: sha512-QGl+8DUMOKsML0GF1O/1t8PCgdjpQTV8I/z4jAOyfm3BT8wUAm/vkf10YUqPA1/OGdg5h9YdEMW5BAKfQFaNYA==}
     engines: {node: '>=20'}
 
-  '@mcp-b/webmcp-polyfill@7.0.0':
-    resolution: {integrity: sha512-Qin86+8L22KVrJSOce614PWqSWWfCvdoKjAr98bL91i2pizuhUfbLMrc3r4kljHtPoTwxrBOm1S2bmBgO2X+Uw==}
+  '@mcp-b/webmcp-polyfill@7.1.2':
+    resolution: {integrity: sha512-cvBOIN3zBG0tLL4NPFgAQLjUrT98mUTa3fpdxRmdvIpzdp3+WIsFzK1Q+Da0V1B9nAhBJxHJnq26iREUA1g3MQ==}
     engines: {node: '>=20'}
 
-  '@mcp-b/webmcp-ts-sdk@7.0.0':
-    resolution: {integrity: sha512-NnXYbUFYFeWO8WcxKaSwbhTKgl9c7x6fGNUtpeVKjnjyM/p/0ZFmMs0PJf6VOj1LozZ8g6M+cgZQG2hIyC8g9g==}
+  '@mcp-b/webmcp-ts-sdk@7.1.2':
+    resolution: {integrity: sha512-MDqM1VmjYKfXofGJ53G+lWAmGPdyllZpkGYkJMl4RaWj+gtM5EdEFGF2n+pWXne6rhg/E/jkS/5AjYnaSUFj6A==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/core@2.4.0':
-    resolution: {integrity: sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q==}
+  '@modelcontextprotocol/core@2.5.0':
+    resolution: {integrity: sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/server@2.4.0':
-    resolution: {integrity: sha512-rgR9yxSaAJ+bcsi/XroT/S2AfPiIWloXAnrdfYSCms9ivVju0ishu/wW0J21Ho6+ZOR1r7RyeRbjiRuF87ix5Q==}
+  '@modelcontextprotocol/server@2.5.0':
+    resolution: {integrity: sha512-+dFfxiExDbgLF9rvHgEHbgXUwtl2aGjHNcnPZpnlakm8CSqGj6a47tOJhHAvyk2dwiwZurvtszEtmfrfn3iI5g==}
     engines: {node: '>=20'}
+
+  '@opentelemetry/api@1.9.1':
+    resolution: {integrity: sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q==}
+    engines: {node: '>=8.0.0'}
 
   '@oxc-project/types@0.161.0':
     resolution: {integrity: sha512-9vJdwWhmlmA/bqykS4fdREI7aDvCjoYucXAB8ARsIZWFLx/1NeNXhTPgQab6ZuDp99exJXBlY1mY/oJf7rXYqg==}
@@ -385,8 +389,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@w3c/webmcp-polyfill@0.2.0':
-    resolution: {integrity: sha512-L1ZbvOuqD4zNpmwJn5YbFwAi+7hI2duqlfdDqftZcFkEPcN/nfnFCYuxPcmvCVdw9OSjQ+EZGiwkn9OgDOo3+A==}
+  '@w3c/webmcp-polyfill@0.2.2':
+    resolution: {integrity: sha512-mlhBFVDF78JQmcuRcBe7MzCZcKmtrvA+IsPHv3KJGEzHD8PAZBBuE1LMDWhdDFy2uag1wT2mv7kAHxVjxhueYQ==}
 
   adm-zip@0.6.1:
     resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
@@ -1354,8 +1358,8 @@ packages:
     resolution: {integrity: sha512-BMhLD/Sw+GbJC21C/UgyaZX41nPt8bUTg+jWyDeg7e7YN4xOM05YPSIXceACnXVtqyEw/LMClUQMtMZ+PGGpqQ==}
     engines: {node: '>=20'}
 
-  webmcp-types@0.2.0:
-    resolution: {integrity: sha512-YPuBdkpZbmOKHwH00buRfqNfYWK9o85iL53dn9KLSBAzMPMFVQ3xwtBqKv855lPwlMwAoHFUm7ypreiTPgyrng==}
+  webmcp-types@0.2.1:
+    resolution: {integrity: sha512-KhOslVjfP4Oy8QvRPrsSppxiBTs3NyLU2qFPR/IWdwtsxol/o5eOj5TZQf+DXLwmz1bTQ7AliRBAVxZS0MrJWg==}
 
   whatwg-mimetype@5.0.0:
     resolution: {integrity: sha512-sXcNcHOC51uPGF0P/D4NVtrkjSU2fNsm9iog4ZvZJsL3rjoDAzXZhkm2MWt1y+PUdggKAYVoMAIYcs78wJ51Cw==}
@@ -1465,31 +1469,34 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@mcp-b/transports@7.0.0':
+  '@mcp-b/transports@7.1.2':
     dependencies:
-      '@modelcontextprotocol/core': 2.4.0
-      '@modelcontextprotocol/server': 2.4.0
+      '@modelcontextprotocol/core': 2.5.0
+      '@modelcontextprotocol/server': 2.5.0
 
-  '@mcp-b/webmcp-polyfill@7.0.0':
+  '@mcp-b/webmcp-polyfill@7.1.2':
     dependencies:
-      '@w3c/webmcp-polyfill': 0.2.0
-      webmcp-types: 0.2.0
+      '@w3c/webmcp-polyfill': 0.2.2
+      webmcp-types: 0.2.1
 
-  '@mcp-b/webmcp-ts-sdk@7.0.0':
+  '@mcp-b/webmcp-ts-sdk@7.1.2':
     dependencies:
-      '@mcp-b/webmcp-polyfill': 7.0.0
-      '@modelcontextprotocol/server': 2.4.0
+      '@mcp-b/webmcp-polyfill': 7.1.2
+      '@modelcontextprotocol/server': 2.5.0
       '@standard-schema/spec': 1.1.0
-      webmcp-types: 0.2.0
+      webmcp-types: 0.2.1
 
-  '@modelcontextprotocol/core@2.4.0':
+  '@modelcontextprotocol/core@2.5.0':
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/server@2.4.0':
+  '@modelcontextprotocol/server@2.5.0':
     dependencies:
-      '@modelcontextprotocol/core': 2.4.0
+      '@modelcontextprotocol/core': 2.5.0
+      '@opentelemetry/api': 1.9.1
       zod: 4.6.7
+
+  '@opentelemetry/api@1.9.1': {}
 
   '@oxc-project/types@0.161.0': {}
 
@@ -1651,9 +1658,9 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@w3c/webmcp-polyfill@0.2.0':
+  '@w3c/webmcp-polyfill@0.2.2':
     dependencies:
-      webmcp-types: 0.2.0
+      webmcp-types: 0.2.1
 
   adm-zip@0.6.1: {}
 
@@ -2512,7 +2519,7 @@ snapshots:
       napi-windows-process-start-time: 0.1.0
       yaml: 2.9.1
 
-  vitest@5.1.2(@types/node@26.6.11)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.11)(yaml@2.9.1)):
+  vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.11)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@26.6.11)(yaml@2.9.1))
@@ -2529,6 +2536,7 @@ snapshots:
       vite: 8.4.2(@types/node@26.6.11)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
+      '@opentelemetry/api': 1.9.1
       '@types/node': 26.6.11
       jsdom: 31.2.0
     transitivePeerDependencies:
@@ -2574,7 +2582,7 @@ snapshots:
 
   webidl-conversions@8.0.1: {}
 
-  webmcp-types@0.2.0: {}
+  webmcp-types@0.2.1: {}
 
   whatwg-mimetype@5.0.0: {}
 
