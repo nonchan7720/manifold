@@ -78,6 +78,8 @@ Without any of them, `summary` is `""`. A non-string `_meta["manifold.summary"]`
 
 `summary` only appears in `/mcp/list`. `tools/list` gets no `summary` field; it relays the backend's `title` and `_meta` as before.
 
+An [A2A agent](a2a-agents.md)'s skill uses the same idea: its `summary` is the skill's `name`, the human-readable name the A2A specification defines (and the tool's `title` in `tools/list`). A skill in an Agent Card has no extension field like `_meta`, so there is no fallback.
+
 ## Related
 
 - [Authentication](authentication.md) — authenticating to the backend. For an `http` backend without `oauth2`, Manifold discovers OAuth 2.1 automatically (see [Downstream client registration](oauth-clients.md#mapping-downstream-clients-to-upstream-clients) and [Upstream CIMD](cimd/upstream-cimd.md))

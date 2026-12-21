@@ -28,9 +28,10 @@ type ToolCataloger interface {
 // Name is the operationId-derived tool name and Summary / Description are
 // the operation's summary and description verbatim. For an MCP backend,
 // Summary is the tool's title, else annotations.title, else
-// _meta["manifold.summary"]. Summary and Description are always present, as
-// "" when the source has no value for them (e.g. an MCP backend tool with
-// none of the above; an operation may omit either field).
+// _meta["manifold.summary"]; for an A2A agent, it is the skill's name.
+// Summary and Description are always present, as "" when the source has no
+// value for them (e.g. an MCP backend tool with none of the above; an
+// operation may omit either field).
 type mcpToolEntry struct {
 	Name        string `json:"name"`
 	Summary     string `json:"summary"`

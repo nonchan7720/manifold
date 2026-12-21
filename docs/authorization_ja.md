@@ -241,7 +241,7 @@ OPA が bundle をマージする仕組み上、制約が 3 つあります。
 
 呼び出し元の認証が要るサーバー（`forwardCallerToken: true`、`tokenExchange`、または設定済み・自動検出された `oauth2`）は問い合わせません。エントリは `"authRequired": true` になり、`tools` は付きません。`error` を取得失敗として扱う既存のクライアントが動き続けるよう `"error": "authentication required"` は付けたままにし、問い合わせなかった理由とツールの取得方法を `errorDetails` で返します。呼び出し元のトークンは 1 つのサーバー向けで、`/mcp/list` は複数サーバーを横断するため、バックエンドへは転送しません。これらのツールは、そのサーバー用のトークンを付けた `GET /mcp/list?tools=true&server=<name>`（下記）か、`/mcp/<name>` の `tools/list` から取得してください。
 
-各ツールには `name`・`summary`・`description` があります。`summary` は UI に出すための短い説明で、OpenAPI では operation の `summary`、MCP バックエンドではツールの `title`・`annotations.title`・`_meta["manifold.summary"]` のいずれかです（[カタログのツールの summary](mcp-backends_ja.md#カタログのツールの-summary) 参照）。無ければ `""` です。
+各ツールには `name`・`summary`・`description` があります。`summary` は UI に出すための短い説明で、OpenAPI では operation の `summary`、MCP バックエンドではツールの `title`・`annotations.title`・`_meta["manifold.summary"]` のいずれか、A2A エージェントではスキルの `name` です（[カタログのツールの summary](mcp-backends_ja.md#カタログのツールの-summary) 参照）。無ければ `""` です。
 
 1 つのサーバーに絞るには `server=<name>` を付けます。レスポンスの形は同じ `{"mcp": [entry]}` で、そのサーバーの項目だけを返します。存在しない名前は `404 {"error": "not found"}` です。前述の `authz` の判定は、全件一覧と同じく先に効きます。`tools=true` なしでも `server` は効き、`tools` の無い 1 件を返します。
 

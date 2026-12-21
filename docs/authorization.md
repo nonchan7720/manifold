@@ -241,7 +241,7 @@ Writing a policy requires knowing every `<server>/<tool>` pair that exists, but 
 
 Servers that need the caller's own token (`forwardCallerToken: true`, `tokenExchange`, or `oauth2` configured or auto-discovered) are not queried: the entry has `"authRequired": true` and no `tools`. It still has `"error": "authentication required"`, so a client that treats `error` as a failed lookup keeps working, and `errorDetails` explains why the server was skipped and how to get its tools. A caller's token is valid for one server only and `/mcp/list` spans many, so it is never forwarded to the backends. Fetch those tools with `GET /mcp/list?tools=true&server=<name>` and that server's own token (see below), or with `tools/list` on `/mcp/<name>`.
 
-Each tool has `name`, `summary` and `description`. `summary` is a short line for a UI: an OpenAPI operation's `summary`, or for an MCP backend the tool's `title`, `annotations.title` or `_meta["manifold.summary"]` (see [Tool summary in the catalog](mcp-backends.md#tool-summary-in-the-catalog)). It is `""` when there is none.
+Each tool has `name`, `summary` and `description`. `summary` is a short line for a UI: an OpenAPI operation's `summary`, for an MCP backend the tool's `title`, `annotations.title` or `_meta["manifold.summary"]`, or for an A2A agent the skill's `name` (see [Tool summary in the catalog](mcp-backends.md#tool-summary-in-the-catalog)). It is `""` when there is none.
 
 To narrow the listing to one server, add `server=<name>`. The response keeps the same shape, `{"mcp": [entry]}`, with only that server's entry. An unknown name answers `404 {"error": "not found"}`. The `authz` check above applies first, as for the full listing. `server` also works without `tools=true` (the entry has no `tools`).
 

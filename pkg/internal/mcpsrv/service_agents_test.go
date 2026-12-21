@@ -183,6 +183,9 @@ func TestServiceAgents_OpenAPIService_ListAndCatalog(t *testing.T) {
 		[]string{"translator__translate", "translator__summarize"},
 		catalogNames[len(catalogNames)-2:])
 	require.Len(t, catalogNames, len(names))
+	// エージェントのツールの summary は、スキルの name（A2A の表示名）。
+	require.Equal(t, "Translate", catalog[len(catalog)-2].Summary)
+	require.Equal(t, "Summarize", catalog[len(catalog)-1].Summary)
 
 	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      "translator__summarize",

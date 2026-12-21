@@ -49,7 +49,8 @@ type Tool struct {
 // summary and description verbatim (empty when the spec omits them). For an
 // MCP backend tool, Description is the tool's description and Summary is its
 // title, else annotations.title, else _meta["manifold.summary"] (see
-// backendToolSummary). For an A2A agent skill, Summary is empty.
+// backendToolSummary). For an A2A agent skill, Summary is the skill's name
+// (see a2aSkillSummary).
 type ToolInfo struct {
 	Name        string
 	Summary     string
