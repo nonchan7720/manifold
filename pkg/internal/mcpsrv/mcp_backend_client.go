@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -360,7 +361,7 @@ func (c *MCPBackendClient) CallTool(
 }
 
 // ListToolInfos はバックエンドの tools/list を全ページ問い合わせ、
-// (name, description) の一覧を返す。http バックエンドは呼び出しごとに
+// (name, summary, description) の一覧を返す。summary は backendToolSummary で決める。http バックエンドは呼び出しごとに
 // 新しいセッションで問い合わせる。
 func (c *MCPBackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error) {
 	ctx, cancel := c.withCallTimeout(ctx)
@@ -373,7 +374,7 @@ func (c *MCPBackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error
 				if err != nil {
 					return fmt.Errorf("backend %s: list tools: %w", c.name, err)
 				}
-				infos = append(infos, ToolInfo{Name: tool.Name, Description: tool.Description})
+				infos = append(infos, backendToolInfo(tool))
 			}
 			return nil
 		})
@@ -395,9 +396,38 @@ func (c *MCPBackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error
 			}
 			return nil, fmt.Errorf("backend %s: list tools: %w", c.name, err)
 		}
-		infos = append(infos, ToolInfo{Name: tool.Name, Description: tool.Description})
+		infos = append(infos, backendToolInfo(tool))
 	}
 	return infos, nil
+}
+
+// toolSummaryMetaKey は、バックエンドのツールが UI 向けの短い説明を渡すための
+// ツールの _meta のキー。title / annotations.title が無いときだけ読む。
+const toolSummaryMetaKey = "manifold.summary"
+
+// backendToolInfo は、バックエンドの tools/list の 1 件を /mcp/list のカタログの項目にする。
+func backendToolInfo(tool *mcp.Tool) ToolInfo {
+	return ToolInfo{
+		Name:        tool.Name,
+		Summary:     backendToolSummary(tool),
+		Description: tool.Description,
+	}
+}
+
+// backendToolSummary は、バックエンドのツールの UI 向けの短い説明を返す。MCP の標準の
+// 表示名を優先し、title、annotations.title、_meta["manifold.summary"] の順に、空白だけでない
+// 最初の値を使う。_meta はバックエンドが自由に書けるので、文字列でなければ無視する。
+func backendToolSummary(tool *mcp.Tool) string {
+	if strings.TrimSpace(tool.Title) != "" {
+		return tool.Title
+	}
+	if tool.Annotations != nil && strings.TrimSpace(tool.Annotations.Title) != "" {
+		return tool.Annotations.Title
+	}
+	if v, ok := tool.Meta[toolSummaryMetaKey].(string); ok && strings.TrimSpace(v) != "" {
+		return v
+	}
+	return ""
 }
 
 // withSession は fn をバックエンドのセッションで実行する。http バックエンドは

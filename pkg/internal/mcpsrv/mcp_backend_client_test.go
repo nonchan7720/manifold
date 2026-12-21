@@ -344,3 +344,95 @@ func TestMCPBackendClient_ListToolInfos_ReflectsBackendToolChanges(t *testing.T)
 	require.Contains(t, infos, ToolInfo{Name: "ping", Description: "ping the backend"})
 	require.Contains(t, infos, ToolInfo{Name: "echo", Description: "echo the input"})
 }
+
+func TestMCPBackendClient_ListToolInfos_Summary(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	httpSrv, backendSrv := newBackendCatalogServer(t)
+	handler := func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	}
+	schema := map[string]any{"type": "object"}
+	for _, tool := range []*mcp.Tool{
+		{
+			Name: "all", Title: "Title", Description: "long description", InputSchema: schema,
+			Annotations: &mcp.ToolAnnotations{Title: "Annotation title"},
+			Meta:        mcp.Meta{"manifold.summary": "Meta summary"},
+		},
+		{
+			Name: "annotation", Description: "long description", InputSchema: schema,
+			Annotations: &mcp.ToolAnnotations{Title: "Annotation title"},
+			Meta:        mcp.Meta{"manifold.summary": "Meta summary"},
+		},
+		{
+			Name: "meta", Description: "long description", InputSchema: schema,
+			Meta: mcp.Meta{"manifold.summary": "Meta summary"},
+		},
+		{
+			Name: "non-string-meta", Description: "long description", InputSchema: schema,
+			Meta: mcp.Meta{"manifold.summary": map[string]any{"text": "x"}},
+		},
+	} {
+		backendSrv.AddTool(tool, handler)
+	}
+
+	c := &MCPBackendClient{
+		name: "backend",
+		cfg:  &config.Server{Transport: config.MCPTransportHTTP, URL: httpSrv.URL},
+	}
+	t.Cleanup(c.Close)
+
+	infos, err := c.ListToolInfos(context.Background())
+	require.NoError(t, err)
+	summaries := make(map[string]string, len(infos))
+	for _, info := range infos {
+		require.Equal(t, info.Name != "ping", info.Description == "long description", info.Name)
+		summaries[info.Name] = info.Summary
+	}
+	require.Equal(t, map[string]string{
+		"ping":            "",
+		"all":             "Title",
+		"annotation":      "Annotation title",
+		"meta":            "Meta summary",
+		"non-string-meta": "",
+	}, summaries)
+}
+
+func TestBackendToolSummary(t *testing.T) {
+	tests := []struct {
+		name string
+		tool *mcp.Tool
+		want string
+	}{
+		{name: "none", tool: &mcp.Tool{Name: "t"}, want: ""},
+		{name: "title wins", tool: &mcp.Tool{
+			Title: "Title", Annotations: &mcp.ToolAnnotations{Title: "A"},
+			Meta: mcp.Meta{"manifold.summary": "M"},
+		}, want: "Title"},
+		{name: "annotations title before meta", tool: &mcp.Tool{
+			Annotations: &mcp.ToolAnnotations{Title: "A"},
+			Meta:        mcp.Meta{"manifold.summary": "M"},
+		}, want: "A"},
+		{name: "meta", tool: &mcp.Tool{Meta: mcp.Meta{"manifold.summary": "M"}}, want: "M"},
+		{name: "blank title falls through", tool: &mcp.Tool{
+			Title: "  ", Annotations: &mcp.ToolAnnotations{Title: "\t"},
+			Meta: mcp.Meta{"manifold.summary": "M"},
+		}, want: "M"},
+		{name: "blank meta", tool: &mcp.Tool{Meta: mcp.Meta{"manifold.summary": " "}}, want: ""},
+		{
+			name: "non-string meta",
+			tool: &mcp.Tool{Meta: mcp.Meta{"manifold.summary": 1.0}},
+			want: "",
+		},
+		{
+			name: "nil meta value",
+			tool: &mcp.Tool{Meta: mcp.Meta{"manifold.summary": nil}},
+			want: "",
+		},
+		{name: "other meta key", tool: &mcp.Tool{Meta: mcp.Meta{"summary": "M"}}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, backendToolSummary(tt.tool))
+		})
+	}
+}
