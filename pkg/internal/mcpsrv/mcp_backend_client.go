@@ -658,7 +658,7 @@ func (c *MCPBackendClient) buildTransport(ctx context.Context) (_ mcp.Transport,
 	switch c.cfg.Transport {
 	case config.MCPTransportHTTP:
 		// ベースのトランスポート（コネクションプール）とトークン交換レジストリは
-		// 共有し、認証ラッパーは cfg.OAuth2 が OAuth discovery で更新され得る
+		// 共有し、認証ラッパーは実行時の oauth2（EffectiveOAuth2）が OAuth discovery で更新され得る
 		// ため接続ごとに現在の設定から組み立てる（軽量）。
 		base, registry := c.sharedTransport()
 		googleSource := c.sharedGoogleSource()
@@ -671,7 +671,7 @@ func (c *MCPBackendClient) buildTransport(ctx context.Context) (_ mcp.Transport,
 					googleSource,
 					[]string{c.cfg.URL},
 					c.cfg.AuthValue,
-					c.cfg.OAuth2,
+					c.cfg.EffectiveOAuth2(),
 					c.cfg.TokenExchange,
 					c.cfg.ForwardCallerToken,
 					c.cfg.ExtraHeaders,
