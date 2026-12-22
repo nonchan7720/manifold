@@ -395,12 +395,19 @@ func TestAuthzMiddleware_ToolsList_MissingIdentityHeader_DeniesWithoutCallingDec
 // --- other methods pass through ---
 
 func TestAuthzMiddleware_OtherMethod_PassesThrough(t *testing.T) {
-	d := &fakeDecider{}
-	session := newAuthzTestServer(t, newBillingServer(t), d, http.Header{})
-
-	// tools / prompts / resources 以外のメソッド（ping など）は判定しない。
+	// tools / prompts / resources 以外のメソッドは、識別ヘッダーが無くても判定せずに通す。
 	// resources/* は判定の対象（authz_resources_test.go）。
-	require.NoError(t, session.Ping(t.Context(), nil))
+	d := &fakeDecider{}
+	want := &mcp.CompleteResult{}
+	handler := NewAuthzMiddleware("billing-svc", "billing", d, testAuthzHeaders(), nil)(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) { return want, nil },
+	)
+
+	for _, method := range []string{"completion/complete", "logging/setLevel", "initialize"} {
+		res, err := handler(t.Context(), method, &mcp.CompleteRequest{})
+		require.NoError(t, err, method)
+		require.Same(t, want, res, method)
+	}
 	require.Equal(t, 0, d.allowCallCount())
 	require.Equal(t, 0, d.allowedToolsCallCount())
 }
