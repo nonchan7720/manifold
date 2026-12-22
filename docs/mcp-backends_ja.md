@@ -80,7 +80,7 @@ mcpServers:
 
 [A2A エージェント](a2a-agents_ja.md)のスキルも同じ考え方で、`summary` はスキルの `name` です。A2A の仕様で人が読むための名前とされているもので、`tools/list` ではツールの `title` にもなります。Agent Card のスキルには `_meta` のような拡張用のフィールドが無いため、代わりに読む値はありません。
 
-変更できないバックエンドなどで `summary` を自分で決めたい場合は、[`tools.overrides.<tool>.summary`](tool-selection_ja.md) を使います。上記のどの値よりも優先されます。
+変更できないバックエンドなどで、MCP バックエンドのツールの `summary` を自分で決めたい場合は、[`tools.overrides.<tool>.summary`](tool-selection_ja.md) を使います。ツールの `title`・`annotations.title`・`_meta` より優先されます。A2A エージェントのスキルの `summary` は上書きできません（トップレベルの `agents` でも、`mcpServers.<name>.agents` でぶら下げたものでも同じです）。
 
 ## 関連ドキュメント
 
