@@ -20,6 +20,15 @@ mcpServers:
 
 `spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
 
+OpenAPI 3 の spec が別の文書を `$ref` で参照している場合、Manifold はその文書も取得します。何を取得できるかは、`spec` の取得元で決まります。
+
+| `spec` の取得元 | 参照できる `$ref` |
+| ---- | ---- |
+| ファイルパス、`configmap://` | ローカルファイルと `http(s)` の URL |
+| `http(s)` の URL | `http(s)` の URL だけ。ローカルファイル（`file://`、絶対パス）を参照する spec は読み込みに失敗します |
+
+`http(s)` で取得した spec が別のオリジン（スキーム・ホスト・ポートのいずれかが違う URL）を参照する場合、ループバックやリンクローカル（クラウドのメタデータエンドポイントを含む）のアドレスは取得しません。プライベートアドレスは、`SKIP_SECURE_CLIENT` が真のときだけ取得します。
+
 生成されるツールを起動前に確認したい場合や、spec を取得せずにコミット済みのファイルから起動したい場合は、[静的ツールカタログ](openapi-cli_ja.md)を参照してください。API への認証は[認証](authentication_ja.md)を参照してください。
 
 ## operation からツールへの変換
