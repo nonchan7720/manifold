@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/domain/toolmetrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -229,4 +230,24 @@ func TestWithoutNilPrompts(t *testing.T) {
 
 	clean := &mcp.ListPromptsResult{Prompts: []*mcp.Prompt{prompt}}
 	require.Same(t, clean, withoutNilPrompts(clean))
+}
+
+// panic した tools/call も、失敗した呼び出しとしてイベント（toolMetrics のキュー）に残す。
+// イベントの記録は next が戻った後なので、panic が通り抜けると 1 件欠ける。
+func TestToolCallEventMiddleware_InnerPanic_RecordedAsError(t *testing.T) {
+	rec := &fakeToolCallEventRecorder{}
+	handler := NewToolCallEventMiddleware("srv", "svc", "", rec)(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			panic("backend sent secret-looking-data")
+		},
+	)
+
+	_, err := handler(t.Context(), authzMethodToolsCall, &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "boom"},
+	})
+	require.ErrorIs(t, err, errInternalPanic)
+	require.Len(t, rec.events, 1)
+	require.Equal(t, "boom", rec.events[0].GetTool())
+	require.Equal(t, toolmetrics.StatusError, rec.events[0].GetStatus())
+	require.Equal(t, "internal error", rec.events[0].GetErrorMessage())
 }

@@ -22,8 +22,7 @@ type oauth2RoundTripper struct {
 // 空なら 401 を合成する。
 //
 // allowedURLs が 1 つも無い（ホストを得られない場合を含む）ときは、互換のため従来どおり
-// 宛先を問わず付ける（A2A の messageHTTPClient は URL を渡さない）。これは
-// NewCallerTokenRoundTripper が「許可ホストが無ければ付けない」のとは逆。
+// 宛先を問わず付ける。NewCallerTokenRoundTripper が「許可ホストが無ければ付けない」のとは逆。
 func NewOAuth2RoundTripper(base http.RoundTripper, allowedURLs ...string) http.RoundTripper {
 	if base == nil {
 		base = Transport()
