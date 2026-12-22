@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1268,6 +1269,10 @@ func generateS256Challenge(codeVerifier string) string {
 // headers はサーバーに設定された静的ヘッダー（mcpServers.<name>.headers）。通常の
 // リクエストと同じ条件で確かめるために付ける。付けずに送ると、静的ヘッダーで認証できる
 // バックエンドまで 401 を返し、OAuth が必要だと誤検出する。
+//
+// headers には固定の資格情報（X-API-Key など）が入り得る。probe は未認証の要求
+// （/register、/auth/login）からも走るので、バックエンドが別ホストへリダイレクトしても
+// そのホストへは送らない。
 func sendProbeRequest(
 	ctx context.Context,
 	url string,
@@ -1295,7 +1300,11 @@ func sendProbeRequest(
 	if c == nil {
 		c = http.DefaultClient
 	}
-	probeResp, err := c.Do(probeReq)
+	guarded := *c
+	guarded.Transport = client.NewCredentialGuardRoundTripper(
+		c.Transport, []string{url}, slices.Collect(maps.Keys(headers))...,
+	)
+	probeResp, err := guarded.Do(probeReq)
 	if err != nil {
 		return nil, fmt.Errorf("probe request failed: %w", err)
 	}
