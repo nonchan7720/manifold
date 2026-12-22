@@ -19,7 +19,7 @@
     "@types/chrome": "0.3.10",
     "jsdom": "31.2.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "vite": "8.4.3",
     "vite-plugin-web-extension": "4.5.1",
     "vitest": "5.1.2"
   }
