@@ -10,9 +10,9 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.50.0
 	github.com/aws/aws-sdk-go-v2/config v1.34.0
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.7
-	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.65.0
+	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.66.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0
-	github.com/aws/aws-sdk-go-v2/service/sqs v1.54.1
+	github.com/aws/aws-sdk-go-v2/service/sqs v1.55.0
 	github.com/coder/websocket v1.8.16
 	github.com/compose-spec/compose-go/v2 v2.18.0
 	github.com/fsnotify/fsnotify v1.10.1
@@ -26,7 +26,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/n-creativesystem/go-packages/lib/trace v1.3.0
 	github.com/netinternet/remoteaddr v0.2.2
-	github.com/oasdiff/oasdiff v1.44.0
+	github.com/oasdiff/oasdiff v1.45.0
 	github.com/oasdiff/yaml v0.1.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/extra/redisotel/v9 v9.24.1
