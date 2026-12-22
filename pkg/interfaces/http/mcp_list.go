@@ -26,9 +26,12 @@ type ToolCataloger interface {
 
 // mcpToolEntry is one tool of a server's catalog. For an OpenAPI server,
 // Name is the operationId-derived tool name and Summary / Description are
-// the operation's summary and description verbatim. Summary and Description
-// are always present, as "" when the source has no value for them (e.g. an
-// MCP backend has no summary; an operation may omit either field).
+// the operation's summary and description verbatim. For an MCP backend,
+// Summary is the tool's title, else annotations.title, else
+// _meta["manifold.summary"]; for an A2A agent, it is the skill's name.
+// Summary and Description are always present, as "" when the source has no
+// value for them (e.g. an MCP backend tool with none of the above; an
+// operation may omit either field).
 type mcpToolEntry struct {
 	Name        string `json:"name"`
 	Summary     string `json:"summary"`

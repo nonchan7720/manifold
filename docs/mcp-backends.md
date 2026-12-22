@@ -58,6 +58,28 @@ Toward the backend, an `http` backend is told the caller supports MCP Apps (in i
 
 Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
 
+## Tool summary in the catalog
+
+Each tool in [`/mcp/list?tools=true`](authorization.md#tool-catalog-for-policy-authoring) has a `summary` next to its `description`, for showing a tool in a UI without its full description. For an MCP backend tool, `summary` is the first of these that is set and not blank:
+
+1. The tool's `title` (the display name the MCP specification defines)
+2. `annotations.title`
+3. The string in `_meta["manifold.summary"]`, for a backend that has no title to give but wants a short line shown
+
+Without any of them, `summary` is `""`. A non-string `_meta["manifold.summary"]` is ignored. A backend that sets only `_meta` can look like this:
+
+```json
+{
+  "name": "search_issues",
+  "description": "Searches issues by keyword, label and state. ...",
+  "_meta": {"manifold.summary": "Search issues"}
+}
+```
+
+`summary` only appears in `/mcp/list`. `tools/list` gets no `summary` field; it relays the backend's `title` and `_meta` as before.
+
+An [A2A agent](a2a-agents.md)'s skill uses the same idea: its `summary` is the skill's `name`, the human-readable name the A2A specification defines (and the tool's `title` in `tools/list`). A skill in an Agent Card has no extension field like `_meta`, so there is no fallback.
+
 ## Related
 
 - [Authentication](authentication.md) — authenticating to the backend. For an `http` backend without `oauth2`, Manifold discovers OAuth 2.1 automatically (see [Downstream client registration](oauth-clients.md#mapping-downstream-clients-to-upstream-clients) and [Upstream CIMD](cimd/upstream-cimd.md))
