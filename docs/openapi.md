@@ -24,7 +24,7 @@ When an OpenAPI 3 spec references another document through `$ref`, Manifold fetc
 
 | Where `spec` comes from | `$ref` targets it may reference |
 | ---- | ---- |
-| A file path, `configmap://` | Local files and `http(s)` URLs |
+| A file path, `configmap://` | Local files and `http(s)` URLs. A document fetched over `http(s)` cannot itself reference a local file |
 | An `http(s)` URL | `http(s)` URLs only. A spec that references a local file (`file://`, an absolute path) fails to load |
 
 When a spec fetched over `http(s)` references another origin (a URL whose scheme, host, or port differs), loopback and link-local addresses (including cloud metadata endpoints) are never fetched. Private addresses are fetched only when `SKIP_SECURE_CLIENT` is true. The same applies when a same-origin `$ref` redirects to another origin.

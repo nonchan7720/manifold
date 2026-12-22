@@ -172,6 +172,63 @@ func TestLoadOpenAPI3Spec_RemoteSpec_SameOriginRedirect_Followed(t *testing.T) {
 	require.Equal(t, "RESOLVED-FROM-REF", got)
 }
 
+// ローカルの spec が参照したリモートの文書は、ゲートウェイのローカルファイルを読めない。
+func TestLoadOpenAPI3Spec_LocalSpec_RemoteDocumentCannotReferenceLocalFiles(t *testing.T) {
+	t.Setenv("TEST", "true")
+	secret := filepath.Join(t.TempDir(), "secret.yaml")
+	require.NoError(t, os.WriteFile(secret, []byte(refTargetDoc), 0o600))
+	for _, ref := range []string{"file://" + secret, secret} {
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(
+				w, "components: {schemas: {Secret: {$ref: %q}}}", ref+"#/components/schemas/Secret",
+			)
+		}))
+		t.Cleanup(remote.Close)
+		_, err := loadedLeakDescription(
+			t,
+			filepath.Join(t.TempDir(), "openapi.yaml"),
+			[]byte(specWithRef(remote.URL+"/common.yaml#/components/schemas/Secret")),
+		)
+		require.ErrorContains(t, err, "cannot reference local files", ref)
+	}
+}
+
+// リモートの文書を読んだ後でも、ローカルの文書自身が参照するファイルは読める（相対パス、
+// 親ディレクトリ、参照先の文書からの参照を含む）。
+func TestLoadOpenAPI3Spec_LocalSpec_MixedLocalAndRemoteRefs(t *testing.T) {
+	t.Setenv("TEST", "true")
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(refTargetDoc))
+	}))
+	t.Cleanup(remote.Close)
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "api"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "shared"), 0o700))
+	write := func(name, body string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	write("shared/first.yaml", fmt.Sprintf(`components:
+  schemas:
+    Secret:
+      type: object
+      description: FIRST
+      properties:
+        a: {$ref: "%s/r.yaml#/components/schemas/Secret"}
+        b: {$ref: "second.yaml#/components/schemas/Secret"}
+`, remote.URL))
+	write("shared/second.yaml", refTargetDoc)
+
+	specPath := filepath.Join(dir, "api", "openapi.yaml")
+	raw := specWithRef("../shared/first.yaml#/components/schemas/Secret")
+	spec, err := LoadOpenAPI3SpecFromData([]byte(raw), specPath)
+	require.NoError(t, err)
+	leak := spec.Paths.Find("/pets").Post.RequestBody.Value.
+		Content["application/json"].Schema.Value.Properties["leak"].Value
+	require.Equal(t, "FIRST", leak.Description)
+	require.Equal(t, "RESOLVED-FROM-REF", leak.Properties["a"].Value.Description)
+	require.Equal(t, "RESOLVED-FROM-REF", leak.Properties["b"].Value.Description)
+}
+
 func TestSameOrigin(t *testing.T) {
 	tests := []struct {
 		a, b string

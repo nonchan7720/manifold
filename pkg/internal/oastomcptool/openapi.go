@@ -91,16 +91,17 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 	return os.ReadFile(specPath) //nolint: gosec
 }
 
-// newOpenAPI3Loader は、specPath の spec が持つ外部 $ref を解決できるローダーを返す。
+// newOpenAPI3Loader は、location にある spec（中身は raw）が持つ外部 $ref を解決できる
+// ローダーを返す。
 // 何を読めるかは、spec をどこから取得したかで変える（externalRefReader）。
-func newOpenAPI3Loader(specPath string) *openapi3.Loader {
+func newOpenAPI3Loader(location *url.URL, raw []byte) *openapi3.Loader {
 	loader := openapi3.NewLoader()
-	loader.ReadFromURIFunc = openapi3.URIMapCache(externalRefReader(specPath))
+	loader.ReadFromURIFunc = openapi3.URIMapCache(externalRefReader(location, raw))
 	loader.IsExternalRefsAllowed = true
 	return loader
 }
 
-// externalRefReader は、specPath の spec が参照する外部 $ref の読み取り関数を返す。
+// externalRefReader は、root にある spec（中身は raw）が参照する外部 $ref の読み取り関数を返す。
 //
 // spec を http(s) で取得した場合、その中身は配布元が決める。運用者が書いたファイルとは
 // 違い、ゲートウェイのローカルファイルや内部ネットワークを読ませる $ref を含み得る。
@@ -116,15 +117,12 @@ func newOpenAPI3Loader(specPath string) *openapi3.Loader {
 // （refTransport）。同じオリジンの $ref が内部の URL へリダイレクトしても、制限は外れない。
 //
 // spec がローカルファイル（または ConfigMap）の場合は運用者が管理しているので、
-// 従来どおりローカルファイルと http(s) の両方を読む。この関数は参照元の文書を
-// 知らされないので、ローカルの spec が参照したリモートの文書が、さらにローカルファイルを
-// 参照する場合は防げない。
-func externalRefReader(specPath string) openapi3.ReadFromURIFunc {
-	root, err := url.Parse(specPath)
-	remoteRoot := err == nil && isHTTPScheme(root.Scheme)
+// 従来どおりローカルファイルと http(s) の両方を読む。そこから参照したリモートの文書には、
+// ローカルファイルを読ませない（localRefReader）。
+func externalRefReader(root *url.URL, raw []byte) openapi3.ReadFromURIFunc {
 	trusted := client.HTTPClient()
-	if !remoteRoot {
-		return openapi3.ReadFromURIs(openapi3.ReadFromHTTP(trusted), openapi3.ReadFromFile)
+	if !isHTTPScheme(root.Scheme) {
+		return newLocalRefReader(trusted, root, raw).read
 	}
 	readHTTP := openapi3.ReadFromHTTP(&http.Client{
 		Transport: &refTransport{
@@ -139,13 +137,17 @@ func externalRefReader(specPath string) openapi3.ReadFromURIFunc {
 	})
 	return func(loader *openapi3.Loader, location *url.URL) ([]byte, error) {
 		if !isHTTPScheme(location.Scheme) || location.Host == "" {
-			return nil, fmt.Errorf(
-				"external $ref %q: a spec fetched over HTTP cannot reference local files",
-				location.String(),
-			)
+			return nil, localRefError(location)
 		}
 		return readHTTP(loader, location)
 	}
+}
+
+func localRefError(location *url.URL) error {
+	return fmt.Errorf(
+		"external $ref %q: a spec fetched over HTTP cannot reference local files",
+		location.String(),
+	)
 }
 
 // refTransport は、http(s) で取得した spec の外部 $ref を、宛先が spec と同じオリジンなら
@@ -201,7 +203,7 @@ func LoadOpenAPI3SpecFromData(raw []byte, specPath string) (*openapi3.T, error) 
 	if err != nil {
 		return nil, err
 	}
-	return newOpenAPI3Loader(specPath).LoadFromDataWithPath(raw, location)
+	return newOpenAPI3Loader(location, raw).LoadFromDataWithPath(raw, location)
 }
 
 // LoadOpenAPI3Spec fetches specPath and loads it as an OpenAPI 3.x spec with
