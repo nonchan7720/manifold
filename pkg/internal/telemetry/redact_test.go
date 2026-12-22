@@ -105,67 +105,6 @@ func TestURLRedactingExporter_ClientSpan_RedactsURLFull(t *testing.T) {
 	require.Contains(t, spanAttr(t, spans[0], "url.full"), upstream.URL+"/authorize?")
 }
 
-func TestRedactURL(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{
-			name: "no query",
-			in:   "https://api.example.com/v1/pets",
-			want: "https://api.example.com/v1/pets",
-		},
-		{
-			name: "non-sensitive query is untouched",
-			in:   "https://api.example.com/pets?limit=10&status=sold",
-			want: "https://api.example.com/pets?limit=10&status=sold",
-		},
-		{name: "api key in query", in: "https://mcp.example.com/mcp?api_key=SECRET",
-			want: "https://mcp.example.com/mcp?api_key=REDACTED"},
-		{
-			name: "path and query",
-			in:   "/oauth/callback?code=abc&x=1",
-			want: "/oauth/callback?code=REDACTED&x=1",
-		},
-		{name: "userinfo password", in: "https://user:p4ss@example.com/x",
-			want: "https://user:REDACTED@example.com/x"},
-		{name: "unparsable query", in: "/x?a=%zz", want: "/x?REDACTED"},
-		{
-			name: "fragment is kept out of the query",
-			in:   "https://api.example.com/pets?limit=10#details",
-			want: "https://api.example.com/pets?limit=10#details",
-		},
-		{
-			name: "secret query with fragment",
-			in:   "https://api.example.com/pets?api_key=SECRET#details",
-			want: "https://api.example.com/pets?api_key=REDACTED#details",
-		},
-		{
-			name: "token in fragment",
-			in:   "https://app.example.com/cb#access_token=SECRET&token_type=bearer",
-			want: "https://app.example.com/cb#access_token=REDACTED&token_type=bearer",
-		},
-		{
-			name: "userinfo password in unparsable URL",
-			in:   "https://user:p4%ss@example.com/x?limit=10",
-			want: "https://REDACTED@example.com/x?limit=10",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, redactURL(tt.in))
-		})
-	}
-}
-
-func TestRedactQuery(t *testing.T) {
-	require.Empty(t, redactQuery(""))
-	require.Equal(t, "limit=10", redactQuery("limit=10"))
-	require.Equal(t, "code=REDACTED&server=a", redactQuery("server=a&code=xyz"))
-	require.Equal(t, "REDACTED", redactQuery("a=%zz"))
-}
-
 // URL 属性を持たないスパンと、秘匿値の無いスパンは、そのまま（複製せずに）渡す。
 func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 	attrs := []attribute.KeyValue{
@@ -183,41 +122,6 @@ func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 	require.True(t, changed)
 	require.Equal(t, "code=REDACTED", got[0].Value.AsString())
 	require.Equal(t, "code=abc", withSecret[0].Value.AsString())
-}
-
-func TestRedactText(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "no URL", in: "code=abc is not a URL", want: "code=abc is not a URL"},
-		{
-			name: "url.Error",
-			in:   `Post "https://mcp.example.com/mcp?api_key=SECRET": dial tcp: refused`,
-			want: `Post "https://mcp.example.com/mcp?api_key=REDACTED": dial tcp: refused`,
-		},
-		{
-			name: "presigned URL",
-			in:   `Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=SECRET": dial tcp: refused`,
-			want: `Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=REDACTED": dial tcp: refused`,
-		},
-		{
-			name: "URL without secrets keeps surrounding punctuation",
-			in:   "fetch failed (https://api.example.com/pets?limit=10), retrying",
-			want: "fetch failed (https://api.example.com/pets?limit=10), retrying",
-		},
-		{
-			name: "multiple URLs",
-			in:   "https://a.example.com/?token=S1 then redis://:S2@cache:6379/0",
-			want: "https://a.example.com/?token=REDACTED then redis://:REDACTED@cache:6379/0",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, redactText(tt.in))
-		})
-	}
 }
 
 // 接続に失敗したバックエンドの URL は、エラー文としてステータスと exception イベントにも

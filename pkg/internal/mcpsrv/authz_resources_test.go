@@ -140,14 +140,14 @@ func TestAuthzMiddleware_Resources_Bypass(t *testing.T) {
 	require.Zero(t, d.allowCallCount())
 }
 
-// 判定には URI をそのまま渡すが、ログではクエリの秘匿値を伏せる。
-func TestAuthzMiddleware_ResourcesRead_RedactsURIQueryInLog(t *testing.T) {
+// 判定には URI をそのまま渡すが、ログでは userinfo とクエリの秘匿値を伏せる。
+func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 	var buf bytes.Buffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	const uri = "https://files.example.com/r.csv?token=SECRET&limit=10"
+	const uri = "https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10"
 	d := &fakeDecider{allowResult: false}
 	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
 	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
@@ -155,4 +155,44 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURIQueryInLog(t *testing.T) {
 	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
 	require.Contains(t, buf.String(), "files.example.com")
 	require.NotContains(t, buf.String(), "SECRET")
+}
+
+// "public/**" の許可に一致する URI でも、dot segment で許可の外を指し得るものは、判定にも
+// バックエンドにも渡さずに拒否する。
+func TestAuthzMiddleware_ResourcesRead_DotSegment_Denied(t *testing.T) {
+	d := &fakeDecider{allowResult: true}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{
+		URI: "file:///public/../secrets/payroll.csv",
+	})
+	require.ErrorContains(t, err, "tool not allowed by policy")
+	require.Zero(t, d.allowCallCount())
+}
+
+func TestHasDotSegment(t *testing.T) {
+	for _, uri := range []string{
+		"file:///public/../secrets/x",
+		"file:///public/%2e%2e/secrets/x",
+		"file:///public/%2E./secrets/x",
+		"file:///public/%252e%252e/secrets/x",
+		"file:///public/..%2fsecrets/x",
+		`file:///public/..\secrets\x`,
+		"file:///public/..%5Csecrets",
+		"file:///public/./x",
+		"file:///public/..",
+		"file:///public/..?q=1",
+		"memo:../x",
+	} {
+		require.True(t, hasDotSegment(uri), uri)
+	}
+	for _, uri := range []string{
+		"file:///public/a..b/x.csv",
+		"file:///public/.hidden/...",
+		"file:///reports/100%25.csv",
+		"ui://billing/invoice.html",
+		"memo:today",
+		"",
+	} {
+		require.False(t, hasDotSegment(uri), uri)
+	}
 }
