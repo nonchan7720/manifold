@@ -112,6 +112,9 @@ func newOpenAPI3Loader(specPath string) *openapi3.Loader {
 //   - 別オリジンの http(s): 呼び出し側が指定した URL と同じ扱い（NewCallerURLClient）。
 //     ループバックやリンクローカル（クラウドのメタデータエンドポイント）は常に拒否する。
 //
+// http(s) の扱いは、最初の URL ではなくリダイレクトの各ホップの宛先で決める
+// （refTransport）。同じオリジンの $ref が内部の URL へリダイレクトしても、制限は外れない。
+//
 // spec がローカルファイル（または ConfigMap）の場合は運用者が管理しているので、
 // 従来どおりローカルファイルと http(s) の両方を読む。この関数は参照元の文書を
 // 知らされないので、ローカルの spec が参照したリモートの文書が、さらにローカルファイルを
@@ -119,13 +122,20 @@ func newOpenAPI3Loader(specPath string) *openapi3.Loader {
 func externalRefReader(specPath string) openapi3.ReadFromURIFunc {
 	root, err := url.Parse(specPath)
 	remoteRoot := err == nil && isHTTPScheme(root.Scheme)
-	readTrusted := openapi3.ReadFromHTTP(client.HTTPClient())
+	trusted := client.HTTPClient()
 	if !remoteRoot {
-		return openapi3.ReadFromURIs(readTrusted, openapi3.ReadFromFile)
+		return openapi3.ReadFromURIs(openapi3.ReadFromHTTP(trusted), openapi3.ReadFromFile)
 	}
-	// 別オリジン用のクライアントは、最初に必要になったときに 1 つだけ作る。
-	readUntrusted := sync.OnceValue(func() openapi3.ReadFromURIFunc {
-		return openapi3.ReadFromHTTP(client.NewCallerURLClient(nil))
+	readHTTP := openapi3.ReadFromHTTP(&http.Client{
+		Transport: &refTransport{
+			root:    root,
+			trusted: trusted.Transport,
+			// 別オリジンへのリクエストが初めて出たときに 1 つだけ作る。
+			untrusted: sync.OnceValue(func() http.RoundTripper {
+				return client.NewCallerURLClient(nil).Transport
+			}),
+		},
+		Timeout: trusted.Timeout,
 	})
 	return func(loader *openapi3.Loader, location *url.URL) ([]byte, error) {
 		if !isHTTPScheme(location.Scheme) || location.Host == "" {
@@ -134,11 +144,24 @@ func externalRefReader(specPath string) openapi3.ReadFromURIFunc {
 				location.String(),
 			)
 		}
-		if sameOrigin(root, location) {
-			return readTrusted(loader, location)
-		}
-		return readUntrusted()(loader, location)
+		return readHTTP(loader, location)
 	}
+}
+
+// refTransport は、http(s) で取得した spec の外部 $ref を、宛先が spec と同じオリジンなら
+// trusted で、別オリジンなら untrusted で取得する。http.Client はリダイレクトの各ホップを
+// RoundTripper に通すので、リダイレクト先にも同じ判定が掛かる。
+type refTransport struct {
+	root      *url.URL
+	trusted   http.RoundTripper
+	untrusted func() http.RoundTripper
+}
+
+func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if sameOrigin(t.root, req.URL) {
+		return t.trusted.RoundTrip(req)
+	}
+	return t.untrusted().RoundTrip(req)
 }
 
 func isHTTPScheme(scheme string) bool {
