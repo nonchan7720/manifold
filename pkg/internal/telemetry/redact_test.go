@@ -198,6 +198,11 @@ func TestRedactText(t *testing.T) {
 			want: `Post "https://mcp.example.com/mcp?api_key=REDACTED": dial tcp: refused`,
 		},
 		{
+			name: "presigned URL",
+			in:   `Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=SECRET": dial tcp: refused`,
+			want: `Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=REDACTED": dial tcp: refused`,
+		},
+		{
 			name: "URL without secrets keeps surrounding punctuation",
 			in:   "fetch failed (https://api.example.com/pets?limit=10), retrying",
 			want: "fetch failed (https://api.example.com/pets?limit=10), retrying",
