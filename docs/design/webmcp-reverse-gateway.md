@@ -338,7 +338,7 @@ The tab-not-connected and not-paired messages are phrased so the agent can relay
 
 - **Origin allowlist**: only origins declared in config are bridged; validated on both the extension and the server
 - **User isolation**: every registry lookup key includes the identityKey; there is no path to another user's connection
-- **Token handling**: edge tokens are sent via first-message auth, never in query strings. Raw values under `hash: true` are never stored. Edge tokens and pairing codes live in the existing store and are revocable
+- **Token handling**: edge tokens are sent via first-message auth, never in query strings. Raw values under `hash: true` are never stored. Edge tokens and pairing codes live in the existing store and are revocable; their store keys never contain the value itself, only its SHA-256
 - **Opaque to the page**: agent credentials are never forwarded to the page. Page tools run under the page's own session (cookies, etc.)
 - **Rate and size limits**: caps on pairing-code exchange attempts, WS frame size, and per-connection message rate
 - **Requests from web pages are rejected**: `/edge/ws` and `/edge/pair` are for the extension only, and `/mcp/{name}` of a reverse server under `pairing.type: static` does not authenticate its caller. A gateway on loopback or an internal network is reachable from any site the user's browser has open, so these endpoints answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). A request without `Origin` (an MCP client or a CLI) and one with an extension's `Origin` (such as `chrome-extension://`) pass. Same-origin requests are rejected too: the gateway serves no pages, and comparing against Host would not stop DNS rebinding

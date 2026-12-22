@@ -43,7 +43,7 @@ func (s *failingSetStore) Set(
 // failingGetStore wraps a store.Client and fails Get for keys matching
 // keyPrefix with a non-store.ErrNotFound error, simulating a backend outage
 // isolated to one key space (e.g. the pairing code itself,
-// edge:pairing_code: — see pairing.go's pairingCodeKeyPrefix).
+// store.SecretKeyPrefix("edge:pairing_code:") — see pairing.go's pairingCodeKey).
 type failingGetStore struct {
 	store.Client
 	keyPrefix string
@@ -258,7 +258,7 @@ func TestEdgePairHandler_Pair_ExchangeCodeStoreError_InternalServerError(t *test
 	t.Cleanup(func() { _ = memClient.Close() })
 	failing := &failingGetStore{
 		Client:    memClient,
-		keyPrefix: "edge:pairing_code:",
+		keyPrefix: store.SecretKeyPrefix("edge:pairing_code:"),
 		err:       errors.New("store unavailable"),
 	}
 	pairing := edgeservices.NewPairingService(failing)
