@@ -282,8 +282,12 @@ func TestA2ABackendClient_ListToolInfos_UsesSkillDescriptions(t *testing.T) {
 	infos, err := c.ListToolInfos(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []ToolInfo{
-		{Name: stubSkillTranslate, Description: "Translate text between languages."},
-		{Name: stubSkillSummarize, Description: "Summarize a document."},
+		{
+			Name:        stubSkillTranslate,
+			Summary:     "Translate",
+			Description: "Translate text between languages.",
+		},
+		{Name: stubSkillSummarize, Summary: "Summarize", Description: "Summarize a document."},
 	}, infos)
 }
 
@@ -1056,7 +1060,7 @@ func TestA2ABackendClient_Skills_OnlyListedSkillsAreExposed(t *testing.T) {
 	infos, err := c.ListToolInfos(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []ToolInfo{
-		{Name: stubSkillSummarize, Description: "Summarize a document."},
+		{Name: stubSkillSummarize, Summary: "Summarize", Description: "Summarize a document."},
 	}, infos)
 
 	// Card にはあるが skills に無いスキルは、未知のスキルと同じ結果になる。
@@ -1090,8 +1094,12 @@ func TestA2ABackendClient_Skills_ConfiguredOrderIsKept(t *testing.T) {
 	infos, err := c.ListToolInfos(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []ToolInfo{
-		{Name: stubSkillSummarize, Description: "Summarize a document."},
-		{Name: stubSkillTranslate, Description: "Translate text between languages."},
+		{Name: stubSkillSummarize, Summary: "Summarize", Description: "Summarize a document."},
+		{
+			Name:        stubSkillTranslate,
+			Summary:     "Translate",
+			Description: "Translate text between languages.",
+		},
 	}, infos)
 }
 
@@ -1129,4 +1137,25 @@ func resultText(t *testing.T, res *mcp.CallToolResult) string {
 		b.WriteString(text.Text)
 	}
 	return b.String()
+}
+
+func TestA2ASkillSummary(t *testing.T) {
+	tests := []struct {
+		name  string
+		skill a2a.AgentSkill
+		want  string
+	}{
+		{
+			name:  "name",
+			skill: a2a.AgentSkill{ID: "translate", Name: "Translate"},
+			want:  "Translate",
+		},
+		{name: "empty name", skill: a2a.AgentSkill{ID: "translate"}, want: ""},
+		{name: "blank name", skill: a2a.AgentSkill{ID: "translate", Name: " \t"}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, a2aSkillSummary(tt.skill))
+		})
+	}
 }

@@ -114,7 +114,7 @@ func NewA2ABackendClient(
 		},
 		messageHTTPClient: &http.Client{
 			Transport: httpClientRoundTripper(
-				cfg.AuthValue, cfg.OAuth2, cfg.TokenExchange, nil, nil, cfg.ExtraHeaders,
+				cfg.AuthValue, cfg.EffectiveOAuth2(), cfg.TokenExchange, nil, nil, cfg.ExtraHeaders,
 			),
 		},
 	}
@@ -338,6 +338,16 @@ func a2aSkillInputSchema() map[string]any {
 	}
 }
 
+// a2aSkillSummary は、スキルの UI 向けの短い説明を返す。A2A の仕様で人が読むための名前と
+// されている name を使う（tools/list ではツールの title にも入れている）。空白だけなら空にする。
+// AgentSkill には _meta のような拡張用のフィールドが無いため、独自のキーは読まない。
+func a2aSkillSummary(skill a2a.AgentSkill) string {
+	if strings.TrimSpace(skill.Name) == "" {
+		return ""
+	}
+	return skill.Name
+}
+
 // a2aSkillDescription はスキルツールの description を組み立てる。運用者の指示文
 // （mcpServers / agents の description）を先頭に、続けて Agent Card のスキル情報を並べる。
 func a2aSkillDescription(instruction string, skill a2a.AgentSkill) string {
@@ -396,7 +406,8 @@ func (c *A2ABackendClient) ListTools(
 	return &mcp.ListToolsResult{Tools: c.skillTools(card)}, nil
 }
 
-// ListToolInfos は /mcp/list 用の（スキル ID, description）一覧を返す。
+// ListToolInfos は /mcp/list 用の（スキル ID, summary, description）一覧を返す。
+// summary は a2aSkillSummary で決める。
 func (c *A2ABackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error) {
 	card, err := c.EnsureCard(ctx)
 	if err != nil {
@@ -407,7 +418,11 @@ func (c *A2ABackendClient) ListToolInfos(ctx context.Context) ([]ToolInfo, error
 	for _, skill := range skills {
 		infos = append(
 			infos,
-			ToolInfo{Name: c.toolPrefix + skill.ID, Description: skill.Description},
+			ToolInfo{
+				Name:        c.toolPrefix + skill.ID,
+				Summary:     a2aSkillSummary(skill),
+				Description: skill.Description,
+			},
 		)
 	}
 	return infos, nil

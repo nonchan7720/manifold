@@ -58,6 +58,30 @@ mcpServers:
 
 リソースはツールの認可・`tools.include` / `exclude` の対象外で、エンドポイントの認証のみが掛かります。
 
+## カタログのツールの summary
+
+[`/mcp/list?tools=true`](authorization_ja.md#ポリシー作成用のツール一覧) の各ツールには、`description` とは別に `summary` があります。長い説明を出さずにツールを UI に表示するためのものです。MCP バックエンドのツールの `summary` は、次のうち空白だけでない最初の値です。
+
+1. ツールの `title`（MCP の仕様で定められた表示名）
+2. `annotations.title`
+3. `_meta["manifold.summary"]` の文字列（表示名は無いが、短い説明を UI に出したいバックエンド向け）
+
+どれも無ければ `summary` は `""` です。`_meta["manifold.summary"]` が文字列でなければ無視します。`_meta` だけを設定するバックエンドは、次のようになります。
+
+```json
+{
+  "name": "search_issues",
+  "description": "キーワード・ラベル・状態で Issue を検索します。……",
+  "_meta": {"manifold.summary": "Issue を検索する"}
+}
+```
+
+`summary` が付くのは `/mcp/list` だけです。`tools/list` には `summary` を足さず、バックエンドの `title` や `_meta` も従来どおり中継します。
+
+[A2A エージェント](a2a-agents_ja.md)のスキルも同じ考え方で、`summary` はスキルの `name` です。A2A の仕様で人が読むための名前とされているもので、`tools/list` ではツールの `title` にもなります。Agent Card のスキルには `_meta` のような拡張用のフィールドが無いため、代わりに読む値はありません。
+
+変更できないバックエンドなどで、MCP バックエンドのツールの `summary` を自分で決めたい場合は、[`tools.overrides.<tool>.summary`](tool-selection_ja.md) を使います。ツールの `title`・`annotations.title`・`_meta` より優先されます。A2A エージェントのスキルの `summary` は上書きできません（トップレベルの `agents` でも、`mcpServers.<name>.agents` でぶら下げたものでも同じです）。
+
 ## 関連ドキュメント
 
 - [認証](authentication_ja.md) — バックエンドへの認証。`oauth2` を書かない `http` バックエンドでは、OAuth 2.1 を自動検出します（[下流クライアントの登録](oauth-clients_ja.md#下流クライアントと上流クライアントのマッピング)と[上流向け CIMD](cimd/upstream-cimd_ja.md) を参照）

@@ -650,7 +650,7 @@ func (s *Server) IsMCPBackend() bool {
 // （/mcp/list など）からは転送できず、そうした処理はこのサーバーを問い合わせない。
 func (s *Server) RequiresCallerAuth() bool {
 	return s.IsMCPBackend() && s.Transport == MCPTransportHTTP &&
-		(s.ForwardCallerToken || s.OAuth2 != nil || s.TokenExchange != nil)
+		(s.ForwardCallerToken || s.EffectiveOAuth2() != nil || s.TokenExchange != nil)
 }
 
 // HasNonOAuth2BackendAuth は上流への認証として oauth2 以外（authValue / tokenExchange /
