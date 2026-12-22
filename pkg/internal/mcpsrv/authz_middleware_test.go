@@ -58,7 +58,11 @@ func (d *fakeDecider) AllowedTools(
 	return d.allowedToolsResult, nil
 }
 
-func (d *fakeDecider) AllowCatalog(_ context.Context, _ authz.Principal) (bool, error) {
+func (d *fakeDecider) AllowCatalog(
+	_ context.Context,
+	_ authz.Principal,
+	_ authz.CatalogScope,
+) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.allowCatalogResult, d.allowCatalogErr

@@ -7,7 +7,7 @@ services:
   #     - redis_data:/data
 
   otel:
-    image: grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1
+    image: grafana/otel-lgtm:0.43.0@sha256:6e5adca86c16a083ab3b0b64a2b023e0edf2ab4aafd2135482fabc2e0e443de2
     ports:
       - "3000:3000"   # Grafana UI
       - "4317:4317"   # OTLP gRPC
@@ -18,7 +18,7 @@ services:
   # profiles により `docker compose up -d` では起動しない（`mise run neo4j` で名前を指定して起動する）。
   neo4j:
     profiles: ["depgraph"]
-    image: neo4j:5.26.34@sha256:0bf0ec1c55ca60ea3841fe33615921909b3dd355cd77c1f37ef121fb7192cc88
+    image: neo4j:5.26.35@sha256:11840c0d05d796e092205eea604aec64d447e3f259fb7bde105d0adc14c8dd4f
     container_name: manifold-neo4j
     ports:
       - "127.0.0.1:27474:7474" # browser UI

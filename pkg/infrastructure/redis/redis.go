@@ -31,6 +31,19 @@ func (c *Client) prefixed(key string) string {
 
 // NewClient initializes a new Redis connection based on the provided configuration.
 func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
+	rdb, err := NewUniversalClient(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{client: rdb, keyPrefix: cfg.KeyPrefix}, nil
+}
+
+// NewUniversalClient は cfg の go-redis クライアントを計装付きで作り、PING で接続を
+// 確認する。返したクライアントは呼び出し側が閉じる。
+func NewUniversalClient(
+	ctx context.Context,
+	cfg *config.RedisConfig,
+) (redis.UniversalClient, error) {
 	var tlsConfig *tls.Config
 	if cfg.TLS || cfg.HasTLSOptions() {
 		var err error
@@ -109,10 +122,11 @@ func NewClient(ctx context.Context, cfg *config.RedisConfig) (*Client, error) {
 	defer cancel()
 
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		_ = rdb.Close()
 		return nil, fmt.Errorf("failed to connect to redis: %w", err)
 	}
 
-	return &Client{client: rdb, keyPrefix: cfg.KeyPrefix}, nil
+	return rdb, nil
 }
 
 // newTLSConfig は redis の設定から TLS の設定を作る。証明書のファイルは起動時に一度だけ

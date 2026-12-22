@@ -6,13 +6,43 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
-## Upgrading from 1.28.x or earlier
+## Upgrading from 1.31.x or earlier
 
-From 1.29.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
+From 1.32.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
 
-- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.28.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.29.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
+- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.31.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.32.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
 - **After changing tool names**: with skills, `tools.overrides`, `tools.include` and `tools.exclude` also change the rendered `SKILL.md`, so regenerate `tools.file` after editing them (as already required for `tools.exclude`).
 - **MCP backends**: the gateway now always declares the `io.modelcontextprotocol/skills` extension for an MCP backend server and answers `skills/list` (an empty list when the upstream has no skills) and `skills/get`. A `skill://` resource of the upstream, which used to be forwarded as-is, is now exposed under `skill://<server name>/...`. A client that read an upstream skill through the gateway by its original URI has to use the new one.
+
+## Upgrading from 1.30.x or earlier
+
+**`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.
+
+- A setup that relies on the token reaching a different host (for example an upstream that redirects to a separate API host) stops working. Put the real host in the configured URL.
+- A2A agents are unchanged (the token is still attached without checking the host).
+- No config change and no persisted data change. **Rolling update**: pods still on 1.30.x keep sending the token to every host. **Rolling back** returns to the old behavior.
+
+## Upgrading from 1.29.x or earlier
+
+**`callTimeout` now applies to OpenAPI / Swagger servers.** In 1.29.x and earlier, the HTTP request that a `tools/call` sends to the upstream API was cut off after a fixed `10s`, and `callTimeout` was accepted but ignored there. It now uses `callTimeout`. The default when unset stays `10s`, so configs without `callTimeout` behave as before. Set `callTimeout` to let slow upstream APIs finish, or take it from an environment variable with `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`. Fetching the spec (including `specRefresh`) has its own timeout and is not affected.
+
+- If an OpenAPI server already has `callTimeout` set, that value now takes effect in place of `10s`. Check it before upgrading.
+- **Rolling update and rollback**: older versions accept `callTimeout` on OpenAPI servers and ignore it, so no config change is needed. Pods on 1.29.x or earlier keep the `10s` limit, so during a rolling update the limit differs from pod to pod, and after a rollback it returns to `10s`.
+- When you raise `callTimeout`, an Ingress or load balancer in front of the gateway with a shorter timeout cuts the call first, and graceful shutdown cuts calls still running after `shutdown.timeout` (default `30s`). Raise those too if you rely on long calls.
+
+**On an OpenAPI / Swagger server, a 4xx / 5xx answer from the upstream API is now an error result.** In 1.29.x and earlier, `tools/call` returned the upstream error body as a normal result (`isError` was not set), so the call looked successful. From the next release, it returns `isError: true` (see [Upstream errors](openapi.md#upstream-errors-4xx--5xx)). What changes:
+
+- A client that looks at `isError` now sees these calls as failures and may retry or stop.
+- The audit log `outcome` changes from `success` to `tool_error`, and the tool metrics count these calls as errors, so error rates and alerts that use them go up.
+- `structuredContent` is no longer set on these results.
+- The first text item is a new line such as `HTTP 404 Not Found`, followed by the upstream body. A client that parsed the first text item as JSON must skip that line or read `_meta["manifold.httpStatus"]` instead.
+- Other tool failures (for example a network error while calling the upstream API) are also returned as `isError` results now, not as protocol errors.
+
+No config change is needed, and no persisted data (Redis / SQLite) changes. **During a rolling update**, pods still on 1.29.x answer as before, so the same upstream error can look different depending on the pod that served it. **Rolling back** needs no config change; the behavior simply returns to the old one.
+
+If one Manifold relays another as an MCP backend and the relaying one has `toolMetrics` enabled, update the relaying gateway first (and roll it back last). A relaying gateway on 1.29.x or earlier does not know `_meta["manifold.httpStatus"]`, so for an upstream error returned by a newer backend it records the error text, including the start of the upstream body (up to 1024 bytes), in the event's `ErrorMessage`. Events already sent are not removed by a later update.
+
+## Upgrading from 1.28.x or earlier
 
 1.29.0 adds `redis.tls_ca_file`, `tls_cert_file`, `tls_key_file` and `tls_server_name`. Existing configs need no change. 1.28.x and earlier ignore these fields and verify the server certificate against the system trust store, so with a private CA an older pod fails to connect at startup. It does not fall back to an unverified connection.
 

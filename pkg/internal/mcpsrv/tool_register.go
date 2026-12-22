@@ -46,9 +46,11 @@ type Tool struct {
 
 // ToolInfo is the catalog entry of a registered tool for /mcp/list?tools=true.
 // For an OpenAPI tool, Summary and Description are the source operation's
-// summary and description verbatim (empty when the spec omits them). For a
-// tool from another kind of backend, Description is the tool's description
-// and Summary is empty.
+// summary and description verbatim (empty when the spec omits them). For an
+// MCP backend tool, Description is the tool's description and Summary is its
+// title, else annotations.title, else _meta["manifold.summary"] (see
+// backendToolSummary). For an A2A agent skill, Summary is the skill's name
+// (see a2aSkillSummary).
 type ToolInfo struct {
 	Name        string
 	Summary     string

@@ -9,7 +9,7 @@ The HTTP endpoints exposed by Manifold.
 | Method | Path                 | Description                                      |
 | ------ | -------------------- | ------------------------------------------------ |
 | `POST` | `/mcp/{server_name}` | MCP requests (Streamable HTTP). `{server_name}` is an `mcpServers` or `agents` entry |
-| `GET`  | `/mcp/list`          | List registered servers (names, descriptions and services). Add `?tools=true` for the tool catalog (see [Tool catalog for policy authoring](authorization.md#tool-catalog-for-policy-authoring)) |
+| `GET`  | `/mcp/list`          | List registered servers (names, descriptions and services). Add `?tools=true` for the tool catalog (see [Tool catalog for policy authoring](authorization.md#tool-catalog-for-policy-authoring)); servers that need the caller's own token are returned as `authRequired: true` (with `error` and `errorDetails`) without being queried. Add `&server=<name>` to return only that server's entry; with `tools=true`, the caller's `Authorization: Bearer` is then used for that server's catalog request only, and how it reaches the upstream follows the server's authentication method (forwarded for `forwardCallerToken` / `oauth2`, the exchange source for `tokenExchange`, not sent otherwise). Without `tools=true`, nothing is verified and only the name, description and service are returned (`404` for an unknown name, `401` when `tools=true` and the server has `auth.jwt` and the token is missing or invalid) |
 
 ## OAuth 2.1
 

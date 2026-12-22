@@ -2,14 +2,19 @@
 golangci-lint = "go:github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
 setup-envtest = "go:sigs.k8s.io/controller-runtime/tools/setup-envtest"
 runn = "aqua:k1LoW/runn"
+buf = "go:github.com/bufbuild/buf/cmd/buf"
+protoc-gen-go = "go:google.golang.org/protobuf/cmd/protoc-gen-go"
 
 [tools]
 go = "1.27.5"
-golangci-lint = "2.15.0"
+golangci-lint = "2.16.0"
 setup-envtest = "0.25.3"
 runn = "1.11.1"
+buf = "1.76.0"
+# go.mod の google.golang.org/protobuf と揃える
+protoc-gen-go = "1.36.12"
 # 依存グラフの解析（.depgraph.yml）。Claude Code のプラグイン（.claude/settings.json）と CI（depgraph:ci）が使う。
-"github:nonchan7720/depgraph" = "0.1.14"
+"github:nonchan7720/depgraph" = "0.1.17"
 
 [env]
 # depgraph の接続先（compose.yaml の neo4j。ローカル開発用の資格情報）

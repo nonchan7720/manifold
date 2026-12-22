@@ -5,12 +5,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,4 +154,63 @@ func TestMCPBackendClient_Stdio_ProcessDetachedFromRequestCtx(t *testing.T) {
 		t.Fatal("process was killed by request context cancellation")
 	case <-time.After(300 * time.Millisecond):
 	}
+}
+
+// lastAuth はハンドラのゴルーチンが書き、テストが読む Authorization を保持する。
+type lastAuth struct {
+	mu sync.Mutex
+	v  string
+}
+
+func (a *lastAuth) set(v string) { a.mu.Lock(); a.v = v; a.mu.Unlock() }
+
+func (a *lastAuth) get() string { a.mu.Lock(); defer a.mu.Unlock(); return a.v }
+
+// newTestMCPHTTPBackendWithAuth は、受けた最後のリクエストの Authorization を
+// auth に記録する MCP バックエンドを起動する。
+func newTestMCPHTTPBackendWithAuth(
+	t *testing.T,
+	auth *lastAuth,
+) (*httptest.Server, *testConnCounter) {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "backend", Version: "0.0.1"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "echo"}, func(
+		_ context.Context, _ *mcp.CallToolRequest, _ map[string]any,
+	) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	h := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true},
+	)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.set(r.Header.Get("Authorization"))
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(hs.Close)
+	return hs, &testConnCounter{}
+}
+
+// forwardCallerToken: 呼び出し元のトークンが http バックエンドへ届き、
+// headers の Authorization より優先され、トークンが空なら headers の値が残る。
+func TestMCPBackendClient_ForwardCallerToken(t *testing.T) {
+	t.Setenv("TEST", "true")
+	var gotAuth lastAuth
+	hs, _ := newTestMCPHTTPBackendWithAuth(t, &gotAuth)
+	c := &MCPBackendClient{name: "b", cfg: &config.Server{
+		Transport:          config.MCPTransportHTTP,
+		URL:                hs.URL,
+		ForwardCallerToken: true,
+		ExtraHeaders:       map[string]string{"Authorization": "Bearer fixed"},
+	}}
+	t.Cleanup(c.Close)
+
+	ctx := contexts.ToRequestAuthHeader(t.Context(), "Bearer caller")
+	_, err := c.ListTools(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, "Bearer caller", gotAuth.get())
+
+	_, err = c.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	require.Equal(t, "Bearer fixed", gotAuth.get())
 }

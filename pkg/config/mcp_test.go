@@ -988,3 +988,85 @@ func TestServer_Validate_ClientRegistration(t *testing.T) {
 		})
 	}
 }
+
+func TestServer_CallTimeoutOrDefault_OpenAPIDefaultsTo10s(t *testing.T) {
+	s := Server{Spec: "openapi.yaml", BaseURL: "https://api.example.com"}
+	require.Equal(t, DefaultOpenAPICallTimeout, s.CallTimeoutOrDefault())
+	require.Equal(t, 10*time.Second, s.CallTimeoutOrDefault())
+
+	s.CallTimeout = 180 * time.Second
+	require.Equal(t, 180*time.Second, s.CallTimeoutOrDefault())
+}
+
+func TestServer_CallTimeoutOrDefault_OpenAPIWithToolsFile(t *testing.T) {
+	s := Server{Tools: &ToolsConfig{File: "tools.json"}}
+	require.True(t, s.IsOpenAPI())
+	require.Equal(t, DefaultOpenAPICallTimeout, s.CallTimeoutOrDefault())
+}
+
+func TestServer_CallTimeoutOrDefault_MCPBackendKeeps60s(t *testing.T) {
+	s := Server{Transport: MCPTransportHTTP, URL: "https://mcp.example.com"}
+	require.False(t, s.IsOpenAPI())
+	require.Equal(t, 60*time.Second, s.CallTimeoutOrDefault())
+}
+
+func TestServer_Validate_ForwardCallerToken(t *testing.T) {
+	oauth2 := &OAuth2{
+		ClientID: "a", ClientSecret: "b",
+		AuthURL: "https://example.com/auth", TokenURL: "https://example.com/token",
+	}
+	tests := []struct {
+		name   string
+		mutate func(*Server)
+		errMsg string
+	}{
+		{name: "default is off", mutate: func(s *Server) { s.ForwardCallerToken = false }},
+		{name: "http transport"},
+		{
+			name:   "stdio rejected",
+			mutate: func(s *Server) { s.Transport = MCPTransportStdio; s.URL = ""; s.Command = "x" },
+			errMsg: "only supported for the http transport",
+		},
+		{
+			name:   "openapi rejected",
+			mutate: func(s *Server) { s.Spec = "spec.yaml" },
+			errMsg: "only supported for the http transport",
+		},
+		{
+			name:   "authValue rejected",
+			mutate: func(s *Server) { s.AuthValue = &AuthValue{Header: "X-Key", Value: "v"} },
+			errMsg: "cannot be combined with",
+		},
+		{
+			name:   "oauth2 rejected",
+			mutate: func(s *Server) { s.OAuth2 = oauth2 },
+			errMsg: "cannot be combined with",
+		},
+		{
+			name:   "tokenExchange rejected",
+			mutate: func(s *Server) { s.TokenExchange = &TokenExchange{URL: "https://example.com/x"} },
+			errMsg: "cannot be combined with",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := validCIMDServer("")
+			s.ForwardCallerToken = true
+			if tt.mutate != nil {
+				tt.mutate(&s)
+			}
+			err := s.ValidateWithContext(t.Context())
+			if tt.errMsg != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.errMsg)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestServer_HasNonOAuth2BackendAuth_ForwardCallerToken(t *testing.T) {
+	require.True(t, (&Server{ForwardCallerToken: true}).HasNonOAuth2BackendAuth())
+	require.False(t, (&Server{}).HasNonOAuth2BackendAuth())
+}

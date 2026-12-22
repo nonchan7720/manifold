@@ -464,3 +464,57 @@ func TestFileFetchConfig_WithDefaults(t *testing.T) {
 		})
 	}
 }
+
+// --- toolMetrics ---
+
+func TestLoadInternal_ToolMetrics_DisabledByDefault(t *testing.T) {
+	t.Setenv("GOOGLE_CLIENT_ID", "dummy")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "dummy")
+	cfg, err := loadInternal(t.Context(), "")
+	require.NoError(t, err)
+	require.False(t, cfg.ToolMetrics.Enabled)
+	require.Nil(t, cfg.ToolMetrics.SQS)
+	require.Nil(t, cfg.ToolMetrics.Redis)
+}
+
+func TestLoadInternal_ToolMetrics_EnvOverride_FlushInterval(t *testing.T) {
+	t.Setenv("GOOGLE_CLIENT_ID", "dummy")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "dummy")
+	t.Setenv("TOOLMETRICS_FLUSHINTERVAL", "250ms")
+	cfg, err := loadInternal(t.Context(), "")
+	require.NoError(t, err)
+	require.Equal(t, 250*time.Millisecond, cfg.ToolMetrics.FlushInterval)
+}
+
+// OpenAPI サーバーの callTimeout は ${VAR:-default} で環境変数から与えられる。
+// 未設定なら既定（DefaultOpenAPICallTimeout = 10s）を維持する。
+func TestLoadInternal_OpenAPICallTimeout_FromEnv(t *testing.T) {
+	const doc = `
+gateway:
+  encryptKey: ` + validEncryptKey + `
+sqlite:
+  path: ":memory:"
+mcpServers:
+  crm:
+    description: CRM API
+    spec: https://example.com/openapi.json
+    baseURL: https://example.com
+    callTimeout: ${CRM_CALL_TIMEOUT:-10s}
+  plain:
+    description: Plain API
+    spec: https://example.com/openapi.json
+    baseURL: https://example.com
+`
+	t.Run("env var set", func(t *testing.T) {
+		t.Setenv("CRM_CALL_TIMEOUT", "180s")
+		cfg, err := loadFromYAML(t, doc)
+		require.NoError(t, err)
+		require.Equal(t, 180*time.Second, cfg.MCPServer["crm"].CallTimeoutOrDefault())
+		require.Equal(t, DefaultOpenAPICallTimeout, cfg.MCPServer["plain"].CallTimeoutOrDefault())
+	})
+	t.Run("env var unset falls back to 10s", func(t *testing.T) {
+		cfg, err := loadFromYAML(t, doc)
+		require.NoError(t, err)
+		require.Equal(t, 10*time.Second, cfg.MCPServer["crm"].CallTimeoutOrDefault())
+	})
+}

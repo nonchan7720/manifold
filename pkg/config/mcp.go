@@ -45,6 +45,12 @@ const (
 // message/send to an A2A agent.
 const DefaultCallTimeout = 60 * time.Second
 
+// DefaultOpenAPICallTimeout は OpenAPI / Swagger モードのサーバーで、
+// Server.CallTimeout が未設定（0 以下）のときに使う。tools/call 1 回が上流 API へ送る
+// HTTP リクエストの上限。1.29.x 以前の固定値（10 秒）を既定として維持する。
+// 変えたい場合は callTimeout を設定する（${VAR:-10s} で環境変数から与えられる）。
+const DefaultOpenAPICallTimeout = 10 * time.Second
+
 type Servers map[string]*Server
 
 type Server struct {
@@ -79,6 +85,11 @@ type Server struct {
 	// バックエンドへ付ける（OpenAPI モードと http トランスポートのみ）。
 	GoogleServiceAccount *GoogleServiceAccount `mapstructure:"googleServiceAccount"`
 
+	// ForwardCallerToken は呼び出し元の Authorization: Bearer を、そのままバックエンドへ
+	// 転送する（http トランスポートのみ）。OAuth を広告しない単純な Bearer 認証の
+	// 上流向け。authValue / oauth2 / tokenExchange / googleServiceAccount とは排他。
+	ForwardCallerToken bool `mapstructure:"forwardCallerToken"`
+
 	// Auth はこのサーバーの /mcp/{name} に対する下流（MCP クライアント → Manifold）
 	// 側の認証設定。バックエンドへの認証（authValue など）とは独立している。
 	Auth *ServerAuth `mapstructure:"auth"`
@@ -109,7 +120,9 @@ type Server struct {
 	Identity string `mapstructure:"identity"` // identities プロファイル名の参照
 
 	// CallTimeout はバックエンドへの 1 回のリクエストのタイムアウト（http / stdio /
-	// reverse、A2A は message/send）。未設定/0以下は DefaultCallTimeout。
+	// reverse、A2A は message/send、OpenAPI モードでは tools/call 1 回が上流へ送る
+	// HTTP リクエスト。spec の取得には効かない）。未設定/0以下は、OpenAPI モードでは
+	// DefaultOpenAPICallTimeout、それ以外は DefaultCallTimeout。
 	CallTimeout time.Duration `mapstructure:"callTimeout"`
 
 	// a2a トランスポート用（agents ディレクティブから Agent.Server で生成される）。
@@ -134,10 +147,14 @@ type Server struct {
 	Agents Agents `mapstructure:"agents"`
 }
 
-// CallTimeoutOrDefault returns CallTimeout, falling back to DefaultCallTimeout
-// when unset.
+// CallTimeoutOrDefault returns CallTimeout, falling back to
+// DefaultOpenAPICallTimeout for OpenAPI mode servers and DefaultCallTimeout
+// otherwise when unset.
 func (s Server) CallTimeoutOrDefault() time.Duration {
 	if s.CallTimeout <= 0 {
+		if s.IsOpenAPI() {
+			return DefaultOpenAPICallTimeout
+		}
 		return DefaultCallTimeout
 	}
 	return s.CallTimeout
@@ -323,6 +340,7 @@ func (s Server) ValidateWithContext(ctx context.Context) error {
 				s.GoogleServiceAccount,
 			)
 		})),
+		validation.Field(&s.ForwardCallerToken, validation.By(s.validateForwardCallerToken)),
 		validation.Field(&s.OAuth2),
 		validation.Field(&s.TokenExchange),
 		validation.Field(&s.CIMDClientID, validation.By(s.validateCIMDClientID)),
@@ -443,6 +461,28 @@ func (s Server) validateReverseTransport(any) error {
 	default:
 		return nil
 	}
+}
+
+// validateForwardCallerToken は forwardCallerToken を使えるのが http トランスポートの
+// MCP バックエンドのみであること、他の認証設定と排他であることを検証する。
+// OpenAPI モードは元から呼び出し元のトークンを転送するため対象外。
+func (s Server) validateForwardCallerToken(any) error {
+	if !s.ForwardCallerToken {
+		return nil
+	}
+	if s.IsOpenAPI() || s.Transport != MCPTransportHTTP {
+		return fmt.Errorf(
+			"is only supported for the http transport " +
+				"(OpenAPI mode already forwards the caller's token)",
+		)
+	}
+	if s.AuthValue != nil || s.OAuth2 != nil || s.TokenExchange != nil ||
+		s.GoogleServiceAccount != nil {
+		return fmt.Errorf(
+			"cannot be combined with authValue, oauth2, tokenExchange or googleServiceAccount",
+		)
+	}
+	return nil
 }
 
 // validateGoogleServiceAccount は googleServiceAccount を使えるのが OpenAPI モードと
@@ -601,11 +641,47 @@ func (s *Server) IsMCPBackend() bool {
 		s.Transport != MCPTransportReverse && s.Transport != MCPTransportA2A
 }
 
+// RequiresCallerAuth は、このサーバーへ問い合わせるのに呼び出し元自身のトークンが要るかを返す。
+// MCP バックエンド（http）で forwardCallerToken・oauth2・tokenExchange のいずれかが有効なとき真になる。
+// tokenExchange の RoundTripper は呼び出し元のトークンが空だと 401 を合成するため、
+// トークン無しの全件一覧からは問い合わせられない。
+// oauth2 は OAuth 自動検出で実行時に後付けされうるので、結果は呼び出し時点の値を反映する。
+// 呼び出し元のトークンは 1 つのサーバー向けなので、複数サーバーを横断する処理
+// （/mcp/list など）からは転送できず、そうした処理はこのサーバーを問い合わせない。
+func (s *Server) RequiresCallerAuth() bool {
+	return s.IsMCPBackend() && s.Transport == MCPTransportHTTP &&
+		(s.ForwardCallerToken || s.OAuth2 != nil || s.TokenExchange != nil)
+}
+
 // HasNonOAuth2BackendAuth は上流への認証として oauth2 以外（authValue / tokenExchange /
-// googleServiceAccount）が設定されているかを返す。これらと oauth2 は排他（validateSingleAuth）
-// なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。
+// googleServiceAccount / forwardCallerToken）が設定されているかを返す。これらと oauth2 は
+// 排他なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。
+// forwardCallerToken は呼び出し元が自前のトークンを持ち込む設定で、gateway が上流へ
+// ログインさせる必要がないため、検出も止める。
 func (s *Server) HasNonOAuth2BackendAuth() bool {
-	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil
+	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil ||
+		s.ForwardCallerToken
+}
+
+// ForwardsCallerTokenInCleartext は forwardCallerToken が真で、バックエンドの URL が
+// ループバック以外の http:// のとき真を返す。呼び出し元のトークンが平文で流れる設定で、
+// 起動時の警告に使う（拒否はしない）。
+func (s *Server) ForwardsCallerTokenInCleartext() bool {
+	if !s.ForwardCallerToken {
+		return false
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") && !IsLoopbackHost(u.Hostname())
+}
+
+// UsesOwnAuthorizationServer は Manifold がこのサーバーの認可サーバーとして振る舞うかを返す。
+// forwardCallerToken のサーバーは呼び出し元が自前のトークンを持ち込むので、
+// Manifold の認可エンドポイントは使えない。
+func (s *Server) UsesOwnAuthorizationServer() bool {
+	return !s.ForwardCallerToken
 }
 
 // IsA2ABackend はこの Server が agents ディレクティブ由来の A2A エージェントかどうかを返す。

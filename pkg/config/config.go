@@ -38,6 +38,8 @@ type Config struct {
 	Audit AuditConfig `mapstructure:"audit"`
 	// Guardrail は tools/call に掛けるガードレール。
 	Guardrail GuardrailConfig `mapstructure:"guardrail"`
+
+	ToolMetrics ToolMetricsConfig `mapstructure:"toolMetrics"`
 }
 
 // URL パスセグメントとして使われるサーバー名として妥当な文字集合。
@@ -52,6 +54,7 @@ type edgeContextKey struct{}
 func (c *Config) ValidateWithContext(ctx context.Context) error {
 	ctx = context.WithValue(ctx, edgeContextKey{}, c.Gateway.Edge.WithDefaults())
 	ctx = context.WithValue(ctx, identitiesContextKey{}, c.Identities)
+	ctx = context.WithValue(ctx, redisContextKey{}, c.Redis)
 	return validation.ValidateStructWithContext(
 		ctx,
 		c,
@@ -135,6 +138,7 @@ func (c *Config) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Authz),
 		validation.Field(&c.OAuth),
 		validation.Field(&c.FileFetch),
+		validation.Field(&c.ToolMetrics),
 	)
 }
 

@@ -26,6 +26,7 @@ This page covers how the config file is laid out and the settings shared by ever
 | `authz` | Tool authorization (OPA) | [Tool authorization](authorization.md) |
 | `guardrail` | Guardrails | [Guardrails](guardrails.md) |
 | `audit` | Audit log | [Audit log](audit-log.md) |
+| `toolMetrics` | Tool-call metrics sent to a queue | [Tool-call metrics](tool-metrics.md) |
 | `telemetry` | OpenTelemetry | [Observability](observability.md) |
 
 ## Splitting the config across files (`include`)
@@ -142,7 +143,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `command`       | string            | Command for the stdio transport                                      |
 | `args`          | []string          | Arguments for the stdio command                                      |
 | `env`           | map[string]string | Environment variables for the stdio process                          |
-| `callTimeout`   | duration          | Timeout of one request to an MCP backend (`http` / `stdio` / `reverse`), such as `tools/call` or `tools/list` (default `60s`). A timed-out call returns an error to the caller; on `reverse`, a timed-out `tools/call` is a tool error saying the tab did not respond, and a timed-out `tools/list` when the tab connects fails that connection. It does not stop the stdio process |
+| `callTimeout`   | duration          | Timeout of one request to a backend: for an MCP backend (`http` / `stdio` / `reverse`), such as `tools/call` or `tools/list` (default `60s`); for an OpenAPI / Swagger server, the one HTTP request a `tools/call` sends upstream (default `10s`; fetching the spec is not affected). To set it per environment, use `${VAR:-default}` expansion, e.g. `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`. A longer call can still be cut short by an Ingress or load balancer in front of the gateway with a shorter timeout, and by graceful shutdown after `shutdown.timeout` (default `30s`). A timed-out call returns an error to the caller; on `reverse`, a timed-out `tools/call` is a tool error saying the tab did not respond, and a timed-out `tools/list` when the tab connects fails that connection. It does not stop the stdio process |
 | `spec`          | string            | Path, URL, or `configmap://<namespace>/<name>/<key>` reference to an OpenAPI/Swagger specification. Required for OpenAPI mode unless `tools.file` is set — the gateway never reads it then, but `manifold openapi generate`, `--check`, and `openapi tools --from-spec` need it |
 | `baseURL`       | string            | API base URL for OpenAPI mode. With `spec`, defaults to the spec's first `servers` entry (a relative one is resolved against the spec URL); config validation (and gateway startup) fails when that yields no absolute http(s) URL, so set `baseURL` explicitly when a local spec file has no `servers` or only relative ones such as `/api/v1` (behavior change in 1.19). Required with `tools.file` alone |
 | `headers`       | map[string]string | Extra headers added to API requests                                  |
@@ -152,6 +153,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `clientRegistration` | string | How Manifold registers with this upstream MCP server during OAuth auto-discovery (`http` transport): `dcr` or `cimd`. Unset: try CIMD first (when `cimdClientID` is set and the upstream supports it), otherwise DCR. When set, only that method is used with no fallback: `cimd` requires `cimdClientID` and fails discovery if no authorization server supports CIMD; `dcr` cannot be combined with `cimdClientID` and needs a `registration_endpoint`. Cannot be combined with `oauth2` |
 | `cimdClientID`  | string            | OAuth Client ID Metadata Document URL (`https://`) that Manifold presents to this upstream MCP server (`http` transport). Used instead of DCR when the upstream supports CIMD; cannot be combined with `oauth2`. See [docs/cimd/upstream-cimd.md](cimd/upstream-cimd.md) |
 | `googleServiceAccount` | object     | Google service account settings, OpenAPI mode and `http` transport only (see [Authentication](authentication.md#google-service-account-googleserviceaccount)) |
+| `forwardCallerToken` | bool | Forward the caller's `Authorization: Bearer` token to the backend (`http` transport only; default `false`). Only to the host of `url`. Cannot be combined with `authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount`, and disables upstream OAuth auto-discovery for the server (see [Authentication](authentication.md#forwarding-the-callers-token-forwardcallertoken)) |
 | `auth.jwt`      | object            | Verify the client's Bearer JWT at the gateway (see [Authentication](authentication.md#verifying-client-jwts-at-the-gateway-authjwt))            |
 | `specRefreshInterval` | duration    | Per-server override of `gateway.specRefresh.interval`. `0` disables refreshing for this server |
 | `specRefreshRejectOn` | string      | Per-server override of `gateway.specRefresh.rejectOn` (`ERR`, `WARN`, `INFO`). `NONE` (or `""`) never rejects for this server |
@@ -164,7 +166,7 @@ Server names (`<name>`) are used in URL paths, so only alphanumerics, `_`, and `
 | `apps`          | bool              | Treat hosts that don't declare MCP Apps support per request as supporting it. `http` / `stdio` only (see [MCP Apps](mcp-backends.md#mcp-apps-apps)) |
 | `prompts.url` / `prompts.file` | string | Source of the prompts document for an OpenAPI-mode server; exactly one (see [Prompts for an OpenAPI backend](openapi.md#prompts-for-an-openapi-backend-prompts)) |
 
-`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` are mutually exclusive; only one may be configured at a time. `auth.jwt` is independent of them: it governs the client-to-gateway side, the others the gateway-to-backend side.
+`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` / `forwardCallerToken` are mutually exclusive; only one may be configured at a time. `auth.jwt` is independent of them: it governs the client-to-gateway side, the others the gateway-to-backend side.
 
 ## Session and token store
 

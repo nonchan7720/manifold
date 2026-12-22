@@ -175,12 +175,21 @@ func (d *OPADecider) AllowedTools(
 }
 
 // AllowCatalog reports whether p may read the unfiltered tool catalog
-// (GET /mcp/list?tools=true).
-func (d *OPADecider) AllowCatalog(ctx context.Context, p Principal) (bool, error) {
-	return d.decide(ctx, "authz/OPADecider/AllowCatalog", d.decisionPath.Catalog, p, map[string]any{
+// (GET /mcp/list?tools=true). scope.Server が空（全件）のときの input は user と groups
+// だけで、従来と変わらない。Server があるときだけ、Allow と同じキーで server と service
+// を足す。
+func (d *OPADecider) AllowCatalog(
+	ctx context.Context, p Principal, scope CatalogScope,
+) (bool, error) {
+	input := map[string]any{
 		d.input.User:   p.UserID,
 		d.input.Groups: p.Groups,
-	})
+	}
+	if scope.Server != "" {
+		input[d.input.Server] = scope.Server
+		input[d.input.Service] = scope.serviceCode()
+	}
+	return d.decide(ctx, "authz/OPADecider/AllowCatalog", d.decisionPath.Catalog, p, input)
 }
 
 // decide は Allow と AllowCatalog に共通する、真偽値を返す決定の問い合わせ。input に

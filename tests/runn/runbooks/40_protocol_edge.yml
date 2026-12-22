@@ -308,7 +308,7 @@ steps:
       && fromJSON(allowed.result.content[0].text).id == 3
   # --- tools/call arguments
   argument_missing_required:
-    desc: "A missing required argument is not rejected by the gateway: the backend answers 400 and its text comes back as the tool output"
+    desc: "A missing required argument is not rejected by the gateway: the backend's 400 comes back as a tool error with the status line, its text and _meta manifold.httpStatus"
     req:
       /mcp/petstore:
         post:
@@ -321,9 +321,13 @@ steps:
       let rpc = fromJSON(trimPrefix(filter(split(current.res.rawBody, "\n"), hasPrefix(#, "data:"))[0], "data:"));
       current.res.status == 200
       && rpc.error == nil
-      && rpc.result.content[0].text == "invalid pet id\n"
+      && rpc.result.isError == true
+      && rpc.result._meta["manifold.httpStatus"] == 400
+      && rpc.result.content[0].text == "HTTP 400 Bad Request"
+      && rpc.result.content[1].text == "invalid pet id\n"
+      && rpc.result.structuredContent == nil
   argument_wrong_type:
-    desc: "A non-numeric petId is forwarded as is and the backend's 400 text comes back"
+    desc: "A non-numeric petId is forwarded as is and the backend's 400 comes back as a tool error with its text"
     req:
       /mcp/petstore:
         post:
@@ -336,7 +340,11 @@ steps:
       let rpc = fromJSON(trimPrefix(filter(split(current.res.rawBody, "\n"), hasPrefix(#, "data:"))[0], "data:"));
       current.res.status == 200
       && rpc.error == nil
-      && rpc.result.content[0].text == "invalid pet id\n"
+      && rpc.result.isError == true
+      && rpc.result._meta["manifold.httpStatus"] == 400
+      && rpc.result.content[0].text == "HTTP 400 Bad Request"
+      && rpc.result.content[1].text == "invalid pet id\n"
+      && rpc.result.structuredContent == nil
   argument_unknown_key:
     desc: "An argument the operation does not declare is ignored"
     req:

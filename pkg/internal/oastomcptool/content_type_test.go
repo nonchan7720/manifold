@@ -3,6 +3,7 @@ package oastomcptool
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,6 +85,15 @@ func TestCreateToolFunction_BinaryResponse_Encoding(t *testing.T) {
 			op := &openapi3.Operation{}
 			fn := CreateToolFunction(http.DefaultClient, "/file", "get", op, srv.URL, nil, true)
 			body, ct, err := fn(context.Background(), map[string]any{})
+			if tt.status >= 400 {
+				// 4xx/5xx は UpstreamHTTPError で返り、ボディは base64 化されない
+				upstreamErr, ok := errors.AsType[*UpstreamHTTPError](err)
+				require.True(t, ok)
+				require.Equal(t, tt.status, upstreamErr.StatusCode)
+				require.Equal(t, tt.contentType, upstreamErr.ContentType)
+				require.Equal(t, tt.body, upstreamErr.Body)
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, tt.contentType, ct)
 			if tt.wantBase64 {

@@ -34,6 +34,17 @@ File arguments and binary responses are covered in [File inputs and binary respo
 - **Request bodies on GET / DELETE**: when the spec defines a request body (`requestBody` in OpenAPI 3.x, `in: body` / `in: formData` in Swagger 2.x), it appears in the input schema regardless of the method and is sent when the caller passes a value. On GET / DELETE, no body and no `Content-Type` are sent when no value is passed.
 - **Swagger 2.x `in: formData` arrays** are sent according to `collectionFormat`: the default `csv` joins values as `a,b`, `ssv` with a space, `tsv` with a tab, `pipes` with `|`, and `multi` repeats the field once per element.
 
+### Upstream errors (4xx / 5xx)
+
+When the upstream API answers with HTTP 400 or above, the `tools/call` result has `isError: true`, so clients, the audit log (`outcome: tool_error`) and the tool metrics count the call as a failure.
+
+- **Content**: the first text item is one line with the status, such as `HTTP 404 Not Found` (only the number when the status has no standard text). The upstream body follows as text, so the reason can be read; an empty body is replaced by the status text. Two kinds of body are replaced by a line with the declared type and size, such as `(response body omitted: 512 bytes, image/png)`: an `image/*`, `audio/*` or `video/*` body (also when it is valid UTF-8, such as SVG, so that it does not bypass the guardrail's file limits and checks as text), and a body that is not valid UTF-8. When the type is `application/octet-stream` or missing, the media type is detected from the body, as for a normal response.
+- **`_meta`**: the status code is also in `_meta["manifold.httpStatus"]` as a number (`404`), for clients that want it without parsing the text.
+- **No `structuredContent`**: it is never set on an error, even when the body is a JSON object. The error body does not follow the tool's output schema.
+- **No `tools.resultFilter`**: the [result filter](result-filter.md) does not apply to an error result, so the full body is returned.
+- An error body is never converted to image or audio content or uploaded to media storage. Binary fields in it are not replaced by media URLs, and it is not base64-encoded.
+- Only the status goes to the trace span and the tool-call event (the metrics record); the upstream body does not. The event is recognized by `_meta["manifold.httpStatus"]`, so this also holds on a gateway that relays another Manifold as an MCP backend.
+
 ### Very large specs
 
 Building a tool's input schema expands every schema it references, nested objects included. A spec that references the same large definition from many properties can make that expansion explode, so Manifold stops after 10,000 schemas per property (and per request body field summary). Past the limit, the remaining schemas are shown in a shallow form without their nested properties, and the client sees less detail. Manifold still sends the call and passes those values on as they are, with one exception: a `format: binary` field nested inside the omitted part is not recognized as a file, so it is sent as an ordinary value (for example a `field[file][text]` form field instead of a file part), and an upstream API that expects a file there rejects the call. A binary field that is itself beyond the limit is still handled as a file. Searching a response for [binary fields](files.md#binary-fields-inside-a-json-response) stops the same way after 10,000 locations per operation.

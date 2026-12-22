@@ -69,7 +69,7 @@ func TestOPADecider_AllowCatalog_RecordsSpan(t *testing.T) {
 	s.response = `{"result": true}`
 	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
 
-	_, err := d.AllowCatalog(t.Context(), testPrincipal())
+	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.NoError(t, err)
 
 	require.True(t, hasSpanNamed(exporter, "authz/OPADecider/AllowCatalog"))

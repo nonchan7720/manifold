@@ -26,6 +26,7 @@
 | `authz` | ツール認可（OPA） | [ツール認可](authorization_ja.md) |
 | `guardrail` | ガードレール | [ガードレール](guardrails_ja.md) |
 | `audit` | 監査ログ | [監査ログ](audit-log_ja.md) |
+| `toolMetrics` | ツール呼び出しメトリクスのキュー送信 | [ツール呼び出しメトリクス](tool-metrics_ja.md) |
 | `telemetry` | OpenTelemetry | [オブザーバビリティ](observability_ja.md) |
 
 ## 設定ファイルの分割（`include`）
@@ -142,7 +143,7 @@ allow if {
 | `command`       | string            | stdio トランスポートのコマンド                             |
 | `args`          | []string          | stdio コマンドの引数                                       |
 | `env`           | map[string]string | stdio プロセスの環境変数                                   |
-| `callTimeout`   | duration          | MCP バックエンド（`http` / `stdio` / `reverse`）への 1 回のリクエスト（`tools/call` や `tools/list` など）のタイムアウト（既定 `60s`）。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はタブが応答しなかったことを伝えるツールエラーになり、タブ接続時の `tools/list` がタイムアウトするとその接続は失敗します。stdio のプロセスは止めません |
+| `callTimeout`   | duration          | バックエンドへの 1 回のリクエストのタイムアウト。MCP バックエンド（`http` / `stdio` / `reverse`）では `tools/call` や `tools/list` など 1 回のリクエスト（既定 `60s`）、OpenAPI / Swagger サーバーでは `tools/call` が上流へ送る 1 回の HTTP リクエスト（既定 `10s`。spec の取得には効きません）。環境ごとに変えるには `${VAR:-default}` の展開を使います（例: `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`）。前段の Ingress やロードバランサーのタイムアウトがこれより短いと、そちらで先に切れます。また、グレースフルシャットダウン時は `shutdown.timeout`（既定 `30s`）を超える呼び出しが打ち切られます。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はタブが応答しなかったことを伝えるツールエラーになり、タブ接続時の `tools/list` がタイムアウトするとその接続は失敗します。stdio のプロセスは止めません |
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須 |
 | `headers`       | map[string]string | API リクエストに追加するヘッダー                           |
@@ -152,6 +153,7 @@ allow if {
 | `clientRegistration` | string | OAuth 自動検出時に、この上流 MCP サーバー（`http` トランスポート）へ Manifold が使うクライアント登録方式。`dcr` または `cimd`。未設定: `cimdClientID` があり上流が対応していれば CIMD、使えなければ DCR の順に試します。設定した場合はその方式のみを使いフォールバックしません。`cimd` は `cimdClientID` 必須で、CIMD 対応の認可サーバーが無ければ検出エラー。`dcr` は `cimdClientID` と併用不可で、`registration_endpoint` が必要。`oauth2` とは併用不可 |
 | `cimdClientID`  | string            | この上流 MCP サーバー（`http` トランスポート）に対して Manifold が名乗る OAuth Client ID Metadata Document の URL（`https://`）。上流が CIMD 対応なら DCR の代わりに使います。`oauth2` とは併用不可。[docs/cimd/upstream-cimd_ja.md](cimd/upstream-cimd_ja.md) を参照 |
 | `googleServiceAccount` | object     | Google サービスアカウント設定。OpenAPI モードと `http` トランスポートのみ（[認証](authentication_ja.md#google-サービスアカウントgoogleserviceaccount)参照） |
+| `forwardCallerToken` | bool | 呼び出し元の `Authorization: Bearer` のトークンをバックエンドへ転送する（`http` トランスポートのみ。既定 `false`）。送り先は `url` のホストだけ。`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` とは併用できず、このサーバーの上流 OAuth 自動検出も行わない（[認証](authentication_ja.md#呼び出し元のトークンの転送forwardcallertoken)参照） |
 | `auth.jwt`      | object            | クライアントの Bearer JWT をゲートウェイで検証する（[認証](authentication_ja.md#クライアントの-jwt-をゲートウェイで検証するauthjwt)参照） |
 | `specRefreshInterval` | duration    | `gateway.specRefresh.interval` のサーバー単位の上書き。`0` でこのサーバーのみリフレッシュ無効 |
 | `specRefreshRejectOn` | string      | `gateway.specRefresh.rejectOn` のサーバー単位の上書き（`ERR`・`WARN`・`INFO`）。`NONE`（または `""`）でこのサーバーのみ拒否しない |
@@ -164,7 +166,7 @@ allow if {
 | `apps`          | bool              | リクエストごとに MCP Apps 対応を申告しないホストも対応とみなす。`http` / `stdio` のみ（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) 参照） |
 | `prompts.url` / `prompts.file` | string | OpenAPI モードのサーバーの prompts 定義ドキュメントの取得元。どちらか1つ（[OpenAPI バックエンドの prompts](openapi_ja.md#openapi-バックエンドの-promptsprompts) 参照） |
 
-`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
+`authValue` / `oauth2` / `tokenExchange` / `googleServiceAccount` / `forwardCallerToken` は排他で、同時に設定できるのは 1 つだけです。`auth.jwt` はこれらとは独立していて、クライアントからゲートウェイまでの側を扱います（他はゲートウェイからバックエンドまでの側）。
 
 ## セッションとトークンのストア
 

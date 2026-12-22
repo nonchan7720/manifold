@@ -13,7 +13,7 @@ func httpClientRoundTripper(
 	oauth2 *config.OAuth2,
 	tokenExchange *config.TokenExchange,
 	googleSA *config.GoogleServiceAccount,
-	googleURLs []string,
+	allowedURLs []string,
 	headers map[string]string,
 ) (rt http.RoundTripper) {
 	var registry client.TokenSource
@@ -28,10 +28,11 @@ func httpClientRoundTripper(
 		client.Transport(),
 		registry,
 		googleSource,
-		googleURLs,
+		allowedURLs,
 		auth,
 		oauth2,
 		tokenExchange,
+		false,
 		headers,
 	)
 }
@@ -49,14 +50,21 @@ func newHTTPClientRoundTripper(
 	transport http.RoundTripper,
 	registry client.TokenSource,
 	googleSource goauth2.TokenSource,
-	googleURLs []string,
+	allowedURLs []string,
 	auth *config.AuthValue,
 	oauth2 *config.OAuth2,
 	tokenExchange *config.TokenExchange,
+	forwardCallerToken bool,
 	headers map[string]string,
 ) http.RoundTripper {
 	var base http.RoundTripper
 	switch {
+	case forwardCallerToken:
+		// 呼び出し元のトークンを url と同じホストにだけ転送する。トークンが空でも
+		// 401 を合成せず、上流に判断させる。設定検証で他の認証と排他にしてあるが、
+		// OAuth 自動検出で oauth2 が後付けされ得るため、最初に判定して優先する
+		// （どちらも呼び出し元トークンの転送で、結果は矛盾しない）。
+		base = client.NewCallerTokenRoundTripper(transport, allowedURLs...)
 	case auth != nil:
 		// AuthValue が設定されている場合は API キー等の静的認証。
 		// コンテキストのトークンは転送せず、AuthValue のヘッダーを付加する。
@@ -69,15 +77,15 @@ func newHTTPClientRoundTripper(
 		}
 		base = client.NewTokenExchangeRoundTrip(transport, registry)
 	case googleSource != nil:
-		// Google のアクセストークンを付加する（googleURLs のホストにのみ）。
-		base = client.NewGoogleRoundTripper(transport, googleSource, googleURLs...)
+		// Google のアクセストークンを付加する（allowedURLs のホストにのみ）。
+		base = client.NewGoogleRoundTripper(transport, googleSource, allowedURLs...)
 	case oauth2 != nil:
 		// OAuth2.0（gateway が exchange したトークン）も
 		// OAuth2.1（クライアントのトークンをそのまま）もこの経路を通る。
 		// oauth2 は OAuth2.1 Auto-Discovery で実行時に後付けされ得るため、設定ファイルで
 		// 明示した認証（authValue / tokenExchange / googleServiceAccount）より後に判定する。
 		// 先に判定すると、後付けされた oauth2 が明示した認証を黙って置き換えてしまう。
-		base = client.NewOAuth2RoundTripper(transport)
+		base = client.NewOAuth2RoundTripper(transport, allowedURLs...)
 	default:
 		base = transport
 	}
