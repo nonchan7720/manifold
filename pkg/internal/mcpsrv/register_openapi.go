@@ -30,6 +30,9 @@ func RegisterOpenAPI(
 
 	ctx = trace.StartSpan(ctx, "mcpsrv/RegisterOpenAPI")
 	defer func() { trace.EndSpan(ctx, rErr) }()
+	// spec は外部から取得するので、その形次第でパースや変換が panic しても
+	// エラーにして返す（起動時はツール 0 個で起動し、再取得では既存のツールを残す）。
+	defer recoverSpecPanic(ctx, "register openapi", &rErr)
 
 	var (
 		source  *oastomcptool.SpecSource
@@ -187,6 +190,7 @@ func BuildCatalog(
 ) (_ *MCPToolRegistry, rErr error) {
 	ctx = trace.StartSpan(ctx, "mcpsrv/BuildCatalog")
 	defer func() { trace.EndSpan(ctx, rErr) }()
+	defer recoverSpecPanic(ctx, "build openapi catalog", &rErr)
 
 	opt := newRegisterOpenAPIOption(opts)
 	b := operationBuilder{
@@ -235,6 +239,10 @@ func swaggerOperations(
 ) iter.Seq[specOperation] {
 	return func(yield func(specOperation) bool) {
 		for path, pathItem := range spec.Paths {
+			if pathItem == nil {
+				// `"/x": null` のような path。operation が無いので読み飛ばす。
+				continue
+			}
 			for method, operation := range pathItem.Operations() {
 				build := func() builtOperation {
 					isBinary := oastomcptool.ResponseIsBinarySwagger(operation, spec)

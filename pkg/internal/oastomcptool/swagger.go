@@ -113,6 +113,10 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 // resolveSwaggerParamRef resolves a $ref parameter to the concrete *openapi2.Parameter.
 // In Swagger 2.x, refs look like "#/parameters/Name" and resolve against spec.Parameters.
 func resolveSwaggerParamRef(p *openapi2.Parameter, spec *openapi2.T) *openapi2.Parameter {
+	if p == nil {
+		// `parameters: [null]` のような spec。解決できない $ref と同じく読み飛ばす。
+		return nil
+	}
 	if p.Ref == "" {
 		return p
 	}
