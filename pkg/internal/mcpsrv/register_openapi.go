@@ -72,6 +72,9 @@ func RegisterOpenAPI(
 		[]string{baseUrl},
 		nil,
 	)
+	// headers はツール関数がリクエストに付けるので、net/http がリダイレクト先へ引き継ぐ。
+	// baseUrl 以外のホストへ向かうホップからは取り除く。
+	rt = guardRequestHeaders(rt, []string{baseUrl}, headers)
 	// このクライアントはツール関数（tools/call の上流リクエスト）専用。spec の取得は
 	// LoadSpecSource が別のクライアントで行うので、ここのタイムアウトは影響しない。
 	callTimeout := opt.callTimeout
