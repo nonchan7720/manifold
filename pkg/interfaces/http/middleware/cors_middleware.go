@@ -20,8 +20,10 @@ func CorsMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Methods", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "*")
 
-		// 3. 認証情報（トークンなど）の送信を許可
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		// Access-Control-Allow-Credentials は付けない。ゲートウェイは Cookie などの
+		// ブラウザが自動で付ける資格情報を使わず、Bearer トークンは呼び出し側が明示的に
+		// 付ける。ワイルドカードの Origin と併用すると、ブラウザは資格情報付きの応答を
+		// 読ませないので、付けても意味が無い。
 
 		// OPTIONSメソッド（プリフライトリクエスト）の場合はここで200を返して終了
 		if r.Method == http.MethodOptions {

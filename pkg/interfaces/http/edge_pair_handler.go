@@ -9,6 +9,7 @@ import (
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/netinternet/remoteaddr"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 )
 
@@ -82,6 +83,12 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	}
+
+	// /edge/pair は拡張専用。Web ページからの要求は、レート制限の枠を消費させずに拒否する
+	// （CORS の応答ヘッダーは読み取りを防ぐだけで、要求そのものは届く）。
+	if middleware.RejectWebPageOrigin(w, r) {
+		return
 	}
 
 	ip := h.resolveIP(r)
