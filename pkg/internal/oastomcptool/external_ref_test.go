@@ -229,6 +229,71 @@ func TestLoadOpenAPI3Spec_LocalSpec_MixedLocalAndRemoteRefs(t *testing.T) {
 	require.Equal(t, "RESOLVED-FROM-REF", leak.Properties["b"].Value.Description)
 }
 
+// ローカルの spec が参照したリモートの文書は、ローカルの文書が参照していないオリジンの内部
+// アドレスを読めない（リダイレクトを含む）。自身と同じオリジンの文書は読める。
+func TestLoadOpenAPI3Spec_LocalSpec_RemoteDocumentCannotReachOtherLoopbackOrigin(t *testing.T) {
+	t.Setenv("TEST", "true")
+	var hits int
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(refTargetDoc))
+	}))
+	t.Cleanup(internal.Close)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const doc = "components: {schemas: {Secret: {$ref: %q}}}"
+		switch r.URL.Path {
+		case "/direct.yaml":
+			_, _ = fmt.Fprintf(w, doc, internal.URL+"/x.yaml#/components/schemas/Secret")
+		case "/redirect.yaml":
+			http.Redirect(w, r, internal.URL+"/x.yaml", http.StatusFound)
+		case "/sibling.yaml":
+			_, _ = fmt.Fprintf(w, doc, "./target.yaml#/components/schemas/Secret")
+		default:
+			_, _ = w.Write([]byte(refTargetDoc))
+		}
+	}))
+	t.Cleanup(remote.Close)
+	load := func(name string) (string, error) {
+		raw := specWithRef(remote.URL + "/" + name + "#/components/schemas/Secret")
+		return loadedLeakDescription(t, filepath.Join(t.TempDir(), "openapi.yaml"), []byte(raw))
+	}
+
+	for _, name := range []string{"direct.yaml", "redirect.yaml"} {
+		_, err := load(name)
+		require.Error(t, err, name)
+	}
+	require.Zero(t, hits)
+	got, err := load("sibling.yaml")
+	require.NoError(t, err)
+	require.Equal(t, "RESOLVED-FROM-REF", got)
+}
+
+// kin-openapi は discriminator.mapping が指す文書も読む。ローカルの spec の mapping が指す
+// ローカルファイルは、リモートの文書を読んだ後でも読める。
+func TestLoadOpenAPI3Spec_LocalSpec_DiscriminatorMappingWithRemoteRef(t *testing.T) {
+	t.Setenv("TEST", "true")
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(refTargetDoc))
+	}))
+	t.Cleanup(remote.Close)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "dog.yaml"), []byte("type: object\n"), 0o600,
+	))
+	raw := specWithRef(remote.URL+"/c.yaml#/components/schemas/Secret") + `components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        remote: {$ref: "` + remote.URL + `/c.yaml#/components/schemas/Secret"}
+      discriminator:
+        propertyName: kind
+        mapping: {dog: "./dog.yaml"}
+`
+	_, err := loadedLeakDescription(t, filepath.Join(dir, "openapi.yaml"), []byte(raw))
+	require.NoError(t, err)
+}
+
 func TestSameOrigin(t *testing.T) {
 	tests := []struct {
 		a, b string
