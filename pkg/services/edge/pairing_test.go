@@ -673,3 +673,53 @@ func TestPairingService_Authenticate_LegacyStoreError_DoesNotLeakToken(t *testin
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), token)
 }
+
+// afterDelStore は、最初の Del の直後に hook を 1 回だけ呼ぶ。
+type afterDelStore struct {
+	store.Client
+
+	once sync.Once
+	hook func()
+}
+
+func (s *afterDelStore) Del(ctx context.Context, key string) error {
+	err := s.Client.Del(ctx, key)
+	s.once.Do(s.hook)
+	return err
+}
+
+// 失効の途中に認証が割り込んでも、旧形式のキーからの引き継ぎで token が生き返らない。
+func TestPairingService_Revoke_DuringConcurrentAuthenticate_StaysRevoked(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "legacy-token"
+	hooked := &afterDelStore{Client: memClient}
+	s := NewPairingService(hooked)
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		memClient.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	hooked.hook = func() {
+		go func() {
+			defer close(done)
+			_, _ = s.Authenticate(t.Context(), token)
+		}()
+		// 引き継ぎがロックで待つなら Revoke が先に進む必要があるので、終わりは待ち切らない。
+		select {
+		case <-done:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	require.NoError(t, s.Revoke(t.Context(), token))
+	<-done
+
+	_, err = s.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}

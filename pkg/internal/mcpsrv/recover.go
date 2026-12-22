@@ -18,7 +18,8 @@ var errInternalPanic = &jsonrpc.Error{
 	Message: "internal error",
 }
 
-// recoverToError は fn を呼び、panic したらログに残してエラーに変換する。
+// recoverToError は fn を呼び、panic したらログに残してエラーに変換する。エラーは tools/list などの
+// 応答に載ることがあるので、errInternalPanic と同じく panic の値を文言に含めない。
 //
 // ゲートウェイが完全には制御できない入力（取得した spec、バックエンドの応答、Agent Card）を
 // 扱う処理を包む。こうした処理の多くは HTTP ハンドラの外（MCP SDK の jsonrpc2 の
@@ -28,10 +29,15 @@ func recoverToError(ctx context.Context, what string, fn func() error) (rErr err
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic(ctx, what, r)
-			rErr = fmt.Errorf("%s: panic: %v", what, r)
+			rErr = panicError(what)
 		}
 	}()
 	return fn()
+}
+
+// panicError は、what の処理が panic したことだけを伝えるエラーを返す。
+func panicError(what string) error {
+	return fmt.Errorf("%s: internal error (panic); see the server log", what)
 }
 
 func logPanic(ctx context.Context, what string, r any, attrs ...any) {
@@ -70,6 +76,6 @@ func newRecoverMiddleware(server string) mcp.Middleware {
 func recoverSpecPanic(ctx context.Context, what string, rErr *error) {
 	if r := recover(); r != nil {
 		logPanic(ctx, what, r)
-		*rErr = fmt.Errorf("%s: panic: %v", what, r)
+		*rErr = panicError(what)
 	}
 }
