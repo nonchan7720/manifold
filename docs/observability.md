@@ -58,7 +58,7 @@ HTTP spans carry the request URL as an attribute (`url.query` for requests the g
 
 `code`, `state`, `code_challenge`, `code_verifier`, `client_secret`, `client_assertion`, `access_token`, `refresh_token`, `id_token`, `id_token_hint`, `token`, `device_code`, `user_code`, `password`, `api_key`, `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `Signature`, `sig`
 
-A password in the URL's userinfo is replaced too. URLs inside error messages (the span status and exception events) follow the same rule. Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
+The URL's userinfo (`user:password@`) is replaced too, user name included. URLs inside error messages (the span status and exception events) follow the same rule. Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
 
 ## Metrics for autoscaling
 

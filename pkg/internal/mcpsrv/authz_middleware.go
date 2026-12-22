@@ -87,7 +87,7 @@ func authzHandleToolCall(
 	method string,
 	req mcp.Request,
 ) (mcp.Result, error) {
-	var name string
+	var name, logName string
 	switch params := req.GetParams().(type) {
 	case *mcp.CallToolParamsRaw:
 		name = params.Name
@@ -95,14 +95,24 @@ func authzHandleToolCall(
 		name = authzPromptPrefix + params.Name
 	case *mcp.ReadResourceParams:
 		name = authzResourcePrefix + params.URI
+		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
+		// （判定には元の値を渡す）。
+		logName = authzResourcePrefix + util.RedactURL(params.URI)
+		if hasDotSegment(params.URI) {
+			slog.WarnContext(ctx, "authz: resource URI has a dot segment",
+				slog.String("server", serverName), slog.String("tool", logName),
+				slog.String("reason", "dot_segment"))
+			return nil, errToolNotAllowedByPolicy
+		}
 	default:
 		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
 			slog.String("server", serverName), slog.String("reason", "unexpected_params"))
 		return nil, errToolNotAllowedByPolicy
 	}
+	if logName == "" {
+		logName = name
+	}
 	tool := authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
-	// リソースの URI はクエリにトークンなどを含み得るので、ログでは伏せる（判定には元の値を渡す）。
-	logName := util.RedactRequestURI(name)
 
 	allowed, err := d.Allow(ctx, p, tool)
 	if err != nil {
