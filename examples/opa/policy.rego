@@ -9,6 +9,14 @@ import rego.v1
 # the prompt name as input.tool, and prompts/list queries allowed_tools with
 # each prompt as an element of input.tools. Prompt names are passed with a
 # "prompt:" prefix, so "<server>/prompt:<prompt>" patterns grant prompts.
+#
+# Resources of MCP backends are decided the same way: resources/read queries
+# allow with the URI as input.tool, and resources/list (and
+# resources/templates/list) query allowed_tools with each URI (URI template).
+# Names are passed with a "resource:" prefix. A URI contains "/", which "*"
+# does not cross with the "/" delimiter below, so use "**":
+# "<server>/resource:ui://**" grants the MCP Apps UI of a server,
+# "<server>/resource:**" every resource.
 
 # input (tools/call, decisionPath.call):
 #   {"user": "...", "groups": [...], "server": "...", "tool": "..."}

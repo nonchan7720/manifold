@@ -94,6 +94,13 @@ Prompts go through the same two tool decisions with the same input, because a pr
 - The prompt name is passed with a `prompt:` prefix (the prompt `summarize_pet` is decided as `prompt:summarize_pet`) so a policy can tell a prompt from a tool of the same name. `:` is outside the characters MCP recommends for tool names.
 - Grant prompts with `<server>/prompt:<name>` rules, e.g. `petstore/prompt:*` for every prompt of `petstore`.
 
+An MCP backend's resources go through the same two decisions. Manifold forwards `resources/*` to the backend whatever the URI, so without a decision a user who is granted no tool at all could read the backend's resources (files, database rows, and so on).
+
+- `resources/read` queries `decisionPath.call` with the URI as `tool`.
+- `resources/list` queries `decisionPath.list` with each resource's URI, and `resources/templates/list` with each template's URI template, as an element of `tools`.
+- The name is passed with a `resource:` prefix (`file:///reports/q1.csv` is decided as `resource:file:///reports/q1.csv`).
+- Grant resources with `<server>/resource:<uri>` rules. A URI contains `/`, so with a glob that uses `/` as its delimiter, like the one in [`examples/opa/`](../examples/opa/), use `**` rather than `*`: `petstore/resource:ui://**` for only the [MCP Apps](mcp-backends.md#mcp-apps-apps) UI of `petstore`, `petstore/resource:**` for every resource.
+
 The examples below use the default `authz.input` key names; every key is renameable (see the table under [Configuration](#configuration)):
 
 ```jsonc
@@ -118,6 +125,13 @@ The examples below use the default `authz.input` key names; every key is renamea
 > - A rule that grants a whole server (e.g. `petstore/*`, since `*` matches `prompt:summarize_pet`) or ignores the name (e.g. "everything for this group") grants that server's prompts as well. A list of tool names (e.g. `petstore/getpetbyid`, `*/getpetbyid`) grants none, so prompts stay hidden until a `<server>/prompt:<name>` rule allows them.
 > - MCP backends now advertise prompts, so clients call `prompts/list` / `prompts/get` and OPA receives more queries (none when a backend has no prompts).
 > - Prompt names appear as `prompt:<name>` in `tool` / `tools[].name`, including in OPA's decision log.
+
+> **Note: resources with an existing policy**
+> In 1.32.x and earlier, `resources/*` was forwarded without a decision. An existing policy now decides resources too:
+>
+> - A rule that ignores the name (e.g. "everything for this group") grants resources as well. With a glob that uses `/` as its delimiter, `petstore/*` does not, because `*` cannot cross the `/` in a URI; neither does a list of tool names. Resources are not listed and cannot be read until a `<server>/resource:<uri>` rule allows them.
+> - For a backend that serves [MCP Apps](mcp-backends.md#mcp-apps-apps), the host cannot render the UI unless it can read the `ui://` resource. Grant `<server>/resource:ui://**`.
+> - A request without identity headers is denied, as for tools.
 
 Manifold does not prescribe a shape for OPA's `data` document; policies are free to structure it however they like — see [`examples/opa/`](../examples/opa/) for a working `policy.rego` and `data.json` (`data.policies[<group id>].tools` as a list of `<server>/<tool>` glob patterns, `data.policies[<group id>].catalog` as a boolean).
 

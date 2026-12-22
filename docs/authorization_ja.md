@@ -94,6 +94,13 @@ prompts にはツールの使い方の指示が含まれうるため、ツール
 - 同じ名前のツールと区別できるよう、prompt 名には `prompt:` を付けて渡します（prompt `summarize_pet` は `prompt:summarize_pet` として判定されます）。`:` は MCP がツール名に推奨する文字に含まれないため、ツール名と衝突しにくくなっています。
 - ポリシーでは、`<server>/prompt:<name>` のルールで prompt を許可します（例: `petstore` の全 prompt なら `petstore/prompt:*`）。
 
+MCP バックエンドのリソースも、同じ 2 つの判定に掛けます。Manifold は `resources/*` を URI を問わずバックエンドへ転送するため、判定しないと、ツールを 1 つも許可されていない利用者がバックエンドのリソース（ファイルやデータベースの行など）を読めてしまいます。
+
+- `resources/read` は、URI を `tool` として `decisionPath.call` へ問い合わせます。
+- `resources/list` は各リソースの URI を、`resources/templates/list` は各テンプレートの URI テンプレートを、`tools` の要素として `decisionPath.list` へ問い合わせます。
+- 名前には `resource:` を付けて渡します（`file:///reports/q1.csv` は `resource:file:///reports/q1.csv` として判定されます）。
+- ポリシーでは、`<server>/resource:<uri>` のルールで許可します。URI は `/` を含むので、[`examples/opa/`](../examples/opa/) のように `/` を区切りにした glob では、`*` ではなく `**` を使います（例: `petstore` の [MCP Apps](mcp-backends_ja.md#mcp-appsapps) の UI だけなら `petstore/resource:ui://**`、全リソースなら `petstore/resource:**`）。
+
 以下の例は、既定の `authz.input` のキー名を使っています。各キーは変更できます（[設定](#設定)の表を参照）。
 
 ```jsonc
@@ -118,6 +125,13 @@ prompts にはツールの使い方の指示が含まれうるため、ツール
 > - サーバー全体を許可するルール（`*` は `prompt:summarize_pet` にも一致するので、例えば `petstore/*`）や名前を見ないルール（「このグループは全部許可」など）は、そのサーバーの prompts も許可します。ツール名を列挙したルール（`petstore/getpetbyid`、`*/getpetbyid` など）はどの prompt も許可しないため、`<server>/prompt:<name>` のルールで許可するまで prompts は見えません。
 > - MCP バックエンドが prompts を広告するようになり、クライアントが `prompts/list` / `prompts/get` を呼ぶため、OPA への問い合わせが増えます（prompt を持たないバックエンドでは増えません）。
 > - prompt 名は `prompt:<name>` として `tool` / `tools[].name` に現れます。OPA の decision log にも同じ名前で記録されます。
+
+> **注意: 既存のポリシーとリソース**
+> 1.32.x 以前は、`resources/*` を判定せずに転送していました。今後は既存のポリシーがリソースも判定します。
+>
+> - 名前を見ないルール（「このグループは全部許可」など）は、リソースも許可します。`/` を区切りにした glob の `petstore/*` は、URI の `/` をまたげないのでリソースを許可しません。ツール名を列挙したルールも同じです。`<server>/resource:<uri>` のルールで許可するまで、リソースは一覧に出ず、読めません。
+> - [MCP Apps](mcp-backends_ja.md#mcp-appsapps) を使うバックエンドでは、ホストが `ui://` リソースを読めないと UI を描画できません。`<server>/resource:ui://**` を許可してください。
+> - 識別ヘッダーの無いリクエストは、ツールと同じく拒否します。
 
 OPA 側の `data` の形は Manifold が規定しません。ポリシー側で自由に構成できます。[`examples/opa/`](../examples/opa/) に動作する `policy.rego` と `data.json`（`data.policies[<group id>].tools` を `<server>/<tool>` の glob パターン一覧、`data.policies[<group id>].catalog` を真偽値とする例）があります。
 

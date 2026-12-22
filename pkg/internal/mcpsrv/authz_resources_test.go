@@ -1,0 +1,139 @@
+package mcpsrv
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/services/authz"
+	"github.com/stretchr/testify/require"
+)
+
+// newResourceServer は、リソースを 2 つとテンプレートを 1 つ持つサーバーを返す。
+// MCP バックエンドのリソース転送（newBackendResourcesMiddleware）の代わり。
+func newResourceServer(t *testing.T) *mcp.Server {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "billing-svc", Version: "0.0.1"}, nil)
+	read := func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
+			{URI: req.Params.URI, Text: "TOP SECRET"},
+		}}, nil
+	}
+	srv.AddResource(&mcp.Resource{URI: "file:///secrets/payroll.csv", Name: "payroll"}, read)
+	srv.AddResource(&mcp.Resource{URI: "ui://billing/invoice.html", Name: "invoice-ui"}, read)
+	srv.AddResourceTemplate(
+		&mcp.ResourceTemplate{URITemplate: "file:///invoices/{id}", Name: "invoice"}, read,
+	)
+	return srv
+}
+
+func authzIdentityHeaders() http.Header {
+	return http.Header{"X-User-Id": {"user-042"}, "X-User-Groups": {"team-finance"}}
+}
+
+// resources/read は URI に "resource:" を付けた名前で判定する。拒否されたら読めない。
+func TestAuthzMiddleware_ResourcesRead_Denied(t *testing.T) {
+	d := &fakeDecider{allowResult: false}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+
+	_, err := session.ReadResource(
+		t.Context(), &mcp.ReadResourceParams{URI: "file:///secrets/payroll.csv"},
+	)
+	require.ErrorContains(t, err, "tool not allowed by policy")
+
+	require.Equal(t, 1, d.allowCallCount())
+	require.Equal(t, authz.ToolRef{
+		Server:  "billing-svc",
+		Service: "billing",
+		Name:    "resource:file:///secrets/payroll.csv",
+	}, d.allowCalls[0].t)
+}
+
+func TestAuthzMiddleware_ResourcesRead_Allowed(t *testing.T) {
+	d := &fakeDecider{allowResult: true}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+
+	res, err := session.ReadResource(
+		t.Context(), &mcp.ReadResourceParams{URI: "ui://billing/invoice.html"},
+	)
+	require.NoError(t, err)
+	require.Len(t, res.Contents, 1)
+	require.Equal(t, "TOP SECRET", res.Contents[0].Text)
+}
+
+// 識別ヘッダーの無い要求は、Decider に問い合わせずに拒否する（tools/call と同じ）。
+func TestAuthzMiddleware_Resources_MissingIdentity_Denied(t *testing.T) {
+	d := &fakeDecider{allowResult: true}
+	session := newAuthzTestServer(t, newResourceServer(t), d, http.Header{})
+
+	_, err := session.ReadResource(
+		t.Context(), &mcp.ReadResourceParams{URI: "file:///secrets/payroll.csv"},
+	)
+	require.ErrorContains(t, err, "tool not allowed by policy")
+	_, err = session.ListResources(t.Context(), nil)
+	require.ErrorContains(t, err, "tool not allowed by policy")
+	_, err = session.ListResourceTemplates(t.Context(), nil)
+	require.ErrorContains(t, err, "tool not allowed by policy")
+
+	require.Zero(t, d.allowCallCount())
+	require.Zero(t, d.allowedToolsCallCount())
+}
+
+// resources/list は、許可されたリソースだけを返す。
+func TestAuthzMiddleware_ResourcesList_FiltersToAllowed(t *testing.T) {
+	d := &fakeDecider{allowedToolsResult: []authz.ToolRef{
+		{Server: "billing-svc", Name: "resource:ui://billing/invoice.html"},
+	}}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+
+	res, err := session.ListResources(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Resources, 1)
+	require.Equal(t, "ui://billing/invoice.html", res.Resources[0].URI)
+
+	require.Equal(t, 1, d.allowedToolsCallCount())
+	var names []string
+	for _, ref := range d.allowedToolsCalls[0] {
+		require.Equal(t, "billing-svc", ref.Server)
+		require.Equal(t, "billing", ref.Service)
+		names = append(names, ref.Name)
+	}
+	require.ElementsMatch(t, []string{
+		"resource:file:///secrets/payroll.csv",
+		"resource:ui://billing/invoice.html",
+	}, names)
+}
+
+// resources/templates/list は、URI テンプレートに "resource:" を付けた名前で絞る。
+func TestAuthzMiddleware_ResourceTemplatesList_FiltersToAllowed(t *testing.T) {
+	d := &fakeDecider{}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+
+	res, err := session.ListResourceTemplates(t.Context(), nil)
+	require.NoError(t, err)
+	require.Empty(t, res.ResourceTemplates)
+
+	require.Equal(t, 1, d.allowedToolsCallCount())
+	require.Equal(t, []authz.ToolRef{{
+		Server:  "billing-svc",
+		Service: "billing",
+		Name:    "resource:file:///invoices/{id}",
+	}}, d.allowedToolsCalls[0])
+}
+
+// バイパスヘッダー付きの要求は、tools と同じく判定を省く。
+func TestAuthzMiddleware_Resources_Bypass(t *testing.T) {
+	d := &fakeDecider{allowResult: false}
+	headers := http.Header{"X-Authz-Bypass": {"true"}}
+	session := newAuthzTestServer(t, newResourceServer(t), d, headers)
+
+	res, err := session.ListResources(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Resources, 2)
+	_, err = session.ReadResource(
+		t.Context(), &mcp.ReadResourceParams{URI: "file:///secrets/payroll.csv"},
+	)
+	require.NoError(t, err)
+	require.Zero(t, d.allowCallCount())
+}
