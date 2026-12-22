@@ -103,44 +103,49 @@ func newOpenAPI3Loader(location *url.URL, raw []byte) *openapi3.Loader {
 
 // externalRefReader は、root にある spec（中身は raw）が参照する外部 $ref の読み取り関数を返す。
 //
-// spec を http(s) で取得した場合、その中身は配布元が決める。運用者が書いたファイルとは
-// 違い、ゲートウェイのローカルファイルや内部ネットワークを読ませる $ref を含み得る。
-// 解決した内容はツールの input schema に入り、tools/list で全クライアントに見えるので、
-// 次のように制限する。
+// http(s) で取得した文書の中身は配布元が決める。運用者が書いたファイルとは違い、ゲートウェイの
+// ローカルファイルや内部ネットワークを読ませる $ref を含み得る。解決した内容はツールの
+// input schema に入り、tools/list で全クライアントに見えるので、次のように制限する。
 //
 //   - ローカルファイル（file://、スキームなし）: 読まない。
-//   - spec と同じオリジンの http(s): spec 本体と同じクライアントで読む。
-//   - 別オリジンの http(s): 呼び出し側が指定した URL と同じ扱い（NewCallerURLClient）。
+//   - 運用者が指定したオリジンの http(s): spec 本体と同じクライアントで読む。
+//   - それ以外の http(s): 呼び出し側が指定した URL と同じ扱い（NewCallerURLClient）。
 //     ループバックやリンクローカル（クラウドのメタデータエンドポイント）は常に拒否する。
 //
-// http(s) の扱いは、最初の URL ではなくリダイレクトの各ホップの宛先で決める
-// （refTransport）。同じオリジンの $ref が内部の URL へリダイレクトしても、制限は外れない。
+// http(s) の扱いは、最初の URL ではなくリダイレクトの各ホップの宛先で決める（refTransport）。
+// 運用者が指定したオリジンの $ref が内部の URL へリダイレクトしても、制限は外れない。
 //
-// spec がローカルファイル（または ConfigMap）の場合は運用者が管理しているので、
-// 従来どおりローカルファイルと http(s) の両方を読む。そこから参照したリモートの文書には、
-// ローカルファイルを読ませない（localRefReader）。
+// spec が http(s) の場合、運用者が指定したオリジンは spec のオリジンだけ。spec がローカル
+// ファイルか ConfigMap の場合は、ローカルの文書が参照するオリジンも含み、ローカルの文書が
+// 参照するローカルファイルも読む（localRefReader）。
 func externalRefReader(root *url.URL, raw []byte) openapi3.ReadFromURIFunc {
-	trusted := client.HTTPClient()
 	if !isHTTPScheme(root.Scheme) {
-		return newLocalRefReader(trusted, root, raw).read
+		return newLocalRefReader(root, raw).read
 	}
-	readHTTP := openapi3.ReadFromHTTP(&http.Client{
-		Transport: &refTransport{
-			root:    root,
-			trusted: trusted.Transport,
-			// 別オリジンへのリクエストが初めて出たときに 1 つだけ作る。
-			untrusted: sync.OnceValue(func() http.RoundTripper {
-				return client.NewCallerURLClient(nil).Transport
-			}),
-		},
-		Timeout: trusted.Timeout,
-	})
+	readHTTP := newRefHTTPReader(func(u *url.URL) bool { return sameOrigin(root, u) })
 	return func(loader *openapi3.Loader, location *url.URL) ([]byte, error) {
 		if !isHTTPScheme(location.Scheme) || location.Host == "" {
 			return nil, localRefError(location)
 		}
 		return readHTTP(loader, location)
 	}
+}
+
+// newRefHTTPReader は、http(s) の外部 $ref の読み取り関数を返す。trustedOrigin が真を返す
+// 宛先は spec 本体と同じクライアントで、それ以外は NewCallerURLClient で取得する。
+func newRefHTTPReader(trustedOrigin func(*url.URL) bool) openapi3.ReadFromURIFunc {
+	trusted := client.HTTPClient()
+	return openapi3.ReadFromHTTP(&http.Client{
+		Transport: &refTransport{
+			trustedOrigin: trustedOrigin,
+			trusted:       trusted.Transport,
+			// 信頼しないオリジンへのリクエストが初めて出たときに 1 つだけ作る。
+			untrusted: sync.OnceValue(func() http.RoundTripper {
+				return client.NewCallerURLClient(nil).Transport
+			}),
+		},
+		Timeout: trusted.Timeout,
+	})
 }
 
 func localRefError(location *url.URL) error {
@@ -150,17 +155,17 @@ func localRefError(location *url.URL) error {
 	)
 }
 
-// refTransport は、http(s) で取得した spec の外部 $ref を、宛先が spec と同じオリジンなら
-// trusted で、別オリジンなら untrusted で取得する。http.Client はリダイレクトの各ホップを
-// RoundTripper に通すので、リダイレクト先にも同じ判定が掛かる。
+// refTransport は、外部 $ref を、宛先が trustedOrigin なら trusted で、それ以外は untrusted で
+// 取得する。http.Client はリダイレクトの各ホップを RoundTripper に通すので、リダイレクト先にも
+// 同じ判定が掛かる。
 type refTransport struct {
-	root      *url.URL
-	trusted   http.RoundTripper
-	untrusted func() http.RoundTripper
+	trustedOrigin func(*url.URL) bool
+	trusted       http.RoundTripper
+	untrusted     func() http.RoundTripper
 }
 
 func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if sameOrigin(t.root, req.URL) {
+	if t.trustedOrigin(req.URL) {
 		return t.trusted.RoundTrip(req)
 	}
 	return t.untrusted().RoundTrip(req)
