@@ -17,6 +17,7 @@ import rego.v1
 # does not cross with the "/" delimiter below, so use "**":
 # "<server>/resource:ui://**" grants the MCP Apps UI of a server,
 # "<server>/resource:**" every resource.
+# A "<server>/*" pattern still grants URIs without a "/" (e.g. "memo:today").
 
 # input (tools/call, decisionPath.call):
 #   {"user": "...", "groups": [...], "server": "...", "tool": "..."}
