@@ -218,3 +218,105 @@ func TestEdgeWSHandler_Disconnect_FailsInFlightCallPromptly(t *testing.T) {
 		t.Fatal("in-flight call was not failed after the edge connection dropped")
 	}
 }
+
+// タブが読み取らない間に溜まる payload は、接続全体で edgeMaxBufferedBytes までに抑える。
+// 件数だけで制限すると、1 タブあたり 16MiB × 32 件まで溜まる。
+func TestEdgeConnSession_RouteMCPFrame_BoundsBufferedBytes(t *testing.T) {
+	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	newTab := func(appSession string) *edgeTabChannel {
+		tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
+		s.channels[bindingChanKey(edgeTestOrigin, appSession)] = tab
+		return tab
+	}
+	stuck, other := newTab("stuck"), newTab("other")
+	route := func(appSession string, size int) {
+		s.routeMCPFrame(mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameMCP, Origin: edgeTestOrigin, AppSession: appSession,
+			Payload: make(json.RawMessage, size),
+		})
+	}
+
+	const half = edgeMaxBufferedBytes / 2
+	for range 5 {
+		route("stuck", half)
+	}
+	require.Len(t, stuck.ch, 2)
+	require.Equal(t, edgeMaxBufferedBytes, stuck.bufferedBytes())
+	// 上限は接続全体で数える。
+	route("other", 1)
+	require.Empty(t, other.ch)
+
+	// 読み取られた分だけ、また受け付ける。
+	<-stuck.ch
+	require.Equal(t, half, stuck.bufferedBytes())
+	route("other", 1)
+	require.Len(t, other.ch, 1)
+}
+
+func TestEdgeTabChannel_BufferedBytes_TracksUnreadFrames(t *testing.T) {
+	tab := &edgeTabChannel{ch: make(chan json.RawMessage, 3)}
+	require.Zero(t, tab.bufferedBytes())
+	for _, size := range []int{1, 2, 3} {
+		require.True(t, tab.send(make(json.RawMessage, size)))
+	}
+	require.False(t, tab.send(make(json.RawMessage, 100)), "the channel is full")
+	require.Equal(t, 6, tab.bufferedBytes())
+	<-tab.ch
+	<-tab.ch
+	require.Equal(t, 3, tab.bufferedBytes())
+	require.True(t, tab.send(make(json.RawMessage, 10)))
+	require.Equal(t, 13, tab.bufferedBytes())
+}
+
+// 1 接続で扱うタブの数には上限がある。超えた app.up はエラーを返し、接続は切らない。
+func TestEdgeWSHandler_TooManyTabs_RejectsAppUp(t *testing.T) {
+	handler, pairing, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAuth, Token: issueEdgeToken(t, pairing),
+	}))
+
+	// ゲートウェイは app.up のたびに initialize を送ってくるので、並行して読み続ける。
+	rejected := make(chan string, 1)
+	pong := make(chan struct{}, 1)
+	go func() {
+		for {
+			var f mcpsrv.EdgeEnvelope
+			if wsjson.Read(ctx, conn, &f) != nil {
+				return
+			}
+			if f.Type == mcpsrv.EdgeFrameError {
+				rejected <- f.Message
+			}
+			if f.Type == mcpsrv.EdgeFramePong {
+				pong <- struct{}{}
+			}
+		}
+	}()
+	for i := range edgeMaxTabs + 1 {
+		require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+			Type:       mcpsrv.EdgeFrameAppUp,
+			Origin:     edgeTestOrigin,
+			AppSession: fmt.Sprintf("tab-%d", i),
+		}))
+	}
+	select {
+	case msg := <-rejected:
+		require.Contains(t, msg, "too many tabs")
+	case <-ctx.Done():
+		t.Fatal("the app.up over the limit was not rejected")
+	}
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing}))
+	select {
+	case <-pong:
+	case <-ctx.Done():
+		t.Fatal("the connection did not survive the rejected app.up")
+	}
+}

@@ -332,6 +332,8 @@ Validation:
 | `app.up` for an origin not in config | `error` frame over WS, ignored; connection stays open |
 | Edge token auth failure | WS close(4401) |
 | Frame larger than 16 MiB on an authenticated connection (32 KiB before auth) | WS close(1009); every tab on that connection is disconnected |
+| `app.up` beyond 256 tabs on one connection | `error` frame over WS, ignored; connection stays open |
+| Frames waiting to be read exceed 32 MiB per connection (or 32 frames per tab) | The excess frame is dropped with a warning log; a call that loses its response fails at `callTimeout` |
 
 The tab-not-connected and not-paired messages are phrased so the agent can relay them to the user as-is.
 

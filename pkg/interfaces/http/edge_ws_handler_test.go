@@ -285,7 +285,7 @@ func connectFakeTabToSession(t *testing.T, sess *edgeConnSession, origin, appSes
 	pageTransport := &mcpsrv.EdgeTransport{
 		Origin:     origin,
 		AppSession: appSession,
-		Sender:     &pushFrameSender{to: toGateway},
+		Sender:     &pushFrameSender{to: toGateway.ch},
 		Incoming:   toPage,
 	}
 	_, err := page.Connect(t.Context(), pageTransport, nil)
@@ -304,7 +304,7 @@ func TestEdgeWSHandler_AppUp_MultipleIdentityKeys_BindsEachKey(t *testing.T) {
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 
@@ -330,7 +330,7 @@ func TestEdgeWSHandler_AppDown_MultipleIdentityKeys_UnbindsAllKeys(t *testing.T)
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -362,7 +362,7 @@ func TestEdgeWSHandler_Disconnect_MultipleIdentityKeys_UnbindsAllKeys(t *testing
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -417,9 +417,9 @@ func TestEdgeWSHandler_ZeroBindingToken_Closed4401(t *testing.T) {
 
 func TestEdgeConnSession_CloseAllChannels_ClosesAndClearsEveryEntry(t *testing.T) {
 	sess := &edgeConnSession{
-		channels: map[string]chan json.RawMessage{
-			"a": make(chan json.RawMessage, 1),
-			"b": make(chan json.RawMessage, 1),
+		channels: map[string]*edgeTabChannel{
+			"a": {ch: make(chan json.RawMessage, 1)},
+			"b": {ch: make(chan json.RawMessage, 1)},
 		},
 	}
 	sess.closeAllChannels()
@@ -429,11 +429,11 @@ func TestEdgeConnSession_CloseAllChannels_ClosesAndClearsEveryEntry(t *testing.T
 func TestEdgeConnSession_RouteMCPFrame_DropsWhenChannelFull(t *testing.T) {
 	// Sending must never block the read loop that drives every dispatch; a
 	// full buffer drops the frame instead.
-	sess := &edgeConnSession{channels: map[string]chan json.RawMessage{}}
+	sess := &edgeConnSession{channels: map[string]*edgeTabChannel{}}
 	key := bindingChanKey("https://app1.example.com", "session-1")
 	ch := make(chan json.RawMessage, 1)
 	ch <- json.RawMessage(`{"already":"buffered"}`)
-	sess.channels[key] = ch
+	sess.channels[key] = &edgeTabChannel{ch: ch}
 
 	require.NotPanics(t, func() {
 		sess.routeMCPFrame(mcpsrv.EdgeEnvelope{

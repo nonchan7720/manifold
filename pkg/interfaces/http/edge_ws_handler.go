@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +29,14 @@ const (
 	// edgeMaxFrameBytes は、認証済みの edge 接続から受け取る 1 フレームの上限。
 	// 超えるフレームを受け取ると、接続を 1009（Message Too Big）で閉じる。
 	edgeMaxFrameBytes = 16 << 20
+	// edgeMaxBufferedBytes は、1 接続のタブ向けチャネルに溜めておく payload の合計の上限。
+	// チャネルの件数だけで制限すると、大きなフレームを読み取りの止まったタブへ送るだけで、
+	// 1 タブあたり edgeMaxFrameBytes × edgeIncomingBuffer まで溜まる。
+	edgeMaxBufferedBytes = 2 * edgeMaxFrameBytes
+	// edgeIncomingBuffer は、1 つのタブ向けチャネルに溜めておくフレーム数の上限。
+	edgeIncomingBuffer = 32
+	// edgeMaxTabs は、1 接続で同時に扱うタブ（origin と appSession の組）の上限。
+	edgeMaxTabs = 256
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
@@ -142,7 +151,38 @@ type edgeConnSession struct {
 	sender       mcpsrv.EdgeFrameSender
 
 	mu       sync.Mutex
-	channels map[string]chan json.RawMessage
+	channels map[string]*edgeTabChannel
+}
+
+// edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
+type edgeTabChannel struct {
+	ch chan json.RawMessage
+	// sizes は直近に送った payload のバイト数（古い順）。受信側は先頭から読むので、
+	// 末尾の len(ch) 件がチャネルに残っている分になる。
+	sizes []int
+}
+
+// send は payload をチャネルへ入れる。満杯なら false を返す。
+func (c *edgeTabChannel) send(payload json.RawMessage) bool {
+	select {
+	case c.ch <- payload:
+	default:
+		return false
+	}
+	c.sizes = append(c.sizes, len(payload))
+	if extra := len(c.sizes) - cap(c.ch); extra > 0 {
+		c.sizes = slices.Delete(c.sizes, 0, extra)
+	}
+	return true
+}
+
+// bufferedBytes は、まだ受信されていない payload の合計バイト数を返す。
+func (c *edgeTabChannel) bufferedBytes() int {
+	total := 0
+	for _, size := range c.sizes[len(c.sizes)-min(len(c.ch), len(c.sizes)):] {
+		total += size
+	}
+	return total
 }
 
 func newEdgeConnSession(
@@ -157,7 +197,7 @@ func newEdgeConnSession(
 		identityKeys: identityKeys,
 		gateway:      gateway,
 		sender:       &wsFrameSender{conn: conn},
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 }
 
@@ -193,8 +233,8 @@ func (s *edgeConnSession) run(ctx context.Context) {
 func (s *edgeConnSession) closeAllChannels() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for key, ch := range s.channels {
-		close(ch)
+	for key, tab := range s.channels {
+		close(tab.ch)
 		delete(s.channels, key)
 	}
 }
@@ -232,16 +272,25 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	}
 
 	key := bindingChanKey(frame.Origin, frame.AppSession)
-	incoming := make(chan json.RawMessage, 32)
+	incoming := make(chan json.RawMessage, edgeIncomingBuffer)
 	s.mu.Lock()
 	// A second app.up for the same (origin, appSession) replaces the
 	// binding; close the entry it displaces so its HandleAppUp goroutine
 	// doesn't leak (see routeMCPFrame/closeAllChannels for the rest of this
 	// channel's ownership contract: s is always the one that closes it).
-	if previous, ok := s.channels[key]; ok {
-		close(previous)
+	previous, replaced := s.channels[key]
+	if !replaced && len(s.channels) >= edgeMaxTabs {
+		s.mu.Unlock()
+		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "too many tabs on this connection",
+		})
+		return
 	}
-	s.channels[key] = incoming
+	if replaced {
+		close(previous.ch)
+	}
+	s.channels[key] = &edgeTabChannel{ch: incoming}
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
@@ -261,7 +310,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 			// map から消すと closeAllChannels の対象から外れるので、ここで閉じる。
 			// 閉じないと、HandleAppUp が止められなかった SDK の読み取りゴルーチンが
 			// このチャネルを待ち続けて残る。
-			if current, ok := s.channels[key]; ok && current == incoming {
+			if current, ok := s.channels[key]; ok && current.ch == incoming {
 				delete(s.channels, key)
 				close(incoming)
 			}
@@ -301,9 +350,9 @@ func (s *edgeConnSession) runAppUp(
 func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	s.mu.Lock()
-	if ch, ok := s.channels[key]; ok {
+	if tab, ok := s.channels[key]; ok {
 		delete(s.channels, key)
-		close(ch)
+		close(tab.ch)
 	}
 	s.mu.Unlock()
 
@@ -311,21 +360,25 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 }
 
 // routeMCPFrame sends under s.mu so it can never race with the close calls in
-// handleAppUp/handleAppDown/closeAllChannels; a full buffer drops the frame
-// rather than blocking the read loop that every dispatch runs on.
+// handleAppUp/handleAppDown/closeAllChannels; a full buffer (by frame count
+// for the tab, or by total bytes for the connection) drops the frame rather
+// than blocking the read loop that every dispatch runs on.
 func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ch, ok := s.channels[key]
+	tab, ok := s.channels[key]
 	if !ok {
 		return // 対応する app.up の無い遅延/不正フレームは無視する
 	}
-	select {
-	case ch <- frame.Payload:
-	default:
-		slog.Warn("dropping edge mcp frame: incoming channel is full",
-			slog.String("origin", frame.Origin), slog.String("appSession", frame.AppSession))
+	buffered := len(frame.Payload)
+	for _, c := range s.channels {
+		buffered += c.bufferedBytes()
+	}
+	if buffered > edgeMaxBufferedBytes || !tab.send(frame.Payload) {
+		slog.Warn("dropping edge mcp frame: incoming buffer is full",
+			slog.String("origin", frame.Origin), slog.String("appSession", frame.AppSession),
+			slog.Int("bufferedBytes", buffered))
 	}
 }
 
