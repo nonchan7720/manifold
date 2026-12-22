@@ -25,6 +25,9 @@ const (
 	edgeHeartbeatSec     = 20
 	edgeHeartbeatTimeout = 2 * edgeHeartbeatSec * time.Second
 	edgeAuthTimeout      = 5 * time.Second
+	// edgeMaxFrameBytes は、認証済みの edge 接続から受け取る 1 フレームの上限。
+	// 超えるフレームを受け取ると、接続を 1009（Message Too Big）で閉じる。
+	edgeMaxFrameBytes = 16 << 20
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
@@ -82,6 +85,11 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// 認証前はライブラリの既定（32KiB）のまま読む。auth フレームは小さく、未認証の相手に
+	// 大きなフレームを読まされないようにするため。認証後は、タブの tools/list や
+	// ツールの結果が載るので上限を上げる。既定のままだと、32KiB を超えるフレーム 1 つで
+	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
+	conn.SetReadLimit(edgeMaxFrameBytes)
 
 	err = wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
@@ -170,8 +178,12 @@ func (s *edgeConnSession) run(ctx context.Context) {
 		}
 		s.dispatch(ctx, frame)
 	}
-	s.gateway.DropConnection(context.WithoutCancel(ctx), s.connID)
+	// 先にチャネルを閉じる。タブ向けの各 MCP セッションは、チャネルが閉じると読み取りが
+	// EOF になり、実行中の tools/call がすぐ失敗する。DropConnection（セッションの Close）を
+	// 先に呼ぶと、Close が実行中の呼び出しの終了を待ち、その呼び出しは応答の来ない接続を
+	// callTimeout まで待ち続ける。
 	s.closeAllChannels()
+	s.gateway.DropConnection(context.WithoutCancel(ctx), s.connID)
 }
 
 // closeAllChannels closes and forgets every channel this connection still
