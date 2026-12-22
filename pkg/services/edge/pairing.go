@@ -43,6 +43,10 @@ const (
 // 秘匿値（ペアリングコード、edge token）から作るストアキー。値そのものをキーに含めると、
 // ストア層のスパン・Redis のコマンド・永続化されたデータに平文で現れるため、
 // store.SecretKey でハッシュにする。
+//
+// ペアリングコードは数字 8 桁しかなく、ハッシュから総当たりで元に戻せる。ハッシュ化で
+// 防げるのはコードが平文のまま残ることだけで、キーを読める相手からコードを守るものではない。
+// そちらは有効期間（pairingCodeTTL）と単回使用で抑える。
 func pairingCodeKey(code string) string { return store.SecretKey(pairingCodeKeyPrefix, code) }
 func pairFailureKey(code string) string { return store.SecretKey(pairFailureKeyPrefix, code) }
 func edgeTokenKey(token string) string  { return store.SecretKey(edgeTokenKeyPrefix, token) }
@@ -417,13 +421,19 @@ func (s *PairingService) Revoke(ctx context.Context, token string) (rErr error) 
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Revoke")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	// 旧形式のキーが残っていると getEdgeToken が引き継いでしまうので、両方消す。
-	// 旧形式のキーは token そのものを含むので、その Del のエラー文は使わない。
-	err := s.store.Del(ctx, edgeTokenKey(token))
-	if legacyErr := s.store.Del(ctx, legacyEdgeTokenKey(token)); legacyErr != nil && err == nil {
-		err = errors.New("edge: delete legacy edge token")
+	// 旧形式のキーが残っていると getEdgeToken が引き継いでしまうので、両方消す。消している
+	// 途中に引き継ぎが割り込むと token が生き返るので、引き継ぎと同じロックを取り、引き継ぎ元
+	// （旧形式）を先に消す。旧形式のキーは token そのものを含むので、その Del のエラー文は使わない。
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	legacyErr := s.store.Del(ctx, legacyEdgeTokenKey(token))
+	if err := s.store.Del(ctx, edgeTokenKey(token)); err != nil {
+		return err
 	}
-	return err
+	if legacyErr != nil {
+		return errors.New("edge: delete legacy edge token")
+	}
+	return nil
 }
 
 func generateNumericCode(digits int) (string, error) {
