@@ -35,6 +35,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - If `authz` is enabled and you use an MCP backend's resources (including the `ui://` resources of [MCP Apps](mcp-backends.md#mcp-apps-apps)), add `<server>/resource:<uri>` rules to the policy **before upgrading**. Until then, resources are not listed and cannot be read. For only the MCP Apps UI, grant `<server>/resource:ui://**`. With a glob that uses `/` as its delimiter, `<server>/*` does not match a URI that contains `/` (`file:///...`, `ui://...`) but does match one that does not (such as `memo:today`) (see [Authorization](authorization.md#decision-contract)).
 - A policy that ignores the name (granting everything per group, for example) grants resources as is.
+- `resources/read` of a URI with a `.` or `..` segment is denied regardless of the policy.
 - OPA receives more queries: one per resource listing and read.
 - Deployments without `authz` are not affected. No config file or persisted data change. **Rolling update**: pods on 1.32.x keep forwarding without a decision. **Rolling back** returns to the old behavior.
 
