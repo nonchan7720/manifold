@@ -27,12 +27,17 @@ const (
 	// ツール名と衝突しにくい。
 	authzPromptPrefix = "prompt:"
 
-	// resources/* は今のところ authz の対象外（MCP バックエンドの
-	// newBackendResourcesMiddleware がそのまま転送する）。対象にする場合は
-	// NewAuthzMiddleware でこれらを判定する。
+	// resources/* も tools と同じ判定に掛ける（MCP バックエンドの
+	// newBackendResourcesMiddleware が、URI を問わずバックエンドへ転送するため）。
+	// resources/read は URI を tool として、resources/list と
+	// resources/templates/list は各要素を tools の要素として渡す。
 	authzMethodResourcesList          = "resources/list"
 	authzMethodResourcesTemplatesList = "resources/templates/list"
 	authzMethodResourcesRead          = "resources/read"
+
+	// authzResourcePrefix は authz の判定に渡すリソースの URI（テンプレートでは
+	// URI テンプレート）の接頭辞。authzPromptPrefix と同じく、ツール名と区別する。
+	authzResourcePrefix = "resource:"
 )
 
 // errToolNotAllowedByPolicy is the only detail returned to clients for any
@@ -87,6 +92,8 @@ func authzHandleToolCall(
 		name = params.Name
 	case *mcp.GetPromptParams:
 		name = authzPromptPrefix + params.Name
+	case *mcp.ReadResourceParams:
+		name = authzResourcePrefix + params.URI
 	default:
 		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
 			slog.String("server", serverName), slog.String("reason", "unexpected_params"))
@@ -153,6 +160,51 @@ var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
 		// 結果はパススルーの取得元やバックエンドと共有している可能性があるため複製する。
 		copied := *r
 		copied.Prompts = filtered
+		return &copied
+	},
+}
+
+// authzResourcesListSpec は resources/list の結果を、URI に authzResourcePrefix を
+// 付けてツールと同じ形で判定する。
+var authzResourcesListSpec = authzListSpec[*mcp.ListResourcesResult, *mcp.Resource]{
+	method: authzMethodResourcesList,
+	items:  func(r *mcp.ListResourcesResult) []*mcp.Resource { return r.Resources },
+	refName: func(resource *mcp.Resource) string {
+		if resource == nil {
+			return authzResourcePrefix
+		}
+		return authzResourcePrefix + resource.URI
+	},
+	withItems: func(
+		r *mcp.ListResourcesResult, filtered []*mcp.Resource,
+	) *mcp.ListResourcesResult {
+		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
+		copied := *r
+		copied.Resources = filtered
+		return &copied
+	},
+}
+
+// authzResourceTemplatesListSpec は resources/templates/list の結果を、URI テンプレートに
+// authzResourcePrefix を付けて判定する。
+var authzResourceTemplatesListSpec = authzListSpec[
+	*mcp.ListResourceTemplatesResult, *mcp.ResourceTemplate,
+]{
+	method: authzMethodResourcesTemplatesList,
+	items: func(r *mcp.ListResourceTemplatesResult) []*mcp.ResourceTemplate {
+		return r.ResourceTemplates
+	},
+	refName: func(template *mcp.ResourceTemplate) string {
+		if template == nil {
+			return authzResourcePrefix
+		}
+		return authzResourcePrefix + template.URITemplate
+	},
+	withItems: func(
+		r *mcp.ListResourceTemplatesResult, filtered []*mcp.ResourceTemplate,
+	) *mcp.ListResourceTemplatesResult {
+		copied := *r
+		copied.ResourceTemplates = filtered
 		return &copied
 	},
 }
@@ -260,9 +312,10 @@ func authzHandlePromptsList(
 // server serverName, which belongs to service serviceCode
 // (config.Server.ServiceCode). It fails closed: a missing/unresolvable
 // identity denies without querying d, and any tools/call, tools/list,
-// prompts/get or prompts/list Decider error also denies rather than falling
-// through to next. Prompts are decided with the same tool decisions (see
-// authzMethodPromptsList).
+// prompts/get, prompts/list, resources/read, resources/list or
+// resources/templates/list Decider error also denies rather than falling
+// through to next. Prompts and resources are decided with the same tool
+// decisions (see authzMethodPromptsList and authzMethodResourcesList).
 func NewAuthzMiddleware(
 	serverName, serviceCode string,
 	d authz.Decider,
@@ -273,7 +326,9 @@ func NewAuthzMiddleware(
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
 			case authzMethodToolsCall, authzMethodToolsList,
-				authzMethodPromptsGet, authzMethodPromptsList:
+				authzMethodPromptsGet, authzMethodPromptsList,
+				authzMethodResourcesRead, authzMethodResourcesList,
+				authzMethodResourcesTemplatesList:
 			default:
 				return next(ctx, method, req)
 			}
@@ -295,10 +350,19 @@ func NewAuthzMiddleware(
 			}
 
 			switch method {
-			case authzMethodToolsCall, authzMethodPromptsGet:
+			case authzMethodToolsCall, authzMethodPromptsGet, authzMethodResourcesRead:
 				return authzHandleToolCall(ctx, serverName, serviceCode, d, p, next, method, req)
 			case authzMethodPromptsList:
 				return authzHandlePromptsList(ctx, serverName, serviceCode, d, p, next, method, req)
+			case authzMethodResourcesList:
+				return authzHandleList(
+					ctx, serverName, serviceCode, d, p, next, method, req, authzResourcesListSpec,
+				)
+			case authzMethodResourcesTemplatesList:
+				return authzHandleList(
+					ctx, serverName, serviceCode, d, p, next, method, req,
+					authzResourceTemplatesListSpec,
+				)
 			default:
 				return authzHandleToolsList(ctx, serverName, serviceCode, d, p, next, method, req)
 			}

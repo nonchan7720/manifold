@@ -44,6 +44,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
 - No config file or persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
 
+**Authorization (`authz`) now decides `resources/*` of MCP backends.** In 1.32.x and earlier, `resources/list`, `resources/templates/list`, and `resources/read` were forwarded to the backend without a decision. A user denied every tool by the policy, or a request without identity headers, could still list and read the backend's resources. They now query the same `decisionPath.call` / `decisionPath.list` as tools, under the URI prefixed with `resource:` (such as `resource:file:///reports/q1.csv`).
+
+- If `authz` is enabled and you use an MCP backend's resources (including the `ui://` resources of [MCP Apps](mcp-backends.md#mcp-apps-apps)), add `<server>/resource:<uri>` rules to the policy **before upgrading**. Until then, resources are not listed and cannot be read. For only the MCP Apps UI, grant `<server>/resource:ui://**`. With a glob that uses `/` as its delimiter, `<server>/*` does not match a resource (see [Authorization](authorization.md#decision-contract)).
+- A policy that ignores the name (granting everything per group, for example) grants resources as is.
+- OPA receives more queries: one per resource listing and read.
+- Deployments without `authz` are not affected. No config file or persisted data change. **Rolling update**: pods on 1.32.x keep forwarding without a decision. **Rolling back** returns to the old behavior.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.

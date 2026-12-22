@@ -398,8 +398,9 @@ func TestAuthzMiddleware_OtherMethod_PassesThrough(t *testing.T) {
 	d := &fakeDecider{}
 	session := newAuthzTestServer(t, newBillingServer(t), d, http.Header{})
 
-	_, err := session.ListResources(t.Context(), nil)
-	require.NoError(t, err)
+	// tools / prompts / resources 以外のメソッド（ping など）は判定しない。
+	// resources/* は判定の対象（authz_resources_test.go）。
+	require.NoError(t, session.Ping(t.Context(), nil))
 	require.Equal(t, 0, d.allowCallCount())
 	require.Equal(t, 0, d.allowedToolsCallCount())
 }

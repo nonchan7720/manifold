@@ -36,7 +36,7 @@ One request to a backend (`tools/call`, `tools/list`, and so on) is bounded by `
 
 ## MCP Apps (`apps`)
 
-An MCP backend (`http` / `stdio`) can serve [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): tools carrying `_meta.ui.resourceUri`, whose `ui://` resource (`text/html;profile=mcp-app`) the host renders. Manifold forwards `resources/list`, `resources/templates/list` and `resources/read` to the backend, and advertises the `resources` capability on these endpoints.
+An MCP backend (`http` / `stdio`) can serve [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): tools carrying `_meta.ui.resourceUri`, whose `ui://` resource (`text/html;profile=mcp-app`) the host renders. Manifold forwards `resources/list`, `resources/templates/list` and `resources/read` to the backend, and advertises the `resources` capability on these endpoints. With [authorization](authorization.md) enabled, resources are decided by the policy too: grant `<server>/resource:ui://**` so the host can render the UI.
 
 Whether a caller supports MCP Apps decides what it gets:
 
