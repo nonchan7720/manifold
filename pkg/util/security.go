@@ -18,7 +18,8 @@ func SanitizeLog(s string) string {
 const redactedValue = "REDACTED"
 
 // sensitiveQueryParams はログに残してはいけないクエリパラメータ名（小文字）。
-// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報を含む。
+// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報と、署名付き URL
+// （S3・GCS・CloudFront・Azure Blob）の署名を含む。
 var sensitiveQueryParams = map[string]struct{}{
 	"code":             {},
 	"state":            {},
@@ -35,6 +36,14 @@ var sensitiveQueryParams = map[string]struct{}{
 	"user_code":        {},
 	"password":         {},
 	"api_key":          {},
+
+	"x-amz-signature":      {},
+	"x-amz-credential":     {},
+	"x-amz-security-token": {},
+	"x-goog-signature":     {},
+	"x-goog-credential":    {},
+	"signature":            {},
+	"sig":                  {},
 }
 
 // RedactRequestURI は RequestURI のクエリ文字列のうち機密パラメータの値を

@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/services/authz"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 const (
@@ -100,11 +101,13 @@ func authzHandleToolCall(
 		return nil, errToolNotAllowedByPolicy
 	}
 	tool := authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
+	// リソースの URI はクエリにトークンなどを含み得るので、ログでは伏せる（判定には元の値を渡す）。
+	logName := util.RedactRequestURI(name)
 
 	allowed, err := d.Allow(ctx, p, tool)
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: decider error on "+method,
-			slog.String("server", serverName), slog.String("tool", tool.Name),
+			slog.String("server", serverName), slog.String("tool", logName),
 			slog.Any("error", err))
 		return nil, errToolNotAllowedByPolicy
 	}
@@ -117,7 +120,7 @@ func authzHandleToolCall(
 		slog.String("user", p.UserID), slog.Any("groups", p.Groups),
 		slog.String("server", serverName), slog.String("service", serviceCode),
 		slog.String("method", method),
-		slog.String("tool", tool.Name), slog.String("decision", decision))
+		slog.String("tool", logName), slog.String("decision", decision))
 
 	if !allowed {
 		return nil, errToolNotAllowedByPolicy
