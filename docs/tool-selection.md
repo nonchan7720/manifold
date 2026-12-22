@@ -2,7 +2,7 @@
 
 [← Documentation](../README.md#documentation) · [日本語](tool-selection_ja.md)
 
-APIs generated from OpenAPI often have far more tools than an agent needs. `tools.include` / `tools.exclude` take [`path.Match`](https://pkg.go.dev/path#Match) glob patterns matched against the tool's original name; a tool is exposed when it matches an `include` pattern (or `include` is empty) and no `exclude` pattern. `tools.overrides`, keyed by the original name, renames a tool and/or replaces its description. This works for every kind of server (OpenAPI, MCP backends, A2A agents served on their own via `agents`, WebMCP).
+APIs generated from OpenAPI often have far more tools than an agent needs. `tools.include` / `tools.exclude` take [`path.Match`](https://pkg.go.dev/path#Match) glob patterns matched against the tool's original name; a tool is exposed when it matches an `include` pattern (or `include` is empty) and no `exclude` pattern. `tools.overrides`, keyed by the original name, renames a tool and/or replaces its description and `summary`. This works for every kind of server (OpenAPI, MCP backends, A2A agents served on their own via `agents`, WebMCP).
 
 ```yaml
 mcpServers:
@@ -16,12 +16,15 @@ mcpServers:
         getpetbyid:
           name: get_pet
           description: Look up a single pet by its numeric ID.
+          summary: Get a pet    # shown by /mcp/list only
         pets_by_status:     # any key works when `tool` names the original tool explicitly
           tool: findpetsbystatus
           name: find_pets_by_status
 ```
 
 Names are compared case-sensitively. On an OpenAPI / Swagger server the original name is the `operationId` in lower case with spaces replaced by `_` (`findPetsByStatus` becomes `findpetsbystatus`), so write `include` and `overrides` in lower case there. Other kinds of server keep the name exactly as the backend reports it.
+
+`summary` replaces the short line [`/mcp/list?tools=true`](mcp-backends.md#tool-summary-in-the-catalog) returns for showing a tool in a UI, whatever its source (an OpenAPI `summary`, an MCP tool's `title`, an A2A skill's `name`, ...). It does not change `tools/list`. As with `name` and `description`, leaving it out or empty keeps the original value.
 
 To change an OpenAPI operation's `summary` / `description` by its `operationId` (as written in the spec, case-sensitive) rather than a tool's description by its tool name, see [`tools.operationOverrides`](openapi.md#overriding-an-operations-summary-and-description-toolsoperationoverrides).
 
