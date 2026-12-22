@@ -38,7 +38,11 @@ func NewToolCallEventMiddleware(
 	serverName, serviceCode, userHeader string,
 	rec ToolCallEventRecorder,
 ) mcp.Middleware {
+	recovering := newRecoverMiddleware(serverName)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		// 記録は next が戻った後に行うので、panic が通り抜けるとイベントが欠ける。内側の
+		// panic はここでエラーに変え、失敗した呼び出しとして記録する。
+		next = recovering(next)
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method != authzMethodToolsCall {
 				return next(ctx, method, req)
