@@ -388,6 +388,10 @@ func (s *PairingService) getEdgeToken(ctx context.Context, token string) (string
 // バインディングの追加）はハッシュ済みキーだけを使う。旧形式のキーは消さず、延長もしない。
 // 最後に延長した時点から edgeTokenSlidingTTL で消えるので、それまでは 1.32.x 以前の
 // レプリカ（ローリングアップデート中、ロールバック後）も同じ token を認証できる。
+//
+// 写した後に 1.32.x 以前のレプリカが旧形式のキーへ追加したバインディングは引き継がない。
+// 引き継ぐには認証のたびに旧形式のキー（token そのもの）を読む必要があり、そのキーが
+// ストア層のスパンに出続ける。追加し直しは再ペアリングで済む（docs/upgrading_ja.md）。
 func (s *PairingService) getEdgeTokenLocked(ctx context.Context, token string) (string, error) {
 	key := edgeTokenKey(token)
 	raw, err := s.store.Get(ctx, key)
