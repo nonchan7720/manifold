@@ -572,7 +572,7 @@ func TestSendProbeRequest_Returns401(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	headers, err := sendProbeRequest(context.Background(), srv.URL, nil)
+	headers, err := sendProbeRequest(context.Background(), srv.URL, nil, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, headers)
 }
@@ -583,13 +583,13 @@ func TestSendProbeRequest_NonUnauthorized(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := sendProbeRequest(context.Background(), srv.URL, nil)
+	_, err := sendProbeRequest(context.Background(), srv.URL, nil, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "did not return 401")
 }
 
 func TestSendProbeRequest_InvalidURL(t *testing.T) {
-	_, err := sendProbeRequest(context.Background(), "://invalid", nil)
+	_, err := sendProbeRequest(context.Background(), "://invalid", nil, nil)
 	require.Error(t, err)
 }
 
@@ -2118,7 +2118,7 @@ func TestSendProbeRequest_NonUnauthorized_SpanRecordsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := sendProbeRequest(context.Background(), srv.URL, nil)
+	_, err := sendProbeRequest(context.Background(), srv.URL, nil, nil)
 	require.Error(t, err)
 
 	spans := exporter.GetSpans()
@@ -2137,7 +2137,7 @@ func TestSendProbeRequest_Returns401_SpanNoError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := sendProbeRequest(context.Background(), srv.URL, nil)
+	_, err := sendProbeRequest(context.Background(), srv.URL, nil, nil)
 	require.NoError(t, err)
 
 	spans := exporter.GetSpans()
@@ -2417,6 +2417,70 @@ func TestLoginEndpoint_OAuth2NotConfiguredForOpenAPIServer(t *testing.T) {
 
 	require.Equal(t, http.StatusInternalServerError, rw.Code)
 	require.Contains(t, rw.Body.String(), "oauth2 not configured for this server")
+}
+
+// headers の Authorization で上流を認証している http バックエンドは、未認証の
+// /auth/login で oauth2 に切り替わってはならない。切り替わると、設定した静的な認証が
+// 呼び出し元のトークンで上書きされる。probe も送らない。
+func TestLoginEndpoint_StaticAuthorizationHeaderDisablesDiscovery(t *testing.T) {
+	t.Setenv("TEST", "true")
+	probed := false
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probed = true
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer backend.Close()
+
+	srv := &config.Server{
+		Name:         "server-a",
+		Transport:    config.MCPTransportHTTP,
+		URL:          backend.URL,
+		ExtraHeaders: map[string]string{"authorization": "Bearer static-pat"},
+	}
+	h, _ := newBoundClientHandler(t, ClientSourceDCR)
+	rw := httptest.NewRecorder()
+
+	h.LoginEndpoint(rw, boundClientLoginRequest(t, "server-a"), srv)
+
+	require.Equal(t, http.StatusInternalServerError, rw.Code)
+	require.Contains(t, rw.Body.String(), "oauth2 not configured for this server")
+	require.False(t, probed, "the backend must not be probed")
+	require.Nil(t, srv.EffectiveOAuth2())
+	require.False(t, srv.RequiresCallerAuth())
+}
+
+// probe は設定済みの headers を付けて送る。X-Api-Key のような静的ヘッダーで認証できる
+// バックエンドは 401 を返さないので、OAuth が必要だと誤検出しない。
+func TestSendProbeRequest_SendsConfiguredHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "static-key" {
+			w.Header().Set("Www-Authenticate", `Bearer resource_metadata="https://example.com/prm"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// 設定ローダーが小文字にしたキーでも届く。
+	_, err := sendProbeRequest(
+		context.Background(), srv.URL, nil, map[string]string{"x-api-key": "static-key"},
+	)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "did not return 401")
+
+	// 設定したヘッダーは probe 自身の Content-Type / Accept を上書きしない。
+	var gotContentType string
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotContentType = r.Header.Get("Content-Type")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer echo.Close()
+	_, err = sendProbeRequest(
+		context.Background(), echo.URL, nil, map[string]string{"content-type": "text/plain"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "application/json", gotContentType)
 }
 
 // --- discoverOAuth2: resource の検証 (RFC 9728 §3.3) ---

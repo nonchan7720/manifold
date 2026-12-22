@@ -1070,3 +1070,29 @@ func TestServer_HasNonOAuth2BackendAuth_ForwardCallerToken(t *testing.T) {
 	require.True(t, (&Server{ForwardCallerToken: true}).HasNonOAuth2BackendAuth())
 	require.False(t, (&Server{}).HasNonOAuth2BackendAuth())
 }
+
+// headers の Authorization で上流を認証しているサーバーは、oauth2 の自動検出の対象に
+// しない。設定ローダーはキーを小文字にするので、大文字小文字を問わず判定する。
+func TestServer_HasNonOAuth2BackendAuth_StaticAuthorizationHeader(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    bool
+	}{
+		{
+			name:    "lower-cased by the config loader",
+			headers: map[string]string{"authorization": "Bearer pat"},
+			want:    true,
+		},
+		{name: "canonical", headers: map[string]string{"Authorization": "Bearer pat"}, want: true},
+		{name: "unrelated header", headers: map[string]string{"x-tenant": "acme"}, want: false},
+		{name: "no headers", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &Server{ExtraHeaders: tt.headers}
+			require.Equal(t, tt.want, srv.HasNonOAuth2BackendAuth())
+			require.Equal(t, tt.want, srv.HasStaticAuthorizationHeader())
+		})
+	}
+}

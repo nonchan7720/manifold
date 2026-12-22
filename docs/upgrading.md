@@ -6,6 +6,13 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.32.x or earlier
+
+**An MCP `http` backend with `Authorization` under `headers` is no longer auto-discovered for OAuth 2.1.** In 1.32.x and earlier, a server that authenticates to its upstream through `headers` could still be auto-discovered by anyone calling the unauthenticated `/register` and `/authorize`. Once discovery succeeded, the caller's token replaced the `Authorization` from `headers` until that process restarted, so the configured authentication was no longer used. Such a server is now excluded from discovery, like one with `authValue`, and a login request gets `500 oauth2 not configured for this server`. The discovery probe is also sent with `headers`, so a backend that a header such as `X-Api-Key` already authenticates no longer answers `401` and is not detected as requiring OAuth.
+
+- A setup that relied on both `Authorization` under `headers` and auto-discovery (the `headers` value until the first login, per-user OAuth afterwards) can no longer log in. Remove `Authorization` from `headers` to use OAuth, or keep it to use the static authentication.
+- No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep discovering as before. **Rolling back** returns to the old behavior.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.

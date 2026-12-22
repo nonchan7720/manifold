@@ -6,6 +6,13 @@
 
 変更の一覧は [CHANGELOG](../CHANGELOG.md) を参照してください。
 
+## 1.32.x 以前からのアップグレード
+
+**`headers` に `Authorization` を書いた MCP の `http` バックエンドでは、OAuth 2.1 の自動検出を行わなくなります。** 1.32.x 以前は、`headers` で上流を認証しているサーバーでも、誰かが未認証の `/register` と `/authorize` を呼ぶだけで自動検出が走りました。検出に成功すると、そのプロセスが再起動するまで、呼び出し元のトークンが `headers` の `Authorization` を上書きし、設定した認証が使われなくなっていました。今後は `authValue` などと同じく検出の対象から外し、ログインの要求には `500 oauth2 not configured for this server` を返します。あわせて、自動検出の probe に `headers` を付けて送ります。`X-Api-Key` のようなヘッダーで認証できるバックエンドは `401` を返さなくなるので、OAuth が必要だとは検出されません。
+
+- `headers` の `Authorization` と自動検出の両方に頼っていた構成（最初のログインまでは `headers`、以後は利用者ごとの OAuth）は、ログインできなくなります。OAuth を使うなら `headers` から `Authorization` を外し、静的な認証を使うならそのままで構いません。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
+
 ## 1.30.x 以前からのアップグレード
 
 **`oauth2` は、呼び出し元のトークンを設定したホストにだけ送るようになります。** 1.30.x 以前は、`oauth2` のサーバー（MCP `http`・OpenAPI・prompts）が、別ホストへのリダイレクトを含むすべてのリクエストに `Authorization: Bearer <呼び出し元のトークン>` を付けていました。今後は、サーバーに設定した URL（`url` / `baseURL`）のホストにだけ付け、それ以外のホストへのリクエストからは `Authorization` を外します（`forwardCallerToken` と同じ規則です）。`https://` で設定したホストへの平文 `http://` のホップにも付けません。あわせて、全件一覧（`/mcp/list?tools=true`）では、呼び出し元のトークンが要る `tokenExchange` のサーバーも `authRequired: true` として返します。

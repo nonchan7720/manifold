@@ -606,7 +606,8 @@ func (h *AuthHandler) resolveLoginServer(
 	}
 
 	// OAuth2 設定がない HTTP MCP バックエンドは OAuth2.1 Auto-Discovery を試みる。
-	// authValue / tokenExchange / googleServiceAccount で上流を認証しているサーバーは対象外:
+	// authValue / tokenExchange / googleServiceAccount / headers の Authorization で上流を
+	// 認証しているサーバーは対象外:
 	// 検出結果を srv.SetDiscoveredOAuth2 で記録すると transport の認証方式が oauth2 に切り替わり、
 	// 設定した認証が黙って無効化されたうえ下流のトークンが上流へ転送されてしまう。
 	// /register と /auth/login は未認証でも叩けるため、第三者がこの切り替えを起こせる。
@@ -1099,7 +1100,9 @@ func (h *AuthHandler) discoverOAuth2(
 	}
 
 	// Step 1: バックエンドに probe リクエストを送り 401 を取得
-	wwwAuthenticate, err := sendProbeRequest(ctx, srv.URL, h.httpClient)
+	// 設定済みの headers を付けて送る。X-Api-Key のような静的ヘッダーで認証している
+	// バックエンドは 401 を返さず、検出は失敗する（oauth2 へ切り替わらない）。
+	wwwAuthenticate, err := sendProbeRequest(ctx, srv.URL, h.httpClient, srv.ExtraHeaders)
 	if err != nil {
 		return nil, err
 	}
@@ -1261,7 +1264,16 @@ func generateS256Challenge(codeVerifier string) string {
 // sendProbeRequest は MCP バックエンドへ initialize を送り、401 の WWW-Authenticate を返す。
 // c が nil の場合は http.DefaultClient を使う（本番では NewAuthHandler が
 // SSRF 対策済みの SafeHTTPClient を必ず設定する）。
-func sendProbeRequest(ctx context.Context, url string, c *http.Client) (_ []string, rErr error) {
+//
+// headers はサーバーに設定された静的ヘッダー（mcpServers.<name>.headers）。通常の
+// リクエストと同じ条件で確かめるために付ける。付けずに送ると、静的ヘッダーで認証できる
+// バックエンドまで 401 を返し、OAuth が必要だと誤検出する。
+func sendProbeRequest(
+	ctx context.Context,
+	url string,
+	c *http.Client,
+	headers map[string]string,
+) (_ []string, rErr error) {
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/sendProbeRequest")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
@@ -1273,6 +1285,9 @@ func sendProbeRequest(ctx context.Context, url string, c *http.Client) (_ []stri
 	)
 	if err != nil {
 		return nil, fmt.Errorf("probe request build failed: %w", err)
+	}
+	for name, value := range headers {
+		probeReq.Header.Set(name, value)
 	}
 	probeReq.Header.Set("Content-Type", "application/json")
 	probeReq.Header.Set("Accept", "application/json, text/event-stream")
