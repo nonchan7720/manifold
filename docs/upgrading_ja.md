@@ -33,7 +33,7 @@
 
 **認可（`authz`）が MCP バックエンドの `resources/*` も判定するようになります。** 1.32.x 以前は、`resources/list`・`resources/templates/list`・`resources/read` を判定せずにバックエンドへ転送していました。ポリシーでツールをすべて拒否された利用者や、識別ヘッダーの無いリクエストでも、バックエンドのリソースを一覧・読み取りできました。今後は、URI に `resource:` を付けた名前（`resource:file:///reports/q1.csv` など）で、ツールと同じ `decisionPath.call` / `decisionPath.list` に問い合わせます。
 
-- `authz` を有効にしていて、MCP バックエンドのリソース（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) の `ui://` を含む）を使っている場合は、**アップグレードの前に**ポリシーへ `<server>/resource:<uri>` のルールを足してください。足すまでリソースは一覧に出ず、読めません。MCP Apps の UI だけなら `<server>/resource:ui://**` です。`/` を区切りにした glob では、`<server>/*` はリソースに一致しません（[認可](authorization_ja.md#input--data-の契約)を参照）。
+- `authz` を有効にしていて、MCP バックエンドのリソース（[MCP Apps](mcp-backends_ja.md#mcp-appsapps) の `ui://` を含む）を使っている場合は、**アップグレードの前に**ポリシーへ `<server>/resource:<uri>` のルールを足してください。足すまでリソースは一覧に出ず、読めません。MCP Apps の UI だけなら `<server>/resource:ui://**` です。`/` を区切りにした glob の `<server>/*` は、`/` を含む URI（`file:///...`、`ui://...`）には一致せず、`/` を含まない URI（`memo:today` など）には一致します（[認可](authorization_ja.md#input--data-の契約)を参照）。
 - 名前を見ないポリシー（グループ単位で全部許可するなど）は、そのままリソースも許可します。
 - OPA への問い合わせが、リソースの一覧と読み取りの分だけ増えます。
 - `authz` を使っていない環境は影響を受けません。設定ファイルと永続データは変わりません。**ローリングアップデート中**は 1.32.x の Pod が従来どおり判定せずに転送し、**ロールバック**すると従来の挙動に戻ります。

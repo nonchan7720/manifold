@@ -26,7 +26,20 @@ func TestRecoverToError(t *testing.T) {
 		_ = spec.Name // nil 参照で panic する
 		return nil
 	})
-	require.ErrorContains(t, err, "spec refresh: panic")
+	require.ErrorContains(t, err, "spec refresh: internal error (panic)")
+
+	// panic の値は外部から来たデータを含み得るので、文言に含めない。
+	err = recoverToError(t.Context(), "agent card", func() error {
+		panic("backend sent secret-looking-data")
+	})
+	require.ErrorContains(t, err, "agent card")
+	require.NotContains(t, err.Error(), "secret-looking-data")
+	err = func() (rErr error) {
+		defer recoverSpecPanic(t.Context(), "build openapi catalog", &rErr)
+		panic("spec had secret-looking-data")
+	}()
+	require.ErrorContains(t, err, "build openapi catalog")
+	require.NotContains(t, err.Error(), "secret-looking-data")
 
 	wantErr := errors.New("boom")
 	require.ErrorIs(t, recoverToError(t.Context(), "x", func() error { return wantErr }), wantErr)
