@@ -299,6 +299,42 @@ func TestMCPAuthMiddleware_StaticPairing_ReverseServer_NoAuthRequired(t *testing
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
+// static ペアリングの reverse サーバーは呼び出し元を認証しない。利用者のブラウザが開いた
+// Web ページからの要求は拒否する（通すと、ページがペアリングコードを発行できる）。
+// Origin の無い MCP クライアントは、これまでどおり通る。
+func TestMCPAuthMiddleware_StaticPairing_ReverseServer_RejectsWebPageOrigin(t *testing.T) {
+	servers := config.Servers{
+		"app1": {
+			Name:      "app1",
+			Transport: config.MCPTransportReverse,
+			Origin:    "https://app1.example.com",
+		},
+	}
+	gateway := newTestReverseGatewayWithPairing(t, config.PairingTypeStatic)
+	edgeCfg := config.EdgeConfig{
+		Pairing: config.PairingConfig{Type: config.PairingTypeStatic},
+	}.WithDefaults()
+	srv := newTestMCPAuthMux(t, servers, gateway, edgeCfg, nil)
+
+	for _, origin := range []string{"https://evil.example", "http://localhost:5173", "null"} {
+		req, err := http.NewRequestWithContext(
+			t.Context(), http.MethodPost, srv.URL+"/mcp/app1", strings.NewReader("{}"),
+		)
+		require.NoError(t, err)
+		req.Header.Set("Origin", origin)
+		// プリフライトの要らない「単純リクエスト」でも届かないこと。
+		req.Header.Set("Content-Type", "text/plain")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, origin)
+		require.JSONEq(t, `{"error":"forbidden_origin"}`, string(body), origin)
+	}
+}
+
 func TestMCPAuthMiddleware_StaticPairing_NonReverseServer_RequiresBearer(t *testing.T) {
 	// static pairing の JWT スキップは reverse サーバーに限る。他サーバーは従来どおり必須。
 	servers := config.Servers{

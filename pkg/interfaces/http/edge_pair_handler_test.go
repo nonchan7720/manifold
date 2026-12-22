@@ -517,3 +517,29 @@ func TestEdgePairHandler_Pair_RateLimit_TrustCloudflareIgnoresSpoofedXForwardedF
 		"a spoofed X-Forwarded-For from a Cloudflare-origin connection must not "+
 			"create separate rate-limit buckets")
 }
+
+// /edge/pair は拡張専用。利用者のブラウザが開いた Web ページからの要求は、有効なコードを
+// 持っていても拒否し、コードもレート制限の枠も消費しない。
+func TestEdgePairHandler_Pair_WebPageOrigin_Forbidden(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	code, err := pairing.IssueCode(t.Context(), domainedge.StaticIdentityKey)
+	require.NoError(t, err)
+
+	for _, origin := range []string{"https://evil.example", "http://localhost:3000", "null"} {
+		req := newPairRequest(t, "203.0.113.9:1234", code)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+
+		handler.Pair(rec, req)
+
+		require.Equal(t, http.StatusForbidden, rec.Code, origin)
+		require.JSONEq(t, `{"error":"forbidden_origin"}`, rec.Body.String(), origin)
+	}
+
+	// コードは消費されておらず、拡張（chrome-extension://）からは交換できる。
+	req := newPairRequest(t, "203.0.113.9:1234", code)
+	req.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	rec := httptest.NewRecorder()
+	handler.Pair(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+}

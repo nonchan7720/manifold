@@ -13,6 +13,12 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - A setup that relied on both `Authorization` under `headers` and auto-discovery (the `headers` value until the first login, per-user OAuth afterwards) can no longer log in. Remove `Authorization` from `headers` to use OAuth, or keep it to use the static authentication.
 - No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep discovering as before. **Rolling back** returns to the old behavior.
 
+**The WebMCP reverse gateway now rejects requests from web pages.** In 1.32.x and earlier, `/edge/ws`, `/edge/pair`, and `/mcp/{name}` of a reverse server under `edge.pairing.type: static` did not check `Origin`. Any site open in the user's browser could therefore issue a pairing code on the local gateway, obtain an edge token, impersonate a tab, and call the tools of a connected tab. These endpoints now answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). `Access-Control-Allow-Credentials: true` is also removed from every response: combined with `Access-Control-Allow-Origin: *`, browsers never exposed a credentialed response, so it had no effect.
+
+- Clients that send no `Origin` (MCP clients such as Claude Code, CLIs, Node's `fetch`) and the bundled browser extension (`chrome-extension://`) are not affected.
+- A client that connects from a browser page straight to a static reverse server (for example MCP Inspector's direct connection) stops working. Connect through a proxy, or use a client that sends no `Origin`.
+- No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep accepting those requests. **Rolling back** returns to the old behavior.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.
