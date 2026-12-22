@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
@@ -61,6 +62,9 @@ func (t *proxyAwareTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return t.proxied.RoundTrip(req)
 }
 
+// proxiedTargetLookupTimeout は、プロキシへ渡す宛先を検査するための名前解決の上限。
+const proxiedTargetLookupTimeout = 2 * time.Second
+
 // numericHostPattern は、最後のラベルが数値のホスト（"2130706433"、"0x7f.1" など）に一致する。
 // inet_aton 形式の IPv4 アドレスとして解釈するプロキシがある。
 var numericHostPattern = regexp.MustCompile(`(?:^|\.)(?:[0-9]+|0[xX][0-9a-fA-F]*)$`)
@@ -94,7 +98,11 @@ func (t *proxyAwareTransport) checkTarget(ctx context.Context, host string) erro
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return t.policy.check(net.IPv6loopback)
 	}
-	addrs, err := t.lookup(ctx, host)
+	// 外向きの DNS が破棄される環境では、応答を待つ間にリクエストの期限を使い切る。検査の
+	// ための解決は短く打ち切り、「解決できない」と同じに扱う。
+	lookupCtx, cancel := context.WithTimeout(ctx, proxiedTargetLookupTimeout)
+	defer cancel()
+	addrs, err := t.lookup(lookupCtx, host)
 	if err != nil {
 		return ctx.Err()
 	}

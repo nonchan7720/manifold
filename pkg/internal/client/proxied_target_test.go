@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -133,4 +135,21 @@ func TestProxyAwareTransport_CheckTarget_ResolvedName(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, tr.checkTarget(ctx, "unresolvable.example.com"), context.Canceled)
+}
+
+// 応答しない DNS を待って、リクエストの期限を使い切らない。
+func TestProxyAwareTransport_CheckTarget_SilentDNS_LetsTargetThrough(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &proxyAwareTransport{
+			lookup: func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		require.NoError(t, tr.checkTarget(ctx, "files.example.com"))
+		require.Equal(t, proxiedTargetLookupTimeout, time.Since(start))
+	})
 }
