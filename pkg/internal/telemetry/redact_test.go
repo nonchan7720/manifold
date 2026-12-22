@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -49,7 +50,7 @@ func requireNoSecret(t *testing.T, span tracetest.SpanStub, secrets ...string) {
 }
 
 // OAuth コールバックの認可コードと state が、サーバースパンに記録されない。
-func TestURLRedactingProcessor_ServerSpan_RedactsCodeAndState(t *testing.T) {
+func TestURLRedactingExporter_ServerSpan_RedactsCodeAndState(t *testing.T) {
 	tp, exporter := newRedactingTracerProvider(t)
 	handler := otelhttp.NewHandler(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -77,7 +78,7 @@ func TestURLRedactingProcessor_ServerSpan_RedactsCodeAndState(t *testing.T) {
 
 // 外向きのリクエスト（上流の認可サーバーなど）の URL の秘匿値も、クライアントスパンに
 // 記録されない。
-func TestURLRedactingProcessor_ClientSpan_RedactsURLFull(t *testing.T) {
+func TestURLRedactingExporter_ClientSpan_RedactsURLFull(t *testing.T) {
 	t.Setenv("TEST", "true")
 	tp, exporter := newRedactingTracerProvider(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -130,6 +131,26 @@ func TestRedactURL(t *testing.T) {
 		{name: "userinfo password", in: "https://user:p4ss@example.com/x",
 			want: "https://user:REDACTED@example.com/x"},
 		{name: "unparsable query", in: "/x?a=%zz", want: "/x?REDACTED"},
+		{
+			name: "fragment is kept out of the query",
+			in:   "https://api.example.com/pets?limit=10#details",
+			want: "https://api.example.com/pets?limit=10#details",
+		},
+		{
+			name: "secret query with fragment",
+			in:   "https://api.example.com/pets?api_key=SECRET#details",
+			want: "https://api.example.com/pets?api_key=REDACTED#details",
+		},
+		{
+			name: "token in fragment",
+			in:   "https://app.example.com/cb#access_token=SECRET&token_type=bearer",
+			want: "https://app.example.com/cb#access_token=REDACTED&token_type=bearer",
+		},
+		{
+			name: "userinfo password in unparsable URL",
+			in:   "https://user:p4%ss@example.com/x?limit=10",
+			want: "https://REDACTED@example.com/x?limit=10",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -162,4 +183,65 @@ func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 	require.True(t, changed)
 	require.Equal(t, "code=REDACTED", got[0].Value.AsString())
 	require.Equal(t, "code=abc", withSecret[0].Value.AsString())
+}
+
+func TestRedactText(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "no URL", in: "code=abc is not a URL", want: "code=abc is not a URL"},
+		{
+			name: "url.Error",
+			in:   `Post "https://mcp.example.com/mcp?api_key=SECRET": dial tcp: refused`,
+			want: `Post "https://mcp.example.com/mcp?api_key=REDACTED": dial tcp: refused`,
+		},
+		{
+			name: "URL without secrets keeps surrounding punctuation",
+			in:   "fetch failed (https://api.example.com/pets?limit=10), retrying",
+			want: "fetch failed (https://api.example.com/pets?limit=10), retrying",
+		},
+		{
+			name: "multiple URLs",
+			in:   "https://a.example.com/?token=S1 then redis://:S2@cache:6379/0",
+			want: "https://a.example.com/?token=REDACTED then redis://:REDACTED@cache:6379/0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, redactText(tt.in))
+		})
+	}
+}
+
+// 接続に失敗したバックエンドの URL は、エラー文としてステータスと exception イベントにも
+// 載る。URL 属性だけを伏せても、そこから秘匿値が漏れる。
+func TestURLRedactingExporter_ErrorStatusAndEvent_RedactURL(t *testing.T) {
+	tp, exporter := newRedactingTracerProvider(t)
+	backend := httptest.NewServer(http.NotFoundHandler())
+	backendURL := backend.URL
+	backend.Close() // 以後の接続は拒否される
+
+	req, err := http.NewRequestWithContext(
+		t.Context(), http.MethodPost, backendURL+"/mcp?api_key=SECRET-KEY", nil,
+	)
+	require.NoError(t, err)
+	_, callErr := http.DefaultClient.Do(req) //nolint:bodyclose // 接続に失敗するので応答は無い
+	require.ErrorContains(t, callErr, "SECRET-KEY")
+
+	_, span := tp.Tracer("test").Start(t.Context(), "call")
+	span.RecordError(callErr)
+	span.SetStatus(codes.Error, callErr.Error())
+	span.End()
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	require.Equal(t, codes.Error, spans[0].Status.Code)
+	require.Contains(t, spans[0].Status.Description, "api_key=REDACTED")
+	require.NotContains(t, spans[0].Status.Description, "SECRET-KEY")
+	require.Len(t, spans[0].Events, 1)
+	for _, kv := range spans[0].Events[0].Attributes {
+		require.NotContains(t, kv.Value.AsString(), "SECRET-KEY", string(kv.Key))
+	}
 }

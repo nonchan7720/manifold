@@ -127,6 +127,51 @@ func TestLoadOpenAPI3Spec_RemoteSpec_CrossOriginRefToLoopback_Rejected(t *testin
 	require.Zero(t, hits, "the cross-origin loopback target must not be fetched")
 }
 
+// 同じオリジンの $ref が内部の URL へリダイレクトしても取得しない。判定を最初の URL だけで
+// 行うと、spec の配布元がリダイレクトを返すだけで上の制限を回避できる。
+func TestLoadOpenAPI3Spec_RemoteSpec_SameOriginRefRedirectsToLoopback_Rejected(t *testing.T) {
+	t.Setenv("TEST", "true")
+	var hits int
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(refTargetDoc))
+	}))
+	t.Cleanup(internal.Close)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internal.URL+"/shared.yaml", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	_, err := loadedLeakDescription(
+		t,
+		origin.URL+"/openapi.yaml",
+		[]byte(specWithRef("./shared.yaml#/components/schemas/Secret")),
+	)
+	require.Error(t, err)
+	require.Zero(t, hits, "the loopback redirect target must not be fetched")
+}
+
+// 同じオリジンの中のリダイレクトは、従来どおり追う。
+func TestLoadOpenAPI3Spec_RemoteSpec_SameOriginRedirect_Followed(t *testing.T) {
+	t.Setenv("TEST", "true")
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/shared.yaml" {
+			_, _ = w.Write([]byte(refTargetDoc))
+			return
+		}
+		http.Redirect(w, r, "/v2/shared.yaml", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	got, err := loadedLeakDescription(
+		t,
+		origin.URL+"/openapi.yaml",
+		[]byte(specWithRef("./shared.yaml#/components/schemas/Secret")),
+	)
+	require.NoError(t, err)
+	require.Equal(t, "RESOLVED-FROM-REF", got)
+}
+
 func TestSameOrigin(t *testing.T) {
 	tests := []struct {
 		a, b string

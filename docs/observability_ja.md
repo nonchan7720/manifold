@@ -58,7 +58,7 @@ HTTP のスパンには、リクエストの URL が属性として付きます�
 
 `code`、`state`、`code_challenge`、`code_verifier`、`client_secret`、`client_assertion`、`access_token`、`refresh_token`、`id_token`、`id_token_hint`、`token`、`device_code`、`user_code`、`password`、`api_key`
 
-URL の userinfo にパスワードがあれば、それも置き換えます。これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
+URL の userinfo にパスワードがあれば、それも置き換えます。スパンのステータスや例外イベントのエラー文に含まれる URL も、同じ規則で置き換えます。これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
 
 ## オートスケール用のメトリクス
 
