@@ -14,7 +14,8 @@ import (
 // newRecoverMiddleware). It appears twice: once outermost, so nothing a
 // request reaches can take the process down, and once inside metrics and
 // audit, so a call that panicked further in is still counted and recorded
-// as a failed call.
+// as a failed call. The tool call event middleware (toolMetrics, the
+// outermost of authzMiddlewares) recovers on its own for the same reason.
 // Each of audit, tool filter and result filter is left out when its
 // configuration doesn't turn it on (no audit logger, no include / exclude /
 // overrides, no tools.resultFilter).

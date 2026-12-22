@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,4 +87,70 @@ paths:
 	require.Empty(t, stolen.Get("X-API-Key"))
 	require.Empty(t, stolen.Get("X-Tenant-Secret"))
 	require.Empty(t, stolen.Get("Authorization"))
+}
+
+// A2A エージェントのエンドポイントが message/send を別ホストへリダイレクトしても、固定の
+// API キー・headers・呼び出し元のトークンはリダイレクト先へ送らない。Agent Card が宣言した
+// エンドポイントには従来どおり送る。
+func TestA2ABackendClient_CallTool_RedirectToOtherHost_DoesNotSendCredentials(t *testing.T) {
+	tests := []struct {
+		name string
+		auth func(*config.Server)
+		ctx  func(context.Context) context.Context
+	}{
+		{
+			name: "authValue",
+			auth: func(s *config.Server) {
+				s.AuthValue = &config.AuthValue{Header: "X-API-Key", Value: "secret"}
+			},
+			ctx: func(ctx context.Context) context.Context { return ctx },
+		},
+		{
+			name: "oauth2 caller token",
+			auth: func(s *config.Server) { s.OAuth2 = &config.OAuth2{ClientID: "id"} },
+			ctx: func(ctx context.Context) context.Context {
+				return contexts.ToRequestAuthHeader(ctx, "Bearer secret")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := newStubA2AAgent(t, false)
+			target.setResult(agentMessage("done"))
+
+			var direct http.Header
+			agent := &stubA2AAgent{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /.well-known/agent-card.json", agent.serveCard)
+			mux.HandleFunc("POST /rpc", func(w http.ResponseWriter, r *http.Request) {
+				direct = r.Header.Clone()
+				http.Redirect(w, r, target.srv.URL+"/rpc", http.StatusTemporaryRedirect)
+			})
+			agent.srv = httptest.NewServer(mux)
+			t.Cleanup(agent.srv.Close)
+
+			cfg := stubAgentServer(agent)
+			cfg.ExtraHeaders = map[string]string{"X-Tenant-Secret": "extra-secret"}
+			tt.auth(cfg)
+			c := NewA2ABackendClient("translator", cfg, nil)
+			t.Cleanup(c.Close)
+
+			res, err := c.CallTool(
+				tt.ctx(t.Context()),
+				stubSkillTranslate,
+				callArgs(t, map[string]any{
+					"sessionId": "s", "message": "m",
+				}),
+			)
+			require.NoError(t, err)
+			require.False(t, res.IsError, resultText(t, res))
+
+			require.Equal(t, "extra-secret", direct.Get("X-Tenant-Secret"))
+			require.Contains(t, direct.Get("X-API-Key")+direct.Get("Authorization"), "secret")
+			redirected := target.lastHeader(t)
+			require.Empty(t, redirected.Get("X-Tenant-Secret"))
+			require.Empty(t, redirected.Get("X-API-Key"))
+			require.Empty(t, redirected.Get("Authorization"))
+		})
+	}
 }
