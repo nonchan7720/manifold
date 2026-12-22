@@ -37,6 +37,9 @@ const (
 	edgeIncomingBuffer = 32
 	// edgeMaxTabs は、1 接続で同時に扱うタブ（origin と appSession の組）の上限。
 	edgeMaxTabs = 256
+	// edgeMaxAppSessionLen は appSession の長さの上限（拡張が作るのは UUID 程度の長さ）。
+	// appSession はタブが消えるまで保持するキーに入るので、edgeMaxBufferedBytes とは別に抑える。
+	edgeMaxAppSessionLen = 256
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
@@ -267,6 +270,14 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
 			Message: "origin not allowed: " + frame.Origin,
+		})
+		return
+	}
+
+	if len(frame.AppSession) > edgeMaxAppSessionLen {
+		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "appSession is too long",
 		})
 		return
 	}

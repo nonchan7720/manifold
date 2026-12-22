@@ -268,8 +268,8 @@ func TestEdgeTabChannel_BufferedBytes_TracksUnreadFrames(t *testing.T) {
 	require.Equal(t, 13, tab.bufferedBytes())
 }
 
-// 1 接続で扱うタブの数には上限がある。超えた app.up はエラーを返し、接続は切らない。
-func TestEdgeWSHandler_TooManyTabs_RejectsAppUp(t *testing.T) {
+// 1 接続で扱うタブの数と appSession の長さには上限がある。超えた app.up はエラーを返し、接続は切らない。
+func TestEdgeWSHandler_TooManyTabsOrLongAppSession_RejectsAppUp(t *testing.T) {
 	handler, pairing, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -312,6 +312,16 @@ func TestEdgeWSHandler_TooManyTabs_RejectsAppUp(t *testing.T) {
 		require.Contains(t, msg, "too many tabs")
 	case <-ctx.Done():
 		t.Fatal("the app.up over the limit was not rejected")
+	}
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAppUp, Origin: edgeTestOrigin,
+		AppSession: strings.Repeat("x", edgeMaxAppSessionLen+1),
+	}))
+	select {
+	case msg := <-rejected:
+		require.Contains(t, msg, "appSession is too long")
+	case <-ctx.Done():
+		t.Fatal("the app.up with an oversized appSession was not rejected")
 	}
 	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing}))
 	select {
