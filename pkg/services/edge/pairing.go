@@ -40,6 +40,16 @@ const (
 	pairFailureKeyPrefix = "edge:pair_fail:"
 )
 
+// 秘匿値（ペアリングコード、edge token）から作るストアキー。値そのものをキーに含めると、
+// ストア層のスパン・Redis のコマンド・永続化されたデータに平文で現れるため、
+// store.SecretKey でハッシュにする。
+func pairingCodeKey(code string) string { return store.SecretKey(pairingCodeKeyPrefix, code) }
+func pairFailureKey(code string) string { return store.SecretKey(pairFailureKeyPrefix, code) }
+func edgeTokenKey(token string) string  { return store.SecretKey(edgeTokenKeyPrefix, token) }
+
+// legacyEdgeTokenKey は 1.32.x 以前の edge token のキー（値そのものを含む）。
+func legacyEdgeTokenKey(token string) string { return edgeTokenKeyPrefix + token }
+
 type pairingCodeData struct {
 	IdentityKey string `json:"identityKey"`
 }
@@ -112,7 +122,7 @@ func (s *PairingService) IssueCode(
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.Set(ctx, pairingCodeKeyPrefix+code, raw, pairingCodeTTL); err != nil {
+	if err := s.store.Set(ctx, pairingCodeKey(code), raw, pairingCodeTTL); err != nil {
 		return "", fmt.Errorf("edge: store pairing code: %w", err)
 	}
 	return code, nil
@@ -186,7 +196,7 @@ func (s *PairingService) ExchangeCode(
 		return "", ErrInvalidCode
 	}
 
-	key := pairingCodeKeyPrefix + code
+	key := pairingCodeKey(code)
 	raw, err := s.store.Get(ctx, key)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -220,7 +230,7 @@ func (s *PairingService) ExchangeCode(
 	if err != nil {
 		return "", err
 	}
-	err = s.store.Set(ctx, edgeTokenKeyPrefix+token, tokenRaw, edgeTokenSlidingTTL)
+	err = s.store.Set(ctx, edgeTokenKey(token), tokenRaw, edgeTokenSlidingTTL)
 	if err != nil {
 		return "", fmt.Errorf("edge: store edge token: %w", err)
 	}
@@ -245,8 +255,8 @@ func (s *PairingService) appendBinding(
 	s.appendMu.Lock()
 	defer s.appendMu.Unlock()
 
-	key := edgeTokenKeyPrefix + token
-	raw, err := s.store.Get(ctx, key)
+	key := edgeTokenKey(token)
+	raw, err := s.getEdgeTokenLocked(ctx, token)
 	if err != nil {
 		return "", errTokenNotAppendable
 	}
@@ -279,7 +289,7 @@ func (s *PairingService) isPairCodeBlocked(ctx context.Context, code string) boo
 	ctx = trace.StartSpan(ctx, "edge/PairingService/isPairCodeBlocked")
 	defer func() { trace.EndSpan(ctx, nil) }()
 
-	raw, err := s.store.Get(ctx, pairFailureKeyPrefix+code)
+	raw, err := s.store.Get(ctx, pairFailureKey(code))
 	if err != nil {
 		return false
 	}
@@ -300,7 +310,7 @@ func (s *PairingService) recordExchangeFailure(ctx context.Context, code string)
 	s.failureMu.Lock()
 	defer s.failureMu.Unlock()
 
-	key := pairFailureKeyPrefix + code
+	key := pairFailureKey(code)
 	count := 1
 	stored, err := s.store.Get(ctx, key)
 	switch {
@@ -315,7 +325,7 @@ func (s *PairingService) recordExchangeFailure(ctx context.Context, code string)
 		return fmt.Errorf("edge: record pairing code failure: %w", err)
 	}
 	if count >= pairFailureLimit {
-		_ = s.store.Del(ctx, pairingCodeKeyPrefix+code)
+		_ = s.store.Del(ctx, pairingCodeKey(code))
 	}
 	return nil
 }
@@ -329,8 +339,8 @@ func (s *PairingService) Authenticate(
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Authenticate")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	key := edgeTokenKeyPrefix + token
-	raw, err := s.store.Get(ctx, key)
+	key := edgeTokenKey(token)
+	raw, err := s.getEdgeToken(ctx, token)
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
@@ -358,12 +368,58 @@ func (s *PairingService) Authenticate(
 	return keys, nil
 }
 
+// getEdgeToken は edge token のエントリを引く。ハッシュ済みキーに無ければ、旧形式
+// （1.32.x 以前。値そのものがキー）から引き継ぐ。
+func (s *PairingService) getEdgeToken(ctx context.Context, token string) (string, error) {
+	raw, err := s.store.Get(ctx, edgeTokenKey(token))
+	if err == nil || !errors.Is(err, store.ErrNotFound) {
+		return raw, err
+	}
+	// 引き継ぎの Set が appendBinding の Get-modify-Set に割り込むと、追加された
+	// バインディングを旧形式の内容で上書きしてしまうので、同じロックの下で行う。
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	return s.getEdgeTokenLocked(ctx, token)
+}
+
+// getEdgeTokenLocked は getEdgeToken の本体。appendMu を持って呼ぶ。
+//
+// 旧形式のキーで見つかったエントリは、ハッシュ済みキーへ写す。以後の読み書き（TTL の延長、
+// バインディングの追加）はハッシュ済みキーだけを使う。旧形式のキーは消さず、延長もしない。
+// 最後に延長した時点から edgeTokenSlidingTTL で消えるので、それまでは 1.32.x 以前の
+// レプリカ（ローリングアップデート中、ロールバック後）も同じ token を認証できる。
+func (s *PairingService) getEdgeTokenLocked(ctx context.Context, token string) (string, error) {
+	key := edgeTokenKey(token)
+	raw, err := s.store.Get(ctx, key)
+	if err == nil || !errors.Is(err, store.ErrNotFound) {
+		return raw, err
+	}
+	raw, err = s.store.Get(ctx, legacyEdgeTokenKey(token))
+	if err != nil {
+		// 旧形式のキーは token そのものを含み、ストアのエラー文に出得るので、文言は使わない。
+		if errors.Is(err, store.ErrNotFound) {
+			return "", store.ErrNotFound
+		}
+		return "", errors.New("edge: get legacy edge token")
+	}
+	if err := s.store.Set(ctx, key, raw, edgeTokenSlidingTTL); err != nil {
+		return "", fmt.Errorf("edge: migrate edge token: %w", err)
+	}
+	return raw, nil
+}
+
 // Revoke invalidates an edge token immediately.
 func (s *PairingService) Revoke(ctx context.Context, token string) (rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Revoke")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	return s.store.Del(ctx, edgeTokenKeyPrefix+token)
+	// 旧形式のキーが残っていると getEdgeToken が引き継いでしまうので、両方消す。
+	// 旧形式のキーは token そのものを含むので、その Del のエラー文は使わない。
+	err := s.store.Del(ctx, edgeTokenKey(token))
+	if legacyErr := s.store.Del(ctx, legacyEdgeTokenKey(token)); legacyErr != nil && err == nil {
+		err = errors.New("edge: delete legacy edge token")
+	}
+	return err
 }
 
 func generateNumericCode(digits int) (string, error) {

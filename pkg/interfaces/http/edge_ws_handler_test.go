@@ -15,6 +15,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/memory"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/stretchr/testify/require"
@@ -391,7 +392,7 @@ func TestEdgeWSHandler_ZeroBindingToken_Closed4401(t *testing.T) {
 	// exercise the defensive rejection path.
 	require.NoError(t, storeClient.Set(
 		t.Context(),
-		"edge:token:zero-binding",
+		store.SecretKey("edge:token:", "zero-binding"),
 		[]byte(`{"identityKeys":[],"revoked":false}`),
 		time.Hour,
 	))

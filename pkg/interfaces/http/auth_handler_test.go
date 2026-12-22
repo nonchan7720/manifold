@@ -1286,6 +1286,11 @@ func upstreamAuthQuery(t *testing.T, rw *httptest.ResponseRecorder) url.Values {
 	return loc.Query()
 }
 
+// hashedSecretKeyPrefix は secretStoreKey（store.SecretKey）のキーの先頭。ストアに永続化される
+// 形式なので、実装の定数を参照せずリテラルで固定する（変わればアップグレードで既存の
+// セッションとリフレッシュトークンが読めなくなる）。
+const hashedSecretKeyPrefix = "sha256/"
+
 // storedAuthSession は store に保存された唯一の認証セッションを返す。
 func storedAuthSession(t *testing.T, st *mockStore) AuthSession {
 	t.Helper()

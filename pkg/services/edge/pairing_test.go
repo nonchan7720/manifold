@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/memory"
@@ -46,7 +47,7 @@ func seedPairingCode(t *testing.T, s *PairingService, identityKey domainedge.Ide
 	require.NoError(t, err)
 	raw, err := json.Marshal(pairingCodeData{IdentityKey: string(identityKey)})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), pairingCodeKeyPrefix+code, raw, pairingCodeTTL))
+	require.NoError(t, s.store.Set(t.Context(), pairingCodeKey(code), raw, pairingCodeTTL))
 	return code
 }
 
@@ -295,7 +296,7 @@ func TestPairingService_Authenticate_TokenWithNoBindings_ErrNotPaired(t *testing
 	const token = "zero-binding-token"
 	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{}})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), edgeTokenKeyPrefix+token, raw, edgeTokenSlidingTTL))
+	require.NoError(t, s.store.Set(t.Context(), edgeTokenKey(token), raw, edgeTokenSlidingTTL))
 
 	_, err = s.Authenticate(t.Context(), token)
 	require.ErrorIs(t, err, ErrNotPaired)
@@ -397,7 +398,7 @@ func seedPairingCodeWithValue(
 	t.Helper()
 	raw, err := json.Marshal(pairingCodeData{IdentityKey: string(identityKey)})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), pairingCodeKeyPrefix+code, raw, pairingCodeTTL))
+	require.NoError(t, s.store.Set(t.Context(), pairingCodeKey(code), raw, pairingCodeTTL))
 }
 
 func TestPairingService_ExchangeCode_FiveFailures_BlocksSubsequentValidCode(t *testing.T) {
@@ -465,7 +466,11 @@ func TestPairingService_recordExchangeFailure_UnexpectedStoreError_Propagates(t 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = memClient.Close() })
 	wantErr := errors.New("store unavailable")
-	failing := &failingGetStore{Client: memClient, keyPrefix: pairFailureKeyPrefix, err: wantErr}
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: store.SecretKeyPrefix(pairFailureKeyPrefix),
+		err:       wantErr,
+	}
 	s := NewPairingService(failing)
 
 	err = s.recordExchangeFailure(t.Context(), "00000000")
@@ -480,7 +485,7 @@ func TestPairingService_ExchangeCode_RecordFailureStoreError_DoesNotWriteFailure
 	t.Cleanup(func() { _ = memClient.Close() })
 	failing := &failingGetStore{
 		Client:    memClient,
-		keyPrefix: pairFailureKeyPrefix,
+		keyPrefix: store.SecretKeyPrefix(pairFailureKeyPrefix),
 		err:       errors.New("store unavailable"),
 	}
 	s := NewPairingService(failing)
@@ -489,7 +494,7 @@ func TestPairingService_ExchangeCode_RecordFailureStoreError_DoesNotWriteFailure
 	require.ErrorIs(t, err, ErrInvalidCode,
 		"the code itself is invalid regardless of the failure-counter store's health")
 
-	_, getErr := memClient.Get(t.Context(), pairFailureKeyPrefix+"00000000")
+	_, getErr := memClient.Get(t.Context(), pairFailureKey("00000000"))
 	require.ErrorIs(t, getErr, store.ErrNotFound,
 		"recordExchangeFailure must not silently write a fresh counter over an "+
 			"unexpected store failure")
@@ -500,7 +505,11 @@ func TestPairingService_ExchangeCode_UnexpectedStoreError_Propagates(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = memClient.Close() })
 	wantErr := errors.New("store unavailable")
-	failing := &failingGetStore{Client: memClient, keyPrefix: pairingCodeKeyPrefix, err: wantErr}
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: store.SecretKeyPrefix(pairingCodeKeyPrefix),
+		err:       wantErr,
+	}
 	s := NewPairingService(failing)
 
 	_, err = s.ExchangeCode(t.Context(), "00000000", "")
@@ -518,7 +527,149 @@ func TestPairingService_ExchangeCode_Success_DoesNotCreateFailureCounter(t *test
 	_, err = s.ExchangeCode(t.Context(), code, "")
 	require.NoError(t, err)
 
-	_, err = s.store.Get(t.Context(), pairFailureKeyPrefix+code)
+	_, err = s.store.Get(t.Context(), pairFailureKey(code))
 	require.ErrorIs(t, err, store.ErrNotFound,
 		"a successful exchange must not create a failure counter entry")
+}
+
+// --- ストアキー: 秘匿値（ペアリングコード、edge token）をキーに含めない ---
+
+// recordingStore は呼ばれたキーをすべて記録する。
+type recordingStore struct {
+	store.Client
+
+	mu   sync.Mutex
+	keys []string
+}
+
+func (s *recordingStore) record(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, key)
+}
+
+func (s *recordingStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.record(key)
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+func (s *recordingStore) Get(ctx context.Context, key string) (string, error) {
+	s.record(key)
+	return s.Client.Get(ctx, key)
+}
+
+func (s *recordingStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	s.record(key)
+	return s.Client.Expire(ctx, key, ttl)
+}
+
+func (s *recordingStore) Del(ctx context.Context, key string) error {
+	s.record(key)
+	return s.Client.Del(ctx, key)
+}
+
+func TestPairingService_StoreKeys_DoNotContainCodeOrToken(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	rec := &recordingStore{Client: memClient}
+	s := NewPairingService(rec)
+
+	code, err := s.IssueCode(t.Context(), "user-a")
+	require.NoError(t, err)
+	token, err := s.ExchangeCode(t.Context(), code, "")
+	require.NoError(t, err)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	code2 := seedPairingCode(t, s, "user-b")
+	_, err = s.ExchangeCode(t.Context(), code2, token)
+	require.NoError(t, err)
+
+	for _, key := range rec.keys {
+		require.NotContains(t, key, code)
+		require.NotContains(t, key, code2)
+		require.NotContains(t, key, token)
+	}
+}
+
+// 1.32.x 以前が書いた edge token（値そのものがキー）でも認証でき、以後はハッシュ済みキーで
+// 読み書きする。旧形式のキーは残す（旧バージョンのレプリカも同じ token を読めるように）。
+func TestPairingService_Authenticate_LegacyTokenKey_MigratesToHashedKey(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+
+	migrated, err := s.store.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
+	require.JSONEq(t, string(raw), migrated)
+	_, err = s.store.Get(t.Context(), legacyEdgeTokenKey(token))
+	require.NoError(t, err, "the legacy key is left to expire so older replicas can still read it")
+}
+
+// 旧形式の token へのバインディング追加は、ハッシュ済みキーへ引き継いでから行う。
+func TestPairingService_ExchangeCode_LegacyExistingToken_AppendsBinding(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	code := seedPairingCode(t, s, "user-b")
+	got, err := s.ExchangeCode(t.Context(), code, token)
+	require.NoError(t, err)
+	require.Equal(t, token, got)
+
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
+}
+
+// Revoke は旧形式のキーも消す。残っていると、次の認証で引き継がれて token が生き返る。
+func TestPairingService_Revoke_DeletesLegacyTokenKey(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	require.NoError(t, s.Revoke(t.Context(), token))
+
+	_, err = s.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// 旧形式のキーの参照が失敗しても、token を含むストアのエラー文は外へ出さない。
+func TestPairingService_Authenticate_LegacyStoreError_DoesNotLeakToken(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "leaky-token"
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: edgeTokenKeyPrefix,
+		err:       errors.New("get " + legacyEdgeTokenKey(token) + ": connection refused"),
+	}
+	s := NewPairingService(failing)
+
+	_, err = s.getEdgeToken(t.Context(), token)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), token)
 }
