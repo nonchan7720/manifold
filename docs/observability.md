@@ -52,6 +52,14 @@ telemetry:
       insecure: true
 ```
 
+## URLs recorded in traces
+
+HTTP spans carry the request URL as an attribute (`url.query` for requests the gateway receives, `url.full` for requests to backends and authorization servers). Before export, Manifold replaces the value of these query parameters with `REDACTED`, following the same rule as the access log:
+
+`code`, `state`, `code_challenge`, `code_verifier`, `client_secret`, `client_assertion`, `access_token`, `refresh_token`, `id_token`, `id_token_hint`, `token`, `device_code`, `user_code`, `password`, `api_key`
+
+A password in the URL's userinfo is replaced too. Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
+
 ## Metrics for autoscaling
 
 On top of the Go runtime metrics and the `otelhttp` request metrics (`http_server_request_duration_seconds_*`), the gateway emits (names as seen on the Prometheus `/metrics` endpoint; OTLP uses the dotted names):

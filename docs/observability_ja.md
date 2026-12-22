@@ -52,6 +52,14 @@ telemetry:
       insecure: true
 ```
 
+## トレースに記録する URL
+
+HTTP のスパンには、リクエストの URL が属性として付きます（受けたリクエストは `url.query`、バックエンドや認可サーバーへのリクエストは `url.full`）。Manifold は、エクスポートの前に、次のクエリパラメータの値を `REDACTED` に置き換えます。アクセスログと同じ規則です。
+
+`code`、`state`、`code_challenge`、`code_verifier`、`client_secret`、`client_assertion`、`access_token`、`refresh_token`、`id_token`、`id_token_hint`、`token`、`device_code`、`user_code`、`password`、`api_key`
+
+URL の userinfo にパスワードがあれば、それも置き換えます。これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
+
 ## オートスケール用のメトリクス
 
 Go ランタイムのメトリクスと `otelhttp` のリクエストメトリクス（`http_server_request_duration_seconds_*`）に加えて、ゲートウェイは次を出力します（名前は Prometheus の `/metrics` での表記。OTLP ではドット区切りの名前）。

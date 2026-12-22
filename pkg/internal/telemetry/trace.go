@@ -49,7 +49,8 @@ func NewTracerProvider(ctx context.Context, opt *Config) (trace.TracerProvider, 
 
 	r := newResource(opt.ServiceName, version.Version, opt.Environment)
 	sdkTP := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
+		// URL 属性の秘匿値（認可コード、state など）を伏せてからエクスポートする。
+		sdktrace.WithBatcher(newURLRedactingExporter(exporter)),
 		sdktrace.WithResource(r),
 	)
 
