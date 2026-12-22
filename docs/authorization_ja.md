@@ -100,6 +100,7 @@ MCP バックエンドのリソースも、同じ 2 つの判定に掛けます�
 - `resources/list` は各リソースの URI を、`resources/templates/list` は各テンプレートの URI テンプレートを、`tools` の要素として `decisionPath.list` へ問い合わせます。
 - 名前には `resource:` を付けて渡します（`file:///reports/q1.csv` は `resource:file:///reports/q1.csv` として判定されます）。
 - ポリシーでは、`<server>/resource:<uri>` のルールで許可します。URI は `/` を含むので、[`examples/opa/`](../examples/opa/) のように `/` を区切りにした glob では、`*` ではなく `**` を使います（例: `petstore` の [MCP Apps](mcp-backends_ja.md#mcp-appsapps) の UI だけなら `petstore/resource:ui://**`、全リソースなら `petstore/resource:**`）。
+- `.` か `..` だけのセグメントを含む URI（`file:///public/../secrets/x` など。パーセントエンコードを含む）の `resources/read` は、ポリシーに問い合わせずに拒否します。`file:///public/**` のようなルールに一致したまま、許可の外を指せるためです。
 
 以下の例は、既定の `authz.input` のキー名を使っています。各キーは変更できます（[設定](#設定)の表を参照）。
 

@@ -100,6 +100,7 @@ An MCP backend's resources go through the same two decisions. Manifold forwards 
 - `resources/list` queries `decisionPath.list` with each resource's URI, and `resources/templates/list` with each template's URI template, as an element of `tools`.
 - The name is passed with a `resource:` prefix (`file:///reports/q1.csv` is decided as `resource:file:///reports/q1.csv`).
 - Grant resources with `<server>/resource:<uri>` rules. A URI contains `/`, so with a glob that uses `/` as its delimiter, like the one in [`examples/opa/`](../examples/opa/), use `**` rather than `*`: `petstore/resource:ui://**` for only the [MCP Apps](mcp-backends.md#mcp-apps-apps) UI of `petstore`, `petstore/resource:**` for every resource.
+- `resources/read` of a URI with a `.` or `..` segment (such as `file:///public/../secrets/x`, percent-encoded or not) is denied without querying the policy: it would still match a rule such as `file:///public/**` while pointing outside it.
 
 The examples below use the default `authz.input` key names; every key is renameable (see the table under [Configuration](#configuration)):
 
