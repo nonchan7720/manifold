@@ -1,7 +1,9 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -136,4 +138,21 @@ func TestAuthzMiddleware_Resources_Bypass(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Zero(t, d.allowCallCount())
+}
+
+// 判定には URI をそのまま渡すが、ログではクエリの秘匿値を伏せる。
+func TestAuthzMiddleware_ResourcesRead_RedactsURIQueryInLog(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	const uri = "https://files.example.com/r.csv?token=SECRET&limit=10"
+	d := &fakeDecider{allowResult: false}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	require.Error(t, err)
+	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	require.Contains(t, buf.String(), "files.example.com")
+	require.NotContains(t, buf.String(), "SECRET")
 }

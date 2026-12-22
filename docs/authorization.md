@@ -129,7 +129,7 @@ The examples below use the default `authz.input` key names; every key is renamea
 > **Note: resources with an existing policy**
 > In 1.32.x and earlier, `resources/*` was forwarded without a decision. An existing policy now decides resources too:
 >
-> - A rule that ignores the name (e.g. "everything for this group") grants resources as well. With a glob that uses `/` as its delimiter, `petstore/*` does not, because `*` cannot cross the `/` in a URI; neither does a list of tool names. Resources are not listed and cannot be read until a `<server>/resource:<uri>` rule allows them.
+> - A rule that ignores the name (e.g. "everything for this group") grants resources as well. With a glob that uses `/` as its delimiter, `petstore/*` does not grant `file:///...` or `ui://...`, because `*` cannot cross the `/` in a URI, but it **does grant URIs without a `/`** (`memo:today`, `urn:isbn:...`). To keep resources hidden, exclude names that start with `resource:` in the rule. A list of tool names grants no resource. A resource that is not granted is not listed and cannot be read; grant it with a `<server>/resource:<uri>` rule.
 > - For a backend that serves [MCP Apps](mcp-backends.md#mcp-apps-apps), the host cannot render the UI unless it can read the `ui://` resource. Grant `<server>/resource:ui://**`.
 > - A request without identity headers is denied, as for tools.
 
