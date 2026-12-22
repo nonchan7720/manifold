@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -169,7 +170,7 @@ func TestAuthzMiddleware_ResourcesRead_DotSegment_Denied(t *testing.T) {
 	require.Zero(t, d.allowCallCount())
 }
 
-func TestHasDotSegment(t *testing.T) {
+func TestIsAmbiguousResourceURI(t *testing.T) {
 	for _, uri := range []string{
 		"file:///public/../secrets/x",
 		"file:///public/%2e%2e/secrets/x",
@@ -182,8 +183,14 @@ func TestHasDotSegment(t *testing.T) {
 		"file:///public/..",
 		"file:///public/..?q=1",
 		"memo:../x",
+		"file:///public/.\t./secrets/x",
+		"file:///public/.\n./secrets/x",
+		"file:///public/.. ",
+		"\x00file:///public/x",
+		// 多重のエンコードは、戻し切らずに拒否する（長さの 2 乗の計算をしない）。
+		"file:///%" + strings.Repeat("25", 1<<20),
 	} {
-		require.True(t, hasDotSegment(uri), uri)
+		require.True(t, isAmbiguousResourceURI(uri), uri)
 	}
 	for _, uri := range []string{
 		"file:///public/a..b/x.csv",
@@ -193,6 +200,6 @@ func TestHasDotSegment(t *testing.T) {
 		"memo:today",
 		"",
 	} {
-		require.False(t, hasDotSegment(uri), uri)
+		require.False(t, isAmbiguousResourceURI(uri), uri)
 	}
 }

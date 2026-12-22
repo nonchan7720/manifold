@@ -43,7 +43,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - When `spec` is a URL and a `$ref` points at a local file, the spec fails to load (the gateway starts with no tools for that server; on a refresh it keeps the existing tools). Serve the referenced document under the same URL, or make `spec` a file path. A `spec` that is a file path or `configmap://` can reference local files as before.
 - A `$ref` to an origin other than the spec's no longer fetches loopback or link-local addresses (private addresses only when `SKIP_SECURE_CLIENT` is true). Same-origin `$ref`s are unchanged unless they redirect to another origin.
-- Even when `spec` is a file or `configmap://`, an `http(s)` document it references can no longer reference a local file. Files referenced directly by the `spec` or by local documents are still read.
+- Even when `spec` is a file or `configmap://`, an `http(s)` document it references can no longer reference a local file, or a loopback or link-local address on another origin. Files and origins referenced directly by the `spec` or by local documents are still read.
 - Servers started from `tools.file` (a generated catalog) are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
 
 ## Upgrading from 1.30.x or earlier
