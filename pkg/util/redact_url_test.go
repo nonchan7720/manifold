@@ -48,12 +48,25 @@ func TestRedactURL(t *testing.T) {
 		{"unparsable", "https://user:p%zz/x@example.com/", "https://REDACTED@example.com/"},
 		{"no scheme", "memo:today", "memo:today"},
 		{"path and query", "/cb?code=S", "/cb?code=REDACTED"},
+		{"unparsable query", "/x?a=%zz", "/x?REDACTED"},
+		{
+			"secret query with fragment",
+			"https://api.example.com/pets?api_key=S#details",
+			"https://api.example.com/pets?api_key=REDACTED#details",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, RedactURL(tt.in))
 		})
 	}
+}
+
+func TestRedactQuery(t *testing.T) {
+	require.Empty(t, RedactQuery(""))
+	require.Equal(t, "limit=10", RedactQuery("limit=10"))
+	require.Equal(t, "code=REDACTED&server=a", RedactQuery("server=a&code=xyz"))
+	require.Equal(t, "REDACTED", RedactQuery("a=%zz"))
 }
 
 func TestRedactText(t *testing.T) {
@@ -72,6 +85,11 @@ func TestRedactText(t *testing.T) {
 			"token as username",
 			`Get "https://ghp_TOKEN@git.example.com/spec.yaml": dial tcp: refused`,
 			`Get "https://REDACTED@git.example.com/spec.yaml": dial tcp: refused`,
+		},
+		{
+			"presigned URL",
+			`Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=SECRET": dial tcp: refused`,
+			`Get "https://b.s3.amazonaws.com/k?X-Amz-Signature=REDACTED": dial tcp: refused`,
 		},
 		{
 			"URL without secrets keeps surrounding punctuation",
