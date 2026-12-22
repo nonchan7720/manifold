@@ -125,7 +125,8 @@ func (f *toolFilter) apply(tools []*mcp.Tool) []*mcp.Tool {
 	return out
 }
 
-// applyInfos is apply for the /mcp/list tool catalog.
+// applyInfos is apply for the /mcp/list tool catalog, which also carries the
+// summary (tools/list has none, so apply ignores override.Summary).
 func (f *toolFilter) applyInfos(infos []ToolInfo) []ToolInfo {
 	if f == nil {
 		return infos
@@ -136,8 +137,12 @@ func (f *toolFilter) applyInfos(infos []ToolInfo) []ToolInfo {
 		if !ok {
 			continue
 		}
-		if override := f.overrides[info.Name]; override.Description != "" {
+		override := f.overrides[info.Name]
+		if override.Description != "" {
 			info.Description = override.Description
+		}
+		if override.Summary != "" {
+			info.Summary = override.Summary
 		}
 		info.Name = name
 		out = append(out, info)

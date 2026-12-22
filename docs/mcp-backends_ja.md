@@ -80,6 +80,8 @@ mcpServers:
 
 [A2A エージェント](a2a-agents_ja.md)のスキルも同じ考え方で、`summary` はスキルの `name` です。A2A の仕様で人が読むための名前とされているもので、`tools/list` ではツールの `title` にもなります。Agent Card のスキルには `_meta` のような拡張用のフィールドが無いため、代わりに読む値はありません。
 
+変更できないバックエンドなどで、MCP バックエンドのツールの `summary` を自分で決めたい場合は、[`tools.overrides.<tool>.summary`](tool-selection_ja.md) を使います。ツールの `title`・`annotations.title`・`_meta` より優先されます。A2A エージェントのスキルの `summary` は上書きできません（トップレベルの `agents` でも、`mcpServers.<name>.agents` でぶら下げたものでも同じです）。
+
 ## 関連ドキュメント
 
 - [認証](authentication_ja.md) — バックエンドへの認証。`oauth2` を書かない `http` バックエンドでは、OAuth 2.1 を自動検出します（[下流クライアントの登録](oauth-clients_ja.md#下流クライアントと上流クライアントのマッピング)と[上流向け CIMD](cimd/upstream-cimd_ja.md) を参照）

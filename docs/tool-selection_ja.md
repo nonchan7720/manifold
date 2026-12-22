@@ -2,7 +2,7 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](tool-selection.md)
 
-OpenAPI から生成した API は、エージェントが必要とするより遥かに多くのツールを持ちがちです。`tools.include` / `tools.exclude` には元のツール名に照合する [`path.Match`](https://pkg.go.dev/path#Match) の glob パターンを書きます。`include` のいずれかに一致し（`include` が空なら常に一致）、`exclude` のどれにも一致しないツールが公開されます。`tools.overrides` は元のツール名をキーに、ツールの名前や説明を置き換えます。すべての種類のサーバー（OpenAPI・MCP バックエンド・`agents` で単独公開した A2A エージェント・WebMCP）で使えます。
+OpenAPI から生成した API は、エージェントが必要とするより遥かに多くのツールを持ちがちです。`tools.include` / `tools.exclude` には元のツール名に照合する [`path.Match`](https://pkg.go.dev/path#Match) の glob パターンを書きます。`include` のいずれかに一致し（`include` が空なら常に一致）、`exclude` のどれにも一致しないツールが公開されます。`tools.overrides` は元のツール名をキーに、ツールの名前・説明・`summary` を置き換えます。`mcpServers` のサーバー（OpenAPI・MCP バックエンド・WebMCP）で使えます。ただし、`summary` の上書きは WebMCP には効きません（下記参照）。A2A エージェントには `tools` の設定がありません。公開するスキルは [`skills`](a2a-agents_ja.md#agent-card-とスキル) で選びます。
 
 ```yaml
 mcpServers:
@@ -16,12 +16,15 @@ mcpServers:
         getpetbyid:
           name: get_pet
           description: Look up a single pet by its numeric ID.
+          summary: Get a pet    # /mcp/list にだけ出る
         pets_by_status:     # tool で元のツール名を明示すれば、キーは任意の名前でよい
           tool: findpetsbystatus
           name: find_pets_by_status
 ```
 
 名前の照合は大文字と小文字を区別します。OpenAPI / Swagger サーバーでは、元のツール名は `operationId` を小文字にして空白を `_` に置き換えたものです（`findPetsByStatus` は `findpetsbystatus`）。そのため `include` と `overrides` は小文字で書きます。それ以外の種類のサーバーでは、バックエンドが返す名前がそのまま元のツール名になります。
+
+`summary` は、[`/mcp/list?tools=true`](mcp-backends_ja.md#カタログのツールの-summary) が UI での表示用に返す短い説明を置き換えます。元の値が何から来ているか（OpenAPI の `summary`、MCP ツールの `title` など）は問いません。`tools/list` の内容は変わりません。WebMCP（`reverse`）のサーバーには効きません。`/mcp/list` がツールを一覧にせず、`dynamic` を返すためです。`name` や `description` と同じく、省略するか空にすると元の値を使います。
 
 ツール名ではなく `operationId`（spec の表記のまま、大文字小文字を区別）で、OpenAPI の operation の `summary` / `description` を差し替えたい場合は、[`tools.operationOverrides`](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides) を参照してください。
 

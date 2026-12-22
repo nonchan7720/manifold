@@ -218,6 +218,31 @@ func TestToolFilter_ApplyInfos(t *testing.T) {
 	)
 }
 
+func TestToolFilter_SummaryOverride(t *testing.T) {
+	f := newToolFilter(&config.ToolsConfig{
+		Overrides: map[string]config.ToolOverride{
+			"a": {Summary: "new summary"},
+			"b": {Description: "new description"},
+			"c": {Name: "renamed", Summary: "filled"},
+		},
+	})
+	require.Equal(t, []ToolInfo{
+		{Name: "a", Summary: "new summary", Description: "a description"},
+		{Name: "b", Summary: "b summary", Description: "new description"},
+		{Name: "renamed", Summary: "filled", Description: "c description"},
+	}, f.applyInfos([]ToolInfo{
+		{Name: "a", Summary: "a summary", Description: "a description"},
+		{Name: "b", Summary: "b summary", Description: "b description"},
+		{Name: "c", Description: "c description"},
+	}))
+
+	// tools/list には影響しない。
+	tool := &mcp.Tool{Name: "a", Title: "A", Description: "a description"}
+	require.Equal(t, []*mcp.Tool{
+		{Name: "a", Title: "A", Description: "a description"},
+	}, f.apply([]*mcp.Tool{tool}))
+}
+
 func decodeAuditLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
