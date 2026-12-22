@@ -41,7 +41,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **An OpenAPI spec fetched over `http(s)` can no longer reference local files through `$ref`.** In 1.32.x and earlier, a `$ref` to `file://` or an absolute path was resolved even in a spec fetched from a URL. If the place serving the spec was tampered with, parts of the gateway's local files (the values of keys named like schema keywords) ended up in a tool's input schema, visible to every client through `tools/list`. A cross-origin `$ref` could also fetch URLs on the internal network.
 
 - When `spec` is a URL and a `$ref` points at a local file, the spec fails to load (the gateway starts with no tools for that server; on a refresh it keeps the existing tools). Serve the referenced document under the same URL, or make `spec` a file path. A `spec` that is a file path or `configmap://` can reference local files as before.
-- A `$ref` to an origin other than the spec's no longer fetches loopback or link-local addresses (private addresses only when `SKIP_SECURE_CLIENT` is true). Same-origin `$ref`s are unchanged.
+- A `$ref` to an origin other than the spec's no longer fetches loopback or link-local addresses (private addresses only when `SKIP_SECURE_CLIENT` is true). Same-origin `$ref`s are unchanged unless they redirect to another origin.
 - Servers started from `tools.file` (a generated catalog) are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
 
 ## Upgrading from 1.30.x or earlier
