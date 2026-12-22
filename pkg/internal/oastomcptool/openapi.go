@@ -132,7 +132,8 @@ func LoadOpenAPI3Spec(specPath string) (*openapi3.T, error) {
 
 // GetBaseUrlFromOpenAPI3 extracts base URL from an OpenAPI 3.x typed spec.
 func GetBaseUrlFromOpenAPI3(ctx context.Context, spec *openapi3.T, specPath string) string {
-	if len(spec.Servers) > 0 { //nolint: nestif
+	// `servers: [null]` のような spec では先頭が nil になる。サーバー無しとして扱う。
+	if len(spec.Servers) > 0 && spec.Servers[0] != nil { //nolint: nestif
 		serverURL := spec.Servers[0].URL
 		if strings.HasPrefix(serverURL, "/") && specPath != "" {
 			if strings.HasPrefix(specPath, "http://") || strings.HasPrefix(specPath, "https://") {
