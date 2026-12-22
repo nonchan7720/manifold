@@ -2,9 +2,9 @@ package oastomcptool
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -13,25 +13,31 @@ import (
 
 // localRefReader は、ローカル（または ConfigMap）の spec の外部 $ref を読む。
 //
-// ローカルの文書は運用者が管理しているので、ローカルファイルと http(s) の両方を読む。ただし
-// http(s) で取得した文書の中身は配布元が決めるので、そこからローカルファイルを読ませない。
-// ReadFromURIFunc は参照元の文書を知らされないため、次のように判定する: http(s) の文書を
-// 1 つでも読んだ後は、ローカルの文書自身が参照しているファイルだけを読む。リモートの文書の
-// 側を調べる方法は、kin-openapi と解釈がずれると見落とすので採らない。
+// ローカルの文書は運用者が管理しているので、そこからの参照はローカルファイルも http(s) も読む。
+// http(s) で取得した文書の中身は配布元が決めるので、そこからの参照は制限する
+// （externalRefReader）。ReadFromURIFunc は参照元の文書を知らされないため、ローカルの文書自身が
+// 参照しているファイルとオリジンを記録し、それ以外を制限の対象にする。リモートの文書の側を
+// 調べる方法は、kin-openapi と解釈がずれると見落とすので採らない。
 type localRefReader struct {
 	readHTTP openapi3.ReadFromURIFunc
-	// referenced は、これまでに読んだローカルの文書が参照しているローカルファイルのパス。
-	referenced map[string]struct{}
+	// files と origins は、これまでに読んだローカルの文書が参照しているローカルファイルの
+	// パスと、http(s) の URL（オリジンごとに 1 つ）。
+	files   map[string]struct{}
+	origins []*url.URL
+	// remoteRead は、http(s) の文書を 1 つでも読んだかどうか。読むまでは、参照元はすべて
+	// ローカルの文書なので、files に無いファイルも読む。
 	remoteRead bool
 }
 
-func newLocalRefReader(client *http.Client, root *url.URL, raw []byte) *localRefReader {
-	r := &localRefReader{
-		readHTTP:   openapi3.ReadFromHTTP(client),
-		referenced: map[string]struct{}{},
-	}
+func newLocalRefReader(root *url.URL, raw []byte) *localRefReader {
+	r := &localRefReader{files: map[string]struct{}{}}
+	r.readHTTP = newRefHTTPReader(r.isReferencedOrigin)
 	r.addReferences(root, raw)
 	return r
+}
+
+func (r *localRefReader) isReferencedOrigin(u *url.URL) bool {
+	return slices.ContainsFunc(r.origins, func(o *url.URL) bool { return sameOrigin(o, u) })
 }
 
 func (r *localRefReader) read(loader *openapi3.Loader, location *url.URL) ([]byte, error) {
@@ -39,7 +45,7 @@ func (r *localRefReader) read(loader *openapi3.Loader, location *url.URL) ([]byt
 		r.remoteRead = true
 		return r.readHTTP(loader, location)
 	}
-	if _, ok := r.referenced[path.Clean(location.Path)]; !ok && r.remoteRead {
+	if _, ok := r.files[path.Clean(location.Path)]; !ok && r.remoteRead {
 		return nil, localRefError(location)
 	}
 	raw, err := openapi3.ReadFromFile(loader, location)
@@ -50,8 +56,7 @@ func (r *localRefReader) read(loader *openapi3.Loader, location *url.URL) ([]byt
 	return raw, nil
 }
 
-// addReferences は、location にあるローカルの文書 raw が参照するローカルファイルを記録する。
-// パスの解決の仕方は kin-openapi（Loader.resolvePath）に合わせる。
+// addReferences は、location にあるローカルの文書 raw の参照先を記録する。
 func (r *localRefReader) addReferences(location *url.URL, raw []byte) {
 	var doc any
 	if converted, err := yaml.YAMLToJSON(
@@ -62,21 +67,34 @@ func (r *localRefReader) addReferences(location *url.URL, raw []byte) {
 			return // 解析できない文書はローダーも読めない
 		}
 	}
-	walkRefs(doc, func(ref string) {
-		target, err := url.Parse(ref)
-		if err != nil || target.Path == "" || target.Host != "" ||
-			(target.Scheme != "" && target.Scheme != "file") {
-			return
-		}
-		p := target.Path
-		if !path.IsAbs(p) {
-			p = path.Join(path.Dir(location.Path), p)
-		}
-		r.referenced[path.Clean(p)] = struct{}{}
-	})
+	walkRefs(doc, func(ref string) { r.addReference(location, ref) })
 }
 
-// walkRefs は、doc の中の $ref の値ごとに fn を呼ぶ。
+// addReference は、location にあるローカルの文書が持つ参照 ref の参照先を記録する。
+// パスの解決の仕方は kin-openapi（Loader.resolvePath）に合わせる。
+func (r *localRefReader) addReference(location *url.URL, ref string) {
+	target, err := url.Parse(ref)
+	if err != nil {
+		return
+	}
+	if isHTTPScheme(target.Scheme) && target.Host != "" {
+		if !r.isReferencedOrigin(target) {
+			r.origins = append(r.origins, target)
+		}
+		return
+	}
+	if target.Path == "" || target.Host != "" || (target.Scheme != "" && target.Scheme != "file") {
+		return
+	}
+	p := target.Path
+	if !path.IsAbs(p) {
+		p = path.Join(path.Dir(location.Path), p)
+	}
+	r.files[path.Clean(p)] = struct{}{}
+}
+
+// walkRefs は、doc の中の参照（$ref と discriminator.mapping の値）ごとに fn を呼ぶ。
+// kin-openapi は mapping の値が指す文書も読む。
 func walkRefs(doc any, fn func(ref string)) {
 	switch v := doc.(type) {
 	case map[string]any:
@@ -84,6 +102,13 @@ func walkRefs(doc any, fn func(ref string)) {
 			if ref, ok := value.(string); ok && strings.EqualFold(key, "$ref") {
 				fn(ref)
 				continue
+			}
+			if mapping, ok := value.(map[string]any); ok && strings.EqualFold(key, "mapping") {
+				for _, target := range mapping {
+					if ref, ok := target.(string); ok {
+						fn(ref)
+					}
+				}
 			}
 			walkRefs(value, fn)
 		}

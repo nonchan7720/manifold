@@ -98,10 +98,10 @@ func authzHandleToolCall(
 		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
 		// （判定には元の値を渡す）。
 		logName = authzResourcePrefix + util.RedactURL(params.URI)
-		if hasDotSegment(params.URI) {
-			slog.WarnContext(ctx, "authz: resource URI has a dot segment",
+		if isAmbiguousResourceURI(params.URI) {
+			slog.WarnContext(ctx, "authz: ambiguous resource URI",
 				slog.String("server", serverName), slog.String("tool", logName),
-				slog.String("reason", "dot_segment"))
+				slog.String("reason", "ambiguous_uri"))
 			return nil, errToolNotAllowedByPolicy
 		}
 	default:
