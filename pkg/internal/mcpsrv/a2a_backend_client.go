@@ -111,7 +111,10 @@ func NewA2ABackendClient(
 		cfg:          cfg,
 		mediaService: mediaService,
 		cardHTTPClient: &http.Client{
-			Transport: httpClientRoundTripper(cfg.AuthValue, nil, nil, nil, nil, cfg.ExtraHeaders),
+			// Agent Card は cfg.URL のホストから取得する。固定の資格情報はそのホストにだけ送る。
+			Transport: httpClientRoundTripper(
+				cfg.AuthValue, nil, nil, nil, []string{cfg.URL}, cfg.ExtraHeaders,
+			),
 		},
 		messageHTTPClient: &http.Client{
 			Transport: httpClientRoundTripper(
