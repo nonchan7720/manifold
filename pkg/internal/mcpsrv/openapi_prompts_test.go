@@ -2,11 +2,13 @@ package mcpsrv
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,6 +142,40 @@ func TestCompiledPrompt_Render(t *testing.T) {
 	_, err = p.render(nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "missing required arguments: petId")
+}
+
+// テンプレートの出力は、メッセージの合計で maxPromptSize まで。
+func TestCompiledPrompt_Render_OutputLimit(t *testing.T) {
+	render := func(repeat int) error {
+		content := fmt.Sprintf("{{range %d}}%s{{end}}", repeat, strings.Repeat("x", 1024))
+		set, err := parsePromptDocument(fmt.Appendf(nil,
+			"prompts:\n  - name: big\n    messages:\n      - {role: user, content: %q}\n"+
+				"      - {role: user, content: %q}\n", content, content))
+		require.NoError(t, err)
+		_, err = set.byName["big"].render(nil)
+		return err
+	}
+	require.NoError(t, render(maxPromptSize/1024/2))
+	require.ErrorIs(t, render(maxPromptSize/1024/2+1), errPromptTooLarge, "sum of the messages")
+	require.ErrorIs(t, render(1_000_000_000), errPromptTooLarge)
+}
+
+// 応答しない prompts.url は、callTimeout で打ち切る。
+func TestOpenAPIPrompts_URL_Timeout(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	t.Cleanup(backend.Close)
+	t.Cleanup(func() { close(release) })
+	src := newURLPromptSource(&config.Server{
+		Prompts:     &config.PromptsConfig{URL: backend.URL},
+		CallTimeout: 50 * time.Millisecond,
+	})
+
+	_, err := src.prompts(t.Context())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // connectOpenAPIGateway は prompts を持つ OpenAPI モードのサーバーをゲートウェイとして

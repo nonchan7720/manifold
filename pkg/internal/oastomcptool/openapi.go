@@ -80,7 +80,7 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 		if r.StatusCode >= 400 {
 			return nil, fmt.Errorf("HTTP error: %d %s", r.StatusCode, r.Status)
 		}
-		return io.ReadAll(r.Body)
+		return readBody(r, maxSpecSize)
 	}
 	if strings.HasPrefix(specPath, configMapSpecPrefix) {
 		return fetchConfigMapSpecBytes(ctx, specPath)
@@ -165,10 +165,17 @@ type refTransport struct {
 }
 
 func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.trustedOrigin(req.URL) {
-		return t.trusted.RoundTrip(req)
+	transport := t.trusted
+	if !t.trustedOrigin(req.URL) {
+		transport = t.untrusted()
 	}
-	return t.untrusted().RoundTrip(req)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// 読み切るのは kin-openapi なので、上限はボディに掛けておく
+	resp.Body = http.MaxBytesReader(nil, resp.Body, maxSpecSize)
+	return resp, nil
 }
 
 func isHTTPScheme(scheme string) bool {
@@ -2713,7 +2720,7 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		defer response.Body.Close() //nolint: errcheck
 
-		respBody, err := io.ReadAll(response.Body)
+		respBody, err := readBody(response, maxUpstreamResponseSize)
 		if err != nil {
 			return nil, "", fmt.Errorf("error reading response: %w", err)
 		}

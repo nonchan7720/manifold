@@ -45,6 +45,27 @@ import (
 // maxPromptDocumentSize は prompts 定義ドキュメントの最大バイト数。
 const maxPromptDocumentSize = 1 << 20
 
+// maxPromptSize は、prompts/get が返すメッセージの合計の最大バイト数。テンプレートは range で
+// 出力をいくらでも増やせるので、定義ドキュメントの大きさだけでは抑えられない。
+const maxPromptSize = 4 << 20
+
+var errPromptTooLarge = fmt.Errorf("the rendered prompt exceeds %d bytes", maxPromptSize)
+
+// limitedBuffer は、合計 remaining バイトまでの書き込みを受け付ける。超えたらエラーを返して
+// テンプレートの展開を止める。
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	remaining int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.remaining {
+		return 0, errPromptTooLarge
+	}
+	b.remaining -= len(p)
+	return b.buf.Write(p)
+}
+
 // promptDocument は prompts 定義ドキュメント。
 type promptDocument struct {
 	Prompts []promptDefinition `yaml:"prompts"`
@@ -182,15 +203,17 @@ func (p *compiledPrompt) render(args map[string]string) (*mcp.GetPromptResult, e
 		Description: p.prompt.Description,
 		Messages:    make([]*mcp.PromptMessage, 0, len(p.messages)),
 	}
+	remaining := maxPromptSize
 	for _, msg := range p.messages {
-		var buf bytes.Buffer
-		if err := msg.template.Execute(&buf, data); err != nil {
+		out := limitedBuffer{remaining: remaining}
+		if err := msg.template.Execute(&out, data); err != nil {
 			return nil, fmt.Errorf("prompt %q: render: %w", p.prompt.Name, err)
 		}
 		res.Messages = append(res.Messages, &mcp.PromptMessage{
 			Role:    msg.role,
-			Content: &mcp.TextContent{Text: buf.String()},
+			Content: &mcp.TextContent{Text: out.buf.String()},
 		})
+		remaining = out.remaining
 	}
 	return res, nil
 }
@@ -212,6 +235,9 @@ func newURLPromptSource(server *config.Server) *urlPromptSource {
 	return &urlPromptSource{
 		url: server.Prompts.URL,
 		client: &http.Client{
+			// 要求のたびに取得するので、応答しないバックエンドがゴルーチンと接続を溜めないよう、
+			// ツール呼び出しと同じ時間で打ち切る
+			Timeout: server.CallTimeoutOrDefault(),
 			Transport: httpClientRoundTripper(
 				server.AuthValue,
 				server.EffectiveOAuth2(),

@@ -783,7 +783,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		}
 		defer response.Body.Close() //nolint: errcheck
 
-		respBody, err := io.ReadAll(response.Body)
+		respBody, err := readBody(response, maxUpstreamResponseSize)
 		if err != nil {
 			return nil, "", fmt.Errorf("error reading response: %w", err)
 		}
