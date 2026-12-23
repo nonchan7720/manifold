@@ -464,17 +464,8 @@ func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)
 }
 
-// buildBodyDescriptionSwagger constructs a detailed description for a Swagger 2.x body parameter.
-func buildBodyDescriptionSwagger(
-	base_desc string,
-	schema *openapi2.Schema,
-	spec *openapi2.T,
-) string {
-	return buildBodyDescriptionSwaggerLimit(base_desc, schema, spec, nil)
-}
-
-// buildBodyDescriptionSwaggerLimit は buildBodyDescriptionSwagger と同じで、展開数の上限に
-// 達したことを limit に記録する。
+// buildBodyDescriptionSwaggerLimit は、Swagger 2.x の body パラメータの説明文を組み立てる。
+// 展開数の上限に達したことを limit に記録する。
 func buildBodyDescriptionSwaggerLimit(
 	base_desc string,
 	schema *openapi2.Schema,
