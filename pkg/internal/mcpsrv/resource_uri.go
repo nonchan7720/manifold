@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,10 +31,6 @@ const maxPercentDecodePasses = 4
 // "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。"\" も同じで、WHATWG の
 // URL パーサー（Node.js など）は file: や https: のパスの "\" を "/" とみなし、Windows では
 // パスの区切りになる。
-//
-// file: の URI では、クエリとフラグメントも落とす。ファイルの指定には使われないので、
-// "file:///reports/x.xlsx?.csv" のように付けると、"*.csv" の許可で別のファイルを読める。ほかの
-// スキームでは、クエリがリソースの指定の一部になり得るので残す。
 //
 // ok が false の URI は、どう解決されるかが決まらないので、判定の前に拒否する。
 //
@@ -67,13 +64,28 @@ func canonicalResourceURI(uri string) (canonical string, ok bool) {
 			return "", false
 		}
 	}
-	uri = strings.ReplaceAll(uri, `\`, "/")
-	if scheme, _, found := strings.Cut(uri, ":"); found && strings.EqualFold(scheme, "file") {
-		if loc := queryDelimiter.FindStringIndex(uri); loc != nil {
-			uri = uri[:loc[0]]
+	return strings.ReplaceAll(uri, `\`, "/"), true
+}
+
+// resourceURIForms は、uri のリソースを読ませてよいかの判定に使う URI を返す。すべてが許可された
+// 場合だけ読ませる。ok が false の URI は、判定の前に拒否する（canonicalResourceURI）。
+//
+// file: の URI は、クエリとフラグメントを除いた形も含める。ファイルの指定には使われないので、
+// "file:///reports/x.xlsx?.csv" のように付けると、"*.csv" の許可で別のファイルを読める。ほかの
+// スキームでは、クエリがリソースの指定の一部になり得るので除かない。"%3F" と "%23" はファイル名の
+// 文字なので、区切りとみなさない。
+func resourceURIForms(uri string) (forms []string, ok bool) {
+	canonical, ok := canonicalResourceURI(uri)
+	if !ok {
+		return nil, false
+	}
+	forms = []string{uri, canonical}
+	if scheme, _, found := strings.Cut(canonical, ":"); found && strings.EqualFold(scheme, "file") {
+		if i := strings.IndexAny(canonical, "?#"); i >= 0 {
+			forms = append(forms, canonical[:i])
 		}
 	}
-	return uri, true
+	return slices.Compact(forms), true
 }
 
 // decodePercentEncoded は、percentEncoded に一致した encoded を 1 文字に戻す。戻す対象で

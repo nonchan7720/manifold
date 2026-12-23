@@ -187,6 +187,7 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 		"https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10",
 		"https://files.example.com/r.csv?X-Amz-Signature=SECRET&sig=SECRET",
 		"https://files.example.com/r.csv#key=SECRET",
+		"https://files.example.com/r.csv%3Ftoken=SECRET",
 	} {
 		d := &fakeDecider{allowResult: false}
 		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
@@ -220,9 +221,6 @@ func TestCanonicalResourceURI(t *testing.T) {
 		`file:///public/a\b`:                       "file:///public/a/b",
 		"file:///My%20Docs/100%25.csv":             "file:///My%20Docs/100%25.csv",
 		"db://t/%E3%81%82?q=a%26b":                 "db://t/%E3%81%82?q=a%26b",
-		"file:///reports/x.xlsx?.csv":              "file:///reports/x.xlsx",
-		"FILE:///reports/x.xlsx#.csv":              "FILE:///reports/x.xlsx",
-		"file:///reports/x.xlsx%253F.csv":          "file:///reports/x.xlsx",
 		"file:///public/%":                         "file:///public/%",
 		"memo:today":                               "memo:today",
 	} {
@@ -259,6 +257,28 @@ func (d *denyingDecider) Allow(
 ) (bool, error) {
 	_, err := d.fakeDecider.Allow(ctx, p, t)
 	return t.Name != d.denied, err
+}
+
+func TestResourceURIForms(t *testing.T) {
+	for uri, want := range map[string][]string{
+		"file:///r/a.csv":            nil,
+		"file:///r/a.xlsx?.csv":      {"file:///r/a.xlsx"},
+		"FILE:///r/a.xlsx#.csv":      {"FILE:///r/a.xlsx"},
+		"file:///r/a%23b.csv":        nil,
+		"file:///r/c%23%2Fx.txt":     {"file:///r/c%23/x.txt"},
+		"file:///r/c#%2Fx.txt":       {"file:///r/c#/x.txt", "file:///r/c"},
+		"https://a.example/r?q=.csv": nil,
+	} {
+		got, ok := resourceURIForms(uri)
+		require.True(t, ok, uri)
+		require.Equal(t, append([]string{uri}, want...), got, uri)
+	}
+}
+
+func TestAuthzResourceTemplateNames(t *testing.T) {
+	const template = "file:///logs/{name}.log{?tail}"
+	require.Equal(t, []string{"resource:" + template}, authzResourceTemplateNames(template))
+	require.Empty(t, authzResourceTemplateNames("file:///logs/../{name}"))
 }
 
 func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
