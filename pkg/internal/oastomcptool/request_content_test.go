@@ -66,6 +66,15 @@ func TestCreateToolFunction_RequestBody_MediaTypes(t *testing.T) {
 		},
 		{"wildcard", []string{"*/*"}, jsonInput("p0"), "application/json", `{"p0":"v"}`},
 		{
+			"json suffix wins over wildcards",
+			[]string{"*/*", "application/*", "application/*+json", "application/vnd.api+json"},
+			jsonInput("p3"), "application/vnd.api+json", `{"p3":"v"}`,
+		},
+		{
+			"json suffix wildcard", []string{"application/*+json"}, jsonInput("p0"),
+			"application/json", `{"p0":"v"}`,
+		},
+		{
 			"exact json wins", []string{"application/vnd.api+json", "application/json"},
 			jsonInput("p1"), "application/json", `{"p1":"v"}`,
 		},
@@ -110,6 +119,15 @@ func TestBuildInputSchema_UnsupportedRequestBody_IsIgnored(t *testing.T) {
 	require.Empty(t, schema["properties"])
 }
 
+// body は常にオブジェクトなので、配列のボディは {"data": [...]} にしか送れない。引数に載せない。
+func TestBuildInputSchema_ArrayBodyWithJSONSuffix_IsIgnored(t *testing.T) {
+	op := requestBodyOperation("application/json-patch+json")
+	op.RequestBody.Value.Content["application/json-patch+json"].Schema =
+		openapi3.NewArraySchema().WithItems(openapi3.NewObjectSchema()).NewRef()
+	schema, _ := BuildInputSchemaLimited(op)
+	require.Empty(t, schema["properties"])
+}
+
 func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 	for _, tt := range []struct {
 		name            string
@@ -123,6 +141,11 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 			"json preferred", []string{"application/vnd.api+json", "application/json"}, nil,
 			"application/json",
 		},
+		{
+			"wildcard", []string{"application/*+json", "application/merge-patch+json"}, nil,
+			"application/merge-patch+json",
+		},
+		{"only a wildcard", []string{"application/*+json"}, nil, "application/json"},
 		{"no json", []string{"application/xml"}, nil, "application/json"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
