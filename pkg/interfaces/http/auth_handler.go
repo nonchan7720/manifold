@@ -606,7 +606,8 @@ func (h *AuthHandler) resolveLoginServer(
 	}
 
 	// OAuth2 設定がない HTTP MCP バックエンドは OAuth2.1 Auto-Discovery を試みる。
-	// authValue / tokenExchange / googleServiceAccount で上流を認証しているサーバーは対象外:
+	// authValue / tokenExchange / googleServiceAccount / headers の Authorization で上流を
+	// 認証しているサーバーは対象外:
 	// 検出結果を srv.SetDiscoveredOAuth2 で記録すると transport の認証方式が oauth2 に切り替わり、
 	// 設定した認証が黙って無効化されたうえ下流のトークンが上流へ転送されてしまう。
 	// /register と /auth/login は未認証でも叩けるため、第三者がこの切り替えを起こせる。
@@ -1104,7 +1105,9 @@ func (h *AuthHandler) discoverOAuth2(
 	}
 
 	// Step 1: バックエンドに probe リクエストを送り 401 を取得
-	wwwAuthenticate, err := sendProbeRequest(ctx, srv.URL, h.httpClient)
+	// 設定済みの headers を付けて送る。X-Api-Key のような静的ヘッダーで認証している
+	// バックエンドは 401 を返さず、検出は失敗する（oauth2 へ切り替わらない）。
+	wwwAuthenticate, err := sendProbeRequest(ctx, srv.URL, h.httpClient, srv.ExtraHeaders)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,7 +1269,20 @@ func generateS256Challenge(codeVerifier string) string {
 // sendProbeRequest は MCP バックエンドへ initialize を送り、401 の WWW-Authenticate を返す。
 // c が nil の場合は http.DefaultClient を使う（本番では NewAuthHandler が
 // SSRF 対策済みの SafeHTTPClient を必ず設定する）。
-func sendProbeRequest(ctx context.Context, url string, c *http.Client) (_ []string, rErr error) {
+//
+// headers はサーバーに設定された静的ヘッダー（mcpServers.<name>.headers）。通常の
+// リクエストと同じ条件で確かめるために付ける。付けずに送ると、静的ヘッダーで認証できる
+// バックエンドまで 401 を返し、OAuth が必要だと誤検出する。
+//
+// headers には固定の資格情報（X-API-Key など）が入り得る。probe は未認証の要求
+// （/register、/auth/login）からも走るので、バックエンドが別ホストへリダイレクトしても
+// そのホストへは送らない。
+func sendProbeRequest(
+	ctx context.Context,
+	url string,
+	c *http.Client,
+	headers map[string]string,
+) (_ []string, rErr error) {
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/sendProbeRequest")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
@@ -1279,17 +1295,35 @@ func sendProbeRequest(ctx context.Context, url string, c *http.Client) (_ []stri
 	if err != nil {
 		return nil, fmt.Errorf("probe request build failed: %w", err)
 	}
+	guardedHeaders := make([]string, 0, len(headers))
+	for name, value := range headers {
+		// 下で probe の固定値に置き換える 2 つは、リダイレクト先にも必要なので外さない。
+		if !strings.EqualFold(name, "Content-Type") && !strings.EqualFold(name, "Accept") {
+			guardedHeaders = append(guardedHeaders, name)
+		}
+		// 未設定の環境変数で "Bearer" だけになった Authorization は付けない。401 ではなく
+		// 400（RFC 6750 の invalid_request）を返すバックエンドで、検出できなくなる。
+		if strings.EqualFold(name, "Authorization") && !config.HasAuthorizationCredentials(value) {
+			continue
+		}
+		probeReq.Header.Set(name, value)
+	}
 	probeReq.Header.Set("Content-Type", "application/json")
 	probeReq.Header.Set("Accept", "application/json, text/event-stream")
 
 	if c == nil {
 		c = http.DefaultClient
 	}
-	probeResp, err := c.Do(probeReq)
+	guarded := *c
+	guarded.Transport = client.NewCredentialGuardRoundTripper(
+		c.Transport, []string{url}, guardedHeaders...,
+	)
+	probeResp, err := guarded.Do(probeReq)
 	if err != nil {
 		return nil, fmt.Errorf("probe request failed: %w", err)
 	}
 	defer probeResp.Body.Close()
+	closeProbeSession(ctx, &guarded, probeReq, probeResp)
 
 	if probeResp.StatusCode != http.StatusUnauthorized {
 		return nil, fmt.Errorf(
@@ -1298,6 +1332,49 @@ func sendProbeRequest(ctx context.Context, url string, c *http.Client) (_ []stri
 		)
 	}
 	return probeResp.Header["Www-Authenticate"], nil
+}
+
+// probeSessionCloseTimeout は、probe で作られたセッションを閉じる要求の上限。
+const probeSessionCloseTimeout = 5 * time.Second
+
+// closeProbeSession は、probe の initialize が成功してバックエンドが MCP セッションを作った
+// 場合に、それを閉じる。静的ヘッダーで認証できるバックエンドでは毎回成功し、probe は未認証の
+// 要求からも走るので、閉じないと運用者の資格情報で作ったセッションが溜まる。
+// DELETE に対応しないバックエンドもあるので、失敗は無視する。
+//
+// 呼び出し元が切断しても閉じるように、ctx の取り消しは引き継がない。リダイレクトには従わない
+// （セッション ID を、発行元以外へ送らない）。
+func closeProbeSession(
+	ctx context.Context,
+	c *http.Client,
+	probeReq *http.Request,
+	probeResp *http.Response,
+) {
+	const sessionHeader = "Mcp-Session-Id"
+	sessionID := probeResp.Header.Get(sessionHeader)
+	if sessionID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeSessionCloseTimeout)
+	defer cancel()
+	// リダイレクトされた場合、セッションはリダイレクト先にある。
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodDelete, probeResp.Request.URL.String(), nil,
+	)
+	if err != nil {
+		return
+	}
+	req.Header = probeReq.Header.Clone()
+	req.Header.Set(sessionHeader, sessionID)
+	noRedirect := *c
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
 }
 
 // discoverAuthorizationServers は Protected Resource Metadata を取得し、認可サーバー一覧を返す。

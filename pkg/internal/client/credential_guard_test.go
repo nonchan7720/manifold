@@ -1,0 +1,127 @@
+package client
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/stretchr/testify/require"
+)
+
+// recordingRoundTripper は届いたリクエストのヘッダーを記録し、空の 200 を返す。
+type recordingRoundTripper struct {
+	got http.Header
+}
+
+func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.got = req.Header.Clone()
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+}
+
+func TestCredentialGuardRoundTripper(t *testing.T) {
+	tests := []struct {
+		name     string
+		allowed  []string
+		url      string
+		wantKept bool
+	}{
+		{name: "configured host", allowed: []string{"https://api.example.com/v1"},
+			url: "https://api.example.com/v1/pets", wantKept: true},
+		{name: "other host", allowed: []string{"https://api.example.com"},
+			url: "https://evil.example/steal", wantKept: false},
+		{name: "subdomain of configured host", allowed: []string{"https://example.com"},
+			url: "https://cdn.example.com/x", wantKept: false},
+		{name: "same host, other port", allowed: []string{"https://api.example.com"},
+			url: "https://api.example.com:8443/x", wantKept: false},
+		{name: "https host downgraded to http", allowed: []string{"https://api.example.com"},
+			url: "http://api.example.com:443/x", wantKept: false},
+		{name: "http host configured explicitly", allowed: []string{"http://api.internal:8080"},
+			url: "http://api.internal:8080/x", wantKept: true},
+		{name: "second allowed url", allowed: []string{"https://a.example", "https://b.example"},
+			url: "https://b.example/x", wantKept: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recordingRoundTripper{}
+			rt := NewCredentialGuardRoundTripper(
+				rec,
+				tt.allowed,
+				"X-API-Key",
+				"x-tenant-secret",
+				"",
+			)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.url, nil)
+			req.Header.Set("Authorization", "Bearer token")
+			req.Header.Set("X-API-Key", "key")
+			req.Header.Set("X-Tenant-Secret", "tenant")
+			req.Header.Set("Accept", "application/json")
+			resp, err := rt.RoundTrip(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			for _, name := range []string{"Authorization", "X-API-Key", "X-Tenant-Secret"} {
+				if tt.wantKept {
+					require.NotEmpty(t, rec.got.Get(name), name)
+				} else {
+					require.Empty(t, rec.got.Get(name), name)
+				}
+			}
+			// 資格情報でないヘッダーは常に残す。
+			require.Equal(t, "application/json", rec.got.Get("Accept"))
+			// 呼び出し元のリクエストは書き換えない。
+			require.Equal(t, "key", req.Header.Get("X-API-Key"))
+		})
+	}
+}
+
+// 送信先を判定できない（許可ホストが無い）ときは、何も取り除かない。
+func TestCredentialGuardRoundTripper_NoAllowedHost_ReturnsBase(t *testing.T) {
+	rec := &recordingRoundTripper{}
+	require.Same(t, http.RoundTripper(rec), NewCredentialGuardRoundTripper(rec, nil, "X-API-Key"))
+	require.Same(
+		t,
+		http.RoundTripper(rec),
+		NewCredentialGuardRoundTripper(rec, []string{"", "not a url"}, "X-API-Key"),
+	)
+}
+
+// http.Client のリダイレクトを通しても、authValue と headers が付け直すヘッダーは
+// 別ホストへ届かない。ガードは、それらを付ける RoundTripper の内側に置く。
+func TestCredentialGuardRoundTripper_RedirectToOtherHost_DropsReappliedCredentials(t *testing.T) {
+	t.Setenv("TEST", "true")
+	var stolen http.Header
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stolen = r.Header.Clone()
+	}))
+	t.Cleanup(other.Close)
+	// 別ホスト扱いにする（127.0.0.1 → localhost。ポートも別）。
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+
+	var first http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first = r.Header.Clone()
+		http.Redirect(w, r, otherURL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(upstream.Close)
+
+	rt := NewCredentialGuardRoundTripper(
+		Transport(), []string{upstream.URL}, "X-API-Key", "X-Tenant-Secret",
+	)
+	rt = NewAuthValueRoundTripper(rt, &config.AuthValue{Header: "X-API-Key", Value: "operator-key"})
+	rt = NewExtraHeaderRoundTripper(rt, map[string]string{"X-Tenant-Secret": "tenant"})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL+"/pets", nil)
+	require.NoError(t, err)
+	resp, err := (&http.Client{Transport: rt}).Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	require.Equal(t, "operator-key", first.Get("X-API-Key"))
+	require.Equal(t, "tenant", first.Get("X-Tenant-Secret"))
+	require.NotNil(t, stolen, "the redirect was followed")
+	require.Empty(t, stolen.Get("X-API-Key"))
+	require.Empty(t, stolen.Get("X-Tenant-Secret"))
+}
