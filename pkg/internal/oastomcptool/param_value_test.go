@@ -124,20 +124,36 @@ func TestCreateToolFunction_FormNumber(t *testing.T) {
 	}
 }
 
-func TestCreateToolFunction_JSONBodyKeepsJSONNumber(t *testing.T) {
-	srv, got := newCaptureServer(t)
+func TestCreateToolFunction_JSONBodyKeepsLargeInteger(t *testing.T) {
 	op := jsonOperation(&openapi3.Schema{
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"id": intSchema()},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
+	swaggerOp := &openapi2.Operation{Parameters: openapi2.Parameters{{
+		Name: "body", In: "body",
+		Schema: &openapi2.SchemaRef{Value: &openapi2.Schema{Type: &openapi3.Types{"object"}}},
+	}}}
 
-	_, _, err := fn(t.Context(), map[string]any{
-		"id": json.Number("1234567890123456789"),
-	})
-	require.NoError(t, err)
-	// JSONEq は数値を float64 で比べるので、丸められた値でも一致してしまう。
-	require.Equal(t, `{"id":1234567890123456789}`, string(got.body))
+	for name, body := range map[string]any{
+		"object":      map[string]any{"id": json.Number("1234567890123456789")},
+		"JSON string": `{"id": 1234567890123456789}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, got := newCaptureServer(t)
+			for _, fn := range []ToolFunc{
+				CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false),
+				CreateToolFunctionSwagger(
+					http.DefaultClient, "/pets", "post", swaggerOp, nil, &openapi2.T{},
+					srv.URL, nil, false,
+				),
+			} {
+				_, _, err := fn(t.Context(), map[string]any{"body": body})
+				require.NoError(t, err)
+				// JSONEq は数値を float64 で比べるので、丸められた値でも一致してしまう。
+				require.Equal(t, `{"id":1234567890123456789}`, string(got.body))
+			}
+		})
+	}
 }
 
 func TestCreateToolFunction_DiscriminatorWithIntegerValue(t *testing.T) {

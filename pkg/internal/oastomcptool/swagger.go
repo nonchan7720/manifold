@@ -719,9 +719,11 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				json_body = bv
 			} else if !isEmpty(body_value) {
 				if s, ok := body_value.(string); ok {
-					if err := json.Unmarshal([]byte(s), &json_body); err != nil {
-						json_body = map[string]any{"data": body_value}
+					decoded, err := DecodeArguments([]byte(s))
+					if err != nil {
+						decoded = map[string]any{"data": body_value}
 					}
+					json_body = decoded
 				} else {
 					json_body = map[string]any{"data": body_value}
 				}
