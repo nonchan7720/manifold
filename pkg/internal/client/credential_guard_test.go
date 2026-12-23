@@ -3,6 +3,7 @@ package client
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -124,4 +125,26 @@ func TestCredentialGuardRoundTripper_RedirectToOtherHost_DropsReappliedCredentia
 	require.NotNil(t, stolen, "the redirect was followed")
 	require.Empty(t, stolen.Get("X-API-Key"))
 	require.Empty(t, stolen.Get("X-Tenant-Secret"))
+}
+
+// http の既定ポートで設定したホストは、同じホストの https へ上がるときだけポートが変わってもよい。
+func TestHostAllowlist_UpgradeToHTTPS(t *testing.T) {
+	for _, tt := range []struct {
+		configured, target string
+		want               bool
+	}{
+		{"http://api.example.com/v1", "https://api.example.com/v1", true},
+		{"http://api.example.com:80", "https://api.example.com:443/v1", true},
+		{"http://[2001:db8::1]:80", "https://[2001:db8::1]/", true},
+		{"http://api.example.com", "https://api.example.com:8443/", false},
+		{"http://api.example.com", "https://other.example.com/", false},
+		{"http://api.example.com:8080", "https://api.example.com/", false},
+		{"http://api.example.com", "http://api.example.com:443/", false},
+		{"https://api.example.com", "http://api.example.com/", false},
+	} {
+		u, err := url.Parse(tt.target)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, newHostAllowlist([]string{tt.configured}).allows(u),
+			"%s -> %s", tt.configured, tt.target)
+	}
 }
