@@ -234,6 +234,30 @@ func TestIntrospectionResolver_Resolve_Concurrent_SingleflightMergesCalls(t *tes
 	)
 }
 
+// 最初の要求が切断されても、同じ資格情報で待っている要求は失敗しない。
+func TestIntrospectionResolver_Resolve_FirstCallerCancels_OthersSucceed(t *testing.T) {
+	s := newIntrospectionTestServer(t)
+	s.setResponse("cred", true, "user-1")
+	s.setDelay(300 * time.Millisecond)
+	r := newTestIntrospectionResolver(t, s, time.Minute)
+
+	first, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	req := newIntrospectionRequest("cred")
+	go func() {
+		defer close(done)
+		_, _ = r.Resolve(first, req)
+	}()
+	require.Eventually(t, func() bool { return s.calls.Load() == 1 },
+		time.Second, 5*time.Millisecond)
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	_, err := r.Resolve(t.Context(), newIntrospectionRequest("cred"))
+	require.NoError(t, err)
+	<-done
+	require.Equal(t, int32(1), s.calls.Load())
+}
+
 func TestIntrospectionResolver_Resolve_EndpointFailure_NoCache_ErrUnavailable(t *testing.T) {
 	s := newIntrospectionTestServer(t)
 	s.setStatus(http.StatusInternalServerError)

@@ -110,6 +110,15 @@
 - 起動中のログ（spec の取得など）も、起動後と同じ JSON 形式で標準出力に出します。これまでは、テキスト形式で標準エラーに出していました。
 - 永続データは変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり記録します。**ロールバック**すると従来の挙動に戻ります。
 
+**A2A エージェントで、`https://` の `url` から取得した Agent Card が `http://` のエンドポイントしか書いていない場合、資格情報を付けなくなります。** 1.32.x 以前は、平文の HTTP でも送っていました。
+
+- 対象は `headers`・`authValue`・呼び出し元のトークン（`oauth2`・`tokenExchange`）です。起動時などに `agent card declares only http:// endpoints` の警告が出て、エージェントが認証を求めていれば呼び出しが失敗します。Card に `https://` の URL を書くか、平文でよければ `url` を `http://` にしてください。
+- 永続データは変わりません。**ローリングアップデート中**と**ロールバック**後は、1.32.x の Pod が従来どおり送ります。
+
+**監査ログ（`audit`）に、`resources/read` も記録するようになります。** 1.32.x 以前は `tools/call` だけでした。
+
+- 記録の `event` は `resource_read` で、`tool` は無く、`resource` に URI が入ります。すべての行に `tool` があると想定している集計は、`event` で絞ってください。`tools/call` の記録の形は変わりません。
+
 **固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
 
 - API がリクエストを別のホスト（別のポート、`https` から `http` を含む。同じホストの `http`（80）から `https`（443）は除く）へリダイレクトし、そこでも同じ資格情報を要求する構成は、リダイレクト先で認証に失敗するようになります。`baseURL` / `url` をリダイレクト先のホストに設定してください。

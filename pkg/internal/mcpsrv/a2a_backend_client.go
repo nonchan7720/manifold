@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -125,12 +126,20 @@ func NewA2ABackendClient(
 // newMessageHTTPClient は message/send 用の HTTP クライアントを作る。送信先は Agent Card が
 // 決めるので、資格情報（固定のものと呼び出し元のトークン）は card の JSONRPC エンドポイントの
 // ホストにだけ送る。エンドポイントが別のホストへリダイレクトしても、そこへは送らない。
+//
+// url が https なら、Card が平文 http のエンドポイントを書いていても、そこへは資格情報を送らない
+// （リダイレクト先と同じ規則。newHostAllowlist 参照）。
 func (c *A2ABackendClient) newMessageHTTPClient(card *a2a.AgentCard) *http.Client {
 	var endpoints []string
 	for _, iface := range card.SupportedInterfaces {
-		if iface.ProtocolBinding == a2a.TransportProtocolJSONRPC {
+		if iface.ProtocolBinding == a2a.TransportProtocolJSONRPC &&
+			!c.downgradesToCleartext(iface) {
 			endpoints = append(endpoints, iface.URL)
 		}
+	}
+	if len(endpoints) == 0 {
+		// 空のままだと送信先を制限しない扱いになる（NewCredentialGuardRoundTripper）。
+		endpoints = []string{c.cfg.URL}
 	}
 	return &http.Client{
 		Transport: httpClientRoundTripper(
@@ -138,6 +147,22 @@ func (c *A2ABackendClient) newMessageHTTPClient(card *a2a.AgentCard) *http.Clien
 			endpoints, c.cfg.ExtraHeaders,
 		),
 	}
+}
+
+// downgradesToCleartext は、https の url から取得した Card が、iface に平文 http を書いているかを返す。
+func (c *A2ABackendClient) downgradesToCleartext(iface *a2a.AgentInterface) bool {
+	return hasScheme(c.cfg.URL, "https") && !hasScheme(iface.URL, "https")
+}
+
+func hasScheme(rawURL, scheme string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && strings.EqualFold(u.Scheme, scheme)
+}
+
+// sendsCredentials は、メッセージに付ける資格情報の設定があるかを返す。
+func (c *A2ABackendClient) sendsCredentials() bool {
+	return c.cfg.AuthValue != nil || len(c.cfg.ExtraHeaders) > 0 ||
+		c.cfg.EffectiveOAuth2() != nil || c.cfg.TokenExchange != nil
 }
 
 // parseAgentCard は両形式の Agent Card を復号する。v1.0 の Card は
@@ -304,6 +329,22 @@ func (c *A2ABackendClient) resolveCard(
 	)
 	if len(card.SupportedInterfaces) == 0 {
 		return nil, nil, fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
+	}
+	// SDK は先に書かれたエンドポイントから選ぶ。資格情報を送れる https のものを先にする。
+	slices.SortStableFunc(card.SupportedInterfaces, func(a, b *a2a.AgentInterface) int {
+		switch downA, downB := c.downgradesToCleartext(a), c.downgradesToCleartext(b); {
+		case downA == downB:
+			return 0
+		case downA:
+			return 1
+		default:
+			return -1
+		}
+	})
+	if c.downgradesToCleartext(card.SupportedInterfaces[0]) && c.sendsCredentials() {
+		slog.WarnContext(ctx, "agent card declares only http:// endpoints for an https:// url; "+
+			"credentials are not sent to them. Fix the agent card, or set url to http:// to allow it",
+			slog.String("agent", c.name))
 	}
 	messageHTTPClient := c.newMessageHTTPClient(card)
 	var client *a2aclient.Client
