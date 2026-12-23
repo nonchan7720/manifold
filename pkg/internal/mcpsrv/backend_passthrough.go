@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -79,6 +80,7 @@ func newBackendPassthroughMiddleware(bc backendPassthrough) mcp.Middleware {
 				if err != nil {
 					return nil, err
 				}
+				res = withoutNilTools(res)
 				normalizeCacheable(&res.Cacheable)
 				return res, nil
 			case authzMethodToolsCall:
@@ -101,4 +103,20 @@ func newBackendPassthroughMiddleware(bc backendPassthrough) mcp.Middleware {
 			}
 		}
 	}
+}
+
+// withoutNilTools は res から nil の要素（`{"tools":[null]}` のような応答）を取り除く。
+// 外側のミドルウェア（authz、tool filter など）は要素の名前を読むので、残すと nil 参照に
+// なる。結果はバックエンドのクライアントと共有している可能性があるため、取り除くときは
+// 複製する。
+func withoutNilTools(res *mcp.ListToolsResult) *mcp.ListToolsResult {
+	if !slices.Contains(res.Tools, nil) {
+		return res
+	}
+	copied := *res
+	copied.Tools = slices.DeleteFunc(
+		slices.Clone(res.Tools),
+		func(t *mcp.Tool) bool { return t == nil },
+	)
+	return &copied
 }

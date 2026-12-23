@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -277,15 +278,29 @@ func (c *A2ABackendClient) resolveCard(
 	if err != nil {
 		return nil, nil, fmt.Errorf("agent %s: resolve agent card: %w", c.name, err)
 	}
+	// Agent Card は外部から取得する。nil の要素は SDK（NewFromCard）が nil 参照で panic
+	// するので取り除く。resolveCard は起動時（HTTP ハンドラの外）にも呼ぶため、SDK が
+	// ほかの形で panic した場合もエラーにする。
+	card.SupportedInterfaces = slices.DeleteFunc(
+		card.SupportedInterfaces,
+		func(i *a2a.AgentInterface) bool { return i == nil },
+	)
 	if len(card.SupportedInterfaces) == 0 {
 		return nil, nil, fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
 	}
-
-	client, err := a2aclient.NewFromCard(resolveCtx, card,
-		a2aclient.WithDefaultsDisabled(),
-		a2aclient.WithJSONRPCTransport(c.messageHTTPClient),
-		a2av0.WithJSONRPCTransport(a2av0.JSONRPCTransportConfig{Client: c.messageHTTPClient}),
-	)
+	var client *a2aclient.Client
+	err = recoverToError(ctx, "a2a client from agent card", func() (err error) {
+		client, err = a2aclient.NewFromCard(
+			resolveCtx,
+			card,
+			a2aclient.WithDefaultsDisabled(),
+			a2aclient.WithJSONRPCTransport(c.messageHTTPClient),
+			a2av0.WithJSONRPCTransport(
+				a2av0.JSONRPCTransportConfig{Client: c.messageHTTPClient},
+			),
+		)
+		return err
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("agent %s: connect: %w", c.name, err)
 	}
@@ -577,6 +592,10 @@ func (c *A2ABackendClient) toCallToolResult(
 			parts = append(parts, v.Status.Message.Parts...)
 		}
 		for _, artifact := range v.Artifacts {
+			if artifact == nil {
+				// `"artifacts": [null]` のような応答。読み飛ばす。
+				continue
+			}
 			meta.Artifacts = append(meta.Artifacts, a2aArtifactMeta{
 				ArtifactID:  string(artifact.ID),
 				Name:        artifact.Name,

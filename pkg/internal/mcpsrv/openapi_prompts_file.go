@@ -108,7 +108,12 @@ func (s *filePromptSource) watch(ctx context.Context, watcher *fsnotify.Watcher)
 			slog.WarnContext(ctx, "prompts file watch error",
 				slog.String("server", s.server), slog.Any("error", err))
 		case <-timer.C:
-			s.reload(ctx)
+			// このゴルーチンは HTTP ハンドラの外で動く。読み直しで panic しても
+			// プロセスを落とさず、前のプロンプトを残す。
+			_ = recoverToError(ctx, "prompts file reload", func() error {
+				s.reload(ctx)
+				return nil
+			})
 		}
 	}
 }
