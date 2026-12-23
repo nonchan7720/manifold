@@ -6,6 +6,14 @@
 
 変更の一覧は [CHANGELOG](../CHANGELOG.md) を参照してください。
 
+## 1.32.x 以前からのアップグレード
+
+**OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.x 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
+
+- 壊れた形を上流側（プロキシや API 側）で解釈して補っている場合は、その処理を外してください。
+- `explode: true` の object のプロパティ名が、baseURL に固定したクエリや同じ operation の別の query パラメータと衝突すると、リクエストを送らずエラーになります。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来の形で送ります。**ロールバック**すると従来の形に戻ります。
+
 ## 1.30.x 以前からのアップグレード
 
 **`oauth2` は、呼び出し元のトークンを設定したホストにだけ送るようになります。** 1.30.x 以前は、`oauth2` のサーバー（MCP `http`・OpenAPI・prompts）が、別ホストへのリダイレクトを含むすべてのリクエストに `Authorization: Bearer <呼び出し元のトークン>` を付けていました。今後は、サーバーに設定した URL（`url` / `baseURL`）のホストにだけ付け、それ以外のホストへのリクエストからは `Authorization` を外します（`forwardCallerToken` と同じ規則です）。`https://` で設定したホストへの平文 `http://` のホップにも付けません。あわせて、全件一覧（`/mcp/list?tools=true`）では、呼び出し元のトークンが要る `tokenExchange` のサーバーも `authRequired: true` として返します。
