@@ -396,6 +396,15 @@ func (s *PairingService) getEdgeToken(
 	if err == nil || !errors.Is(err, store.ErrNotFound) {
 		return raw, key, err
 	}
+	// 知らない token はロックを取らずに断る。でたらめな token を送り続けるだけで、ほかの利用者の
+	// ペアリングや失効を待たせられるため。旧形式のキーは token そのものを含むので、エラーの文言は
+	// 使わない。
+	if _, err := s.store.Get(ctx, legacyEdgeTokenKey(token)); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", store.ErrNotFound
+		}
+		return "", "", errors.New("edge: get legacy edge token")
+	}
 	// 引き継ぎの Set が appendBinding の Get-modify-Set に割り込むと、追加された
 	// バインディングを旧形式の内容で上書きしてしまうので、同じロックの下で行う。
 	s.appendMu.Lock()
@@ -462,15 +471,15 @@ func (s *PairingService) Revoke(ctx context.Context, token string) (rErr error) 
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Revoke")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	s.appendMu.Lock()
-	defer s.appendMu.Unlock()
 	// 知らない token には印を残さない（適当な値を送り続けるだけで、ストアを埋められるため）。
-	if _, _, err := s.getEdgeTokenLocked(ctx, token); err != nil {
+	if _, _, err := s.getEdgeToken(ctx, token); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
 	if err := s.store.Set(ctx, revokedTokenKey(token), "1", revokedTokenTTL); err != nil {
 		return fmt.Errorf("edge: mark edge token as revoked: %w", err)
 	}

@@ -27,7 +27,16 @@ func newHostAllowlist(rawURLs []string) hostAllowlist {
 			continue
 		}
 		key := hostKey(u)
-		a.hosts[key] = a.hosts[key] || strings.EqualFold(u.Scheme, "http")
+		isHTTP := strings.EqualFold(u.Scheme, "http")
+		a.hosts[key] = a.hosts[key] || isHTTP
+		// http の既定ポートで設定したホストが、同じホストの https へリダイレクトするのは
+		// よくある構成で、暗号化される分だけ安全になるので許す。
+		if isHTTP && (u.Port() == "" || u.Port() == "80") {
+			upgraded := hostKey(&url.URL{Scheme: "https", Host: strings.TrimSuffix(u.Host, ":80")})
+			if _, ok := a.hosts[upgraded]; !ok {
+				a.hosts[upgraded] = false
+			}
+		}
 	}
 	return a
 }
