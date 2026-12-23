@@ -109,6 +109,23 @@ describe("createPopupController", () => {
     );
   });
 
+  it("sends the revoke request without waiting for the state to load", async () => {
+    await storageArea.set({ edgeUrl: "ws://localhost:8081/edge/ws", edgeToken: "edge-token-1" });
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 204 })) as unknown as typeof fetch;
+    const controller = createPopupController({ storageArea, fetchImpl, sendRuntimeMessage: vi.fn() });
+    // The popup closes while the state is loading: every later read never settles.
+    const originalGet = storageArea.get.bind(storageArea);
+    let reads = 0;
+    vi.spyOn(storageArea, "get").mockImplementation(((keys: never) => {
+      reads += 1;
+      return reads === 1 ? originalGet(keys) : new Promise(() => {});
+    }) as never);
+
+    void controller.logout();
+
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+  });
+
   it("still logs out, with a notice, when the gateway cannot be reached", async () => {
     await storageArea.set({ edgeUrl: "ws://localhost:8081/edge/ws", edgeToken: "edge-token-1" });
     const fetchImpl = vi.fn(async () => {
