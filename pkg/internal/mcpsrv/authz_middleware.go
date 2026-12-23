@@ -3,11 +3,15 @@ package mcpsrv
 import (
 	"context"
 	"log/slog"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/services/authz"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 const (
@@ -27,12 +31,17 @@ const (
 	// ツール名と衝突しにくい。
 	authzPromptPrefix = "prompt:"
 
-	// resources/* は今のところ authz の対象外（MCP バックエンドの
-	// newBackendResourcesMiddleware がそのまま転送する）。対象にする場合は
-	// NewAuthzMiddleware でこれらを判定する。
+	// resources/* も tools と同じ判定に掛ける（MCP バックエンドの
+	// newBackendResourcesMiddleware が、URI を問わずバックエンドへ転送するため）。
+	// resources/read は URI を tool として、resources/list と
+	// resources/templates/list は各要素を tools の要素として渡す。
 	authzMethodResourcesList          = "resources/list"
 	authzMethodResourcesTemplatesList = "resources/templates/list"
 	authzMethodResourcesRead          = "resources/read"
+
+	// authzResourcePrefix は authz の判定に渡すリソースの URI（テンプレートでは
+	// URI テンプレート）の接頭辞。authzPromptPrefix と同じく、ツール名と区別する。
+	authzResourcePrefix = "resource:"
 )
 
 // errToolNotAllowedByPolicy is the only detail returned to clients for any
@@ -81,23 +90,51 @@ func authzHandleToolCall(
 	method string,
 	req mcp.Request,
 ) (mcp.Result, error) {
-	var name string
+	var name, logName string
+	// alternateNames は、name と表記だけが違い、同じリソースを指し得る名前。name とすべてが
+	// 許可された場合だけ通す。
+	var alternateNames []string
 	switch params := req.GetParams().(type) {
 	case *mcp.CallToolParamsRaw:
 		name = params.Name
 	case *mcp.GetPromptParams:
 		name = authzPromptPrefix + params.Name
+	case *mcp.ReadResourceParams:
+		name = authzResourcePrefix + params.URI
+		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
+		// （判定には元の値を渡す）。
+		logName = authzResourcePrefix + resourceURIForLog(params.URI)
+		forms, ok := resourceURIForms(params.URI)
+		if !ok {
+			slog.WarnContext(ctx, "authz: ambiguous resource URI",
+				slog.String("server", serverName), slog.String("tool", logName),
+				slog.String("reason", "ambiguous_uri"))
+			return nil, errToolNotAllowedByPolicy
+		}
+		for _, form := range forms[1:] {
+			alternateNames = append(alternateNames, authzResourcePrefix+form)
+		}
 	default:
 		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
 			slog.String("server", serverName), slog.String("reason", "unexpected_params"))
 		return nil, errToolNotAllowedByPolicy
 	}
+	if logName == "" {
+		logName = name
+	}
 	tool := authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
 
 	allowed, err := d.Allow(ctx, p, tool)
+	for _, alternate := range alternateNames {
+		if err != nil || !allowed {
+			break
+		}
+		tool.Name = alternate
+		allowed, err = d.Allow(ctx, p, tool)
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: decider error on "+method,
-			slog.String("server", serverName), slog.String("tool", tool.Name),
+			slog.String("server", serverName), slog.String("tool", logName),
 			slog.Any("error", err))
 		return nil, errToolNotAllowedByPolicy
 	}
@@ -110,12 +147,70 @@ func authzHandleToolCall(
 		slog.String("user", p.UserID), slog.Any("groups", p.Groups),
 		slog.String("server", serverName), slog.String("service", serviceCode),
 		slog.String("method", method),
-		slog.String("tool", tool.Name), slog.String("decision", decision))
+		slog.String("tool", logName), slog.String("decision", decision))
 
 	if !allowed {
 		return nil, errToolNotAllowedByPolicy
 	}
 	return next(ctx, method, req)
+}
+
+var (
+	// opaqueUserinfo は、"mysql:user:pass@host/db" のような、"//" の無い URI の userinfo に一致する。
+	opaqueUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*:)[^/].*@`)
+	// nestedURL は、"https://proxy/https://token@host/" のように、パスの中で始まる URL の
+	// 「スキームと ":/"」に、エンコードしたものを含めて一致する。"/C:/" のようなドライブ名には一致しない。
+	nestedURL = regexp.MustCompile(`(?i)[a-z0-9+.-]{2}(?::|%(?:25)*3A)(?:/|%(?:25)*2F)`)
+)
+
+// resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体、パスの中の別の URL を伏せた
+// 文字列を返す。
+// リソースの URI はバックエンドが決めるので、署名付き URL の署名や API キーが、どの名前の
+// パラメータに入るかを列挙できない。
+func resourceURIForLog(uri string) string {
+	redacted := opaqueUserinfo.ReplaceAllString(util.RedactURL(uri), "${1}REDACTED@")
+	if loc := queryDelimiter.FindStringIndex(redacted); loc != nil {
+		redacted = redacted[:loc[1]] + "REDACTED"
+	}
+	_, rest, _ := strings.Cut(redacted, "://")
+	if loc := nestedURL.FindStringIndex(rest); loc != nil {
+		return redacted[:len(redacted)-len(rest)+loc[1]] + "REDACTED"
+	}
+	return redacted
+}
+
+// privateCacheScope は、利用者ごとに判定した結果 res の cacheScope（SEP-2549）を "private" に
+// する。"public" のままだと、経路上のキャッシュが、ある利用者の結果を別の利用者に返してよいことに
+// なる。判定を省いた結果（authz bypass）も、判定を受ける利用者に返してはいけないので同じ。
+//
+// 結果はバックエンドのクライアントと共有している可能性があるため、複製して返す。
+func privateCacheScope(res mcp.Result) mcp.Result {
+	const private = "private"
+	switch r := res.(type) {
+	case *mcp.ListToolsResult:
+		return withCacheScope(r, func(r *mcp.ListToolsResult) { r.CacheScope = private })
+	case *mcp.ListPromptsResult:
+		return withCacheScope(r, func(r *mcp.ListPromptsResult) { r.CacheScope = private })
+	case *mcp.ListResourcesResult:
+		return withCacheScope(r, func(r *mcp.ListResourcesResult) { r.CacheScope = private })
+	case *mcp.ListResourceTemplatesResult:
+		return withCacheScope(
+			r,
+			func(r *mcp.ListResourceTemplatesResult) { r.CacheScope = private },
+		)
+	case *mcp.ReadResourceResult:
+		return withCacheScope(r, func(r *mcp.ReadResourceResult) { r.CacheScope = private })
+	}
+	return res
+}
+
+func withCacheScope[R any](res *R, set func(*R)) *R {
+	if res == nil {
+		return nil
+	}
+	copied := *res
+	set(&copied)
+	return &copied
 }
 
 // authzListSpec は authzHandleList が一覧系メソッドの結果を絞り込むための、
@@ -125,8 +220,9 @@ type authzListSpec[R mcp.Result, T any] struct {
 	method string
 	// items は結果から絞り込み対象の要素を取り出す。
 	items func(R) []T
-	// refName は要素を authz の判定に渡すときの名前を返す。
-	refName func(T) string
+	// refNames は要素を authz の判定に渡すときの名前を返す。すべてが許可された要素だけを
+	// 残し、名前が 1 つも無い要素は外す。
+	refNames func(T) []string
 	// withItems は結果の要素を filtered に置き換えた結果を返す。
 	withItems func(result R, filtered []T) R
 }
@@ -134,9 +230,9 @@ type authzListSpec[R mcp.Result, T any] struct {
 // authzToolsListSpec は tools/list の結果をツール名で判定する。結果はその場で
 // 書き換える。
 var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
-	method:  authzMethodToolsList,
-	items:   func(r *mcp.ListToolsResult) []*mcp.Tool { return r.Tools },
-	refName: func(t *mcp.Tool) string { return t.Name },
+	method:   authzMethodToolsList,
+	items:    func(r *mcp.ListToolsResult) []*mcp.Tool { return r.Tools },
+	refNames: func(t *mcp.Tool) []string { return []string{t.Name} },
 	withItems: func(r *mcp.ListToolsResult, filtered []*mcp.Tool) *mcp.ListToolsResult {
 		r.Tools = filtered
 		return r
@@ -146,13 +242,86 @@ var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
 // authzPromptsListSpec は prompts/list の結果を、名前に authzPromptPrefix を
 // 付けてツールと同じ形で判定する。
 var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
-	method:  authzMethodPromptsList,
-	items:   func(r *mcp.ListPromptsResult) []*mcp.Prompt { return r.Prompts },
-	refName: func(prompt *mcp.Prompt) string { return authzPromptPrefix + prompt.Name },
+	method: authzMethodPromptsList,
+	items:  func(r *mcp.ListPromptsResult) []*mcp.Prompt { return r.Prompts },
+	refNames: func(prompt *mcp.Prompt) []string {
+		return []string{authzPromptPrefix + prompt.Name}
+	},
 	withItems: func(r *mcp.ListPromptsResult, filtered []*mcp.Prompt) *mcp.ListPromptsResult {
 		// 結果はパススルーの取得元やバックエンドと共有している可能性があるため複製する。
 		copied := *r
 		copied.Prompts = filtered
+		return &copied
+	},
+}
+
+// authzResourceNames は、uri のリソースを一覧に載せてよいかの判定に使う名前を返す。
+// resources/read と同じ形で判定し、どう解決されるかが決まらない URI は載せない（resourceURIForms）。
+func authzResourceNames(uri string) []string {
+	forms, _ := resourceURIForms(uri)
+	return prefixAll(authzResourcePrefix, forms)
+}
+
+// authzResourceTemplateNames は、一覧に載せてよいかの判定に使う URI テンプレートの名前を返す。
+// "{?q}" の "?" はクエリの始まりではないので、クエリを除いた形では判定しない。テンプレートから
+// 作った URI の読み取りは、resources/read で改めて判定する。
+func authzResourceTemplateNames(template string) []string {
+	canonical, ok := canonicalResourceURI(template)
+	if !ok {
+		return nil
+	}
+	return prefixAll(authzResourcePrefix, slices.Compact([]string{template, canonical}))
+}
+
+func prefixAll(prefix string, names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = prefix + name
+	}
+	return out
+}
+
+// authzResourcesListSpec は resources/list の結果を、URI に authzResourcePrefix を
+// 付けてツールと同じ形で判定する。
+var authzResourcesListSpec = authzListSpec[*mcp.ListResourcesResult, *mcp.Resource]{
+	method: authzMethodResourcesList,
+	items:  func(r *mcp.ListResourcesResult) []*mcp.Resource { return r.Resources },
+	refNames: func(resource *mcp.Resource) []string {
+		if resource == nil {
+			return nil
+		}
+		return authzResourceNames(resource.URI)
+	},
+	withItems: func(
+		r *mcp.ListResourcesResult, filtered []*mcp.Resource,
+	) *mcp.ListResourcesResult {
+		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
+		copied := *r
+		copied.Resources = filtered
+		return &copied
+	},
+}
+
+// authzResourceTemplatesListSpec は resources/templates/list の結果を、URI テンプレートに
+// authzResourcePrefix を付けて判定する。
+var authzResourceTemplatesListSpec = authzListSpec[
+	*mcp.ListResourceTemplatesResult, *mcp.ResourceTemplate,
+]{
+	method: authzMethodResourcesTemplatesList,
+	items: func(r *mcp.ListResourceTemplatesResult) []*mcp.ResourceTemplate {
+		return r.ResourceTemplates
+	},
+	refNames: func(template *mcp.ResourceTemplate) []string {
+		if template == nil {
+			return nil
+		}
+		return authzResourceTemplateNames(template.URITemplate)
+	},
+	withItems: func(
+		r *mcp.ListResourceTemplatesResult, filtered []*mcp.ResourceTemplate,
+	) *mcp.ListResourceTemplatesResult {
+		copied := *r
+		copied.ResourceTemplates = filtered
 		return &copied
 	},
 }
@@ -183,9 +352,16 @@ func authzHandleList[R mcp.Result, T any](
 		return res, nil
 	}
 
-	refs := make([]authz.ToolRef, len(items))
-	for i, item := range items {
-		refs[i] = authz.ToolRef{Server: serverName, Service: serviceCode, Name: spec.refName(item)}
+	refs := make([]authz.ToolRef, 0, len(items))
+	for _, item := range items {
+		for _, name := range spec.refNames(item) {
+			refs = append(refs, authz.ToolRef{
+				Server: serverName, Service: serviceCode, Name: name,
+			})
+		}
+	}
+	if len(refs) == 0 {
+		return spec.withItems(result, []T{}), nil
 	}
 	allowed, err := d.AllowedTools(ctx, p, refs)
 	if err != nil {
@@ -198,9 +374,14 @@ func authzHandleList[R mcp.Result, T any](
 	for _, t := range allowed {
 		allowedSet[t.Name] = struct{}{}
 	}
-	filtered := make([]T, 0, len(allowed))
+	denied := func(name string) bool {
+		_, ok := allowedSet[name]
+		return !ok
+	}
+	filtered := make([]T, 0, len(items))
 	for _, item := range items {
-		if _, ok := allowedSet[spec.refName(item)]; ok {
+		names := spec.refNames(item)
+		if len(names) > 0 && !slices.ContainsFunc(names, denied) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -209,7 +390,7 @@ func authzHandleList[R mcp.Result, T any](
 		slog.String("user", p.UserID), slog.Any("groups", p.Groups),
 		slog.String("server", serverName), slog.String("service", serviceCode),
 		slog.String("method", spec.method),
-		slog.Int("allowed", len(filtered)), slog.Int("total", len(refs)))
+		slog.Int("allowed", len(filtered)), slog.Int("total", len(items)))
 	return spec.withItems(result, filtered), nil
 }
 
@@ -260,20 +441,30 @@ func authzHandlePromptsList(
 // server serverName, which belongs to service serviceCode
 // (config.Server.ServiceCode). It fails closed: a missing/unresolvable
 // identity denies without querying d, and any tools/call, tools/list,
-// prompts/get or prompts/list Decider error also denies rather than falling
-// through to next. Prompts are decided with the same tool decisions (see
-// authzMethodPromptsList).
+// prompts/get, prompts/list, resources/read, resources/list or
+// resources/templates/list Decider error also denies rather than falling
+// through to next. Prompts and resources are decided with the same tool
+// decisions (see authzMethodPromptsList and authzMethodResourcesList).
 func NewAuthzMiddleware(
 	serverName, serviceCode string,
 	d authz.Decider,
 	headers config.AuthzHeaders,
 	fromHeaders map[string]config.AuthzInputHeaderField,
 ) mcp.Middleware {
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(inner mcp.MethodHandler) mcp.MethodHandler {
+		next := func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := inner(ctx, method, req)
+			if err != nil {
+				return res, err
+			}
+			return privateCacheScope(res), nil
+		}
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
 			case authzMethodToolsCall, authzMethodToolsList,
-				authzMethodPromptsGet, authzMethodPromptsList:
+				authzMethodPromptsGet, authzMethodPromptsList,
+				authzMethodResourcesRead, authzMethodResourcesList,
+				authzMethodResourcesTemplatesList:
 			default:
 				return next(ctx, method, req)
 			}
@@ -295,10 +486,19 @@ func NewAuthzMiddleware(
 			}
 
 			switch method {
-			case authzMethodToolsCall, authzMethodPromptsGet:
+			case authzMethodToolsCall, authzMethodPromptsGet, authzMethodResourcesRead:
 				return authzHandleToolCall(ctx, serverName, serviceCode, d, p, next, method, req)
 			case authzMethodPromptsList:
 				return authzHandlePromptsList(ctx, serverName, serviceCode, d, p, next, method, req)
+			case authzMethodResourcesList:
+				return authzHandleList(
+					ctx, serverName, serviceCode, d, p, next, method, req, authzResourcesListSpec,
+				)
+			case authzMethodResourcesTemplatesList:
+				return authzHandleList(
+					ctx, serverName, serviceCode, d, p, next, method, req,
+					authzResourceTemplatesListSpec,
+				)
 			default:
 				return authzHandleToolsList(ctx, serverName, serviceCode, d, p, next, method, req)
 			}
