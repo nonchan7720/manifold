@@ -49,9 +49,13 @@ func newGatewayCmd() *cobra.Command {
 	}
 }
 
-// storageHostURL は設定されたホスト URL を解析する。空文字や不正な値は起動を止めず、
-// 警告ログを出した上で nil(ストレージ提供の URL をそのまま使う)を返す。
-func storageHostURL(ctx context.Context, rawURL, path string) *url.URL {
+// mediaDownloadPath は、保存したメディアを配信するパス。
+const mediaDownloadPath = "/media/download"
+
+// storageHostURL は、設定されたホスト URL を解析し、メディアの配信パスを付けて返す。
+// 空文字や不正な値は起動を止めず、警告ログを出した上で nil(ストレージ提供の URL を
+// そのまま使う)を返す。
+func storageHostURL(ctx context.Context, rawURL string) *url.URL {
 	if rawURL == "" {
 		return nil
 	}
@@ -63,7 +67,7 @@ func storageHostURL(ctx context.Context, rawURL, path string) *url.URL {
 		)
 		return nil
 	}
-	return parsedURL.JoinPath(path)
+	return parsedURL.JoinPath(mediaDownloadPath)
 }
 
 // newHTTPHandler composes the shared middleware chain around mux.
@@ -115,7 +119,8 @@ func resolveMCPServer(
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
-			fmt.Sprintf("failed to not found mcp server: %s", pathValue),
+			"mcp server not found",
+			slog.String("server", pathValue),
 			slog.String("error", err.Error()),
 		)
 		return nil
@@ -405,8 +410,7 @@ func runGatewayServer(ctx context.Context) error {
 	default:
 		mediaService = storage.NewNoopUploader()
 	}
-	const mediaDownloadPath = "/media/download"
-	hostURL := storageHostURL(ctx, globalConfig.Storage.HostURL, mediaDownloadPath)
+	hostURL := storageHostURL(ctx, globalConfig.Storage.HostURL)
 	contentManagementService := storage.NewContentManagementService(hostURL, mediaService)
 	_, cleanup, err := telemetry.NewTracerProvider(ctx, &globalConfig.Telemetry)
 	if err != nil {

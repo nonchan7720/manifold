@@ -126,6 +126,28 @@ func TestOauthProtectedResource(t *testing.T) {
 	require.Contains(t, body, "scopes_supported")
 }
 
+func TestOauthProtectedResource_EscapesServerName(t *testing.T) {
+	for name, want := range map[string]string{
+		"myserver": "http://gateway.example.com/mcp/myserver",
+		"a b":      "http://gateway.example.com/mcp/a%20b",
+		"a/b":      "http://gateway.example.com/mcp/a%2Fb",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &AuthHandler{}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			req.Host = "gateway.example.com"
+			rw := httptest.NewRecorder()
+
+			h.OauthProtectedResource(rw, req, &config.Server{Name: name})
+
+			require.Equal(t, http.StatusOK, rw.Code)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &body))
+			require.Equal(t, want, body["resource"])
+		})
+	}
+}
+
 func TestOauthProtectedResource_InvalidForwardedProto(t *testing.T) {
 	// X-Forwarded-Proto は外部から来る値。ベース URL として解析できない値でも panic せず 400 を返す。
 	h := &AuthHandler{}
