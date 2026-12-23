@@ -260,7 +260,7 @@ func (s *PairingService) appendBinding(
 	defer s.appendMu.Unlock()
 
 	key := edgeTokenKey(token)
-	raw, err := s.getEdgeTokenLocked(ctx, token)
+	raw, _, err := s.getEdgeTokenLocked(ctx, token)
 	if err != nil {
 		return "", errTokenNotAppendable
 	}
@@ -343,8 +343,7 @@ func (s *PairingService) Authenticate(
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Authenticate")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	key := edgeTokenKey(token)
-	raw, err := s.getEdgeToken(ctx, token)
+	raw, key, err := s.getEdgeToken(ctx, token)
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
@@ -362,6 +361,10 @@ func (s *PairingService) Authenticate(
 	// read here, which would silently drop a binding appendBinding wrote
 	// concurrently.
 	if err := s.store.Expire(ctx, key, edgeTokenSlidingTTL); err != nil {
+		if key == legacyEdgeTokenKey(token) {
+			// 旧形式のキーは token そのものを含むので、エラーの文言は使わない。
+			return nil, errors.New("edge: slide legacy edge token ttl")
+		}
 		return nil, fmt.Errorf("edge: slide edge token ttl: %w", err)
 	}
 
@@ -373,11 +376,15 @@ func (s *PairingService) Authenticate(
 }
 
 // getEdgeToken は edge token のエントリを引く。ハッシュ済みキーに無ければ、旧形式
-// （1.32.x 以前。値そのものがキー）から引き継ぐ。
-func (s *PairingService) getEdgeToken(ctx context.Context, token string) (string, error) {
-	raw, err := s.store.Get(ctx, edgeTokenKey(token))
+// （1.32.x 以前。値そのものがキー）から引き継ぐ。key は、エントリが今あるキー。
+func (s *PairingService) getEdgeToken(
+	ctx context.Context,
+	token string,
+) (raw, key string, err error) {
+	key = edgeTokenKey(token)
+	raw, err = s.store.Get(ctx, key)
 	if err == nil || !errors.Is(err, store.ErrNotFound) {
-		return raw, err
+		return raw, key, err
 	}
 	// 引き継ぎの Set が appendBinding の Get-modify-Set に割り込むと、追加された
 	// バインディングを旧形式の内容で上書きしてしまうので、同じロックの下で行う。
@@ -396,24 +403,33 @@ func (s *PairingService) getEdgeToken(ctx context.Context, token string) (string
 // 写した後に 1.32.x 以前のレプリカが旧形式のキーへ追加したバインディングは引き継がない。
 // 引き継ぐには認証のたびに旧形式のキー（token そのもの）を読む必要があり、そのキーが
 // ストア層のスパンに出続ける。追加し直しは再ペアリングで済む（docs/upgrading_ja.md）。
-func (s *PairingService) getEdgeTokenLocked(ctx context.Context, token string) (string, error) {
-	key := edgeTokenKey(token)
-	raw, err := s.store.Get(ctx, key)
+//
+// 写せなかった場合（ストアが読み取りだけ受け付けるときなど）は、旧形式のキーのまま使い、
+// 次の認証で写し直す。ここで失敗させると、有効な token が無効と扱われ、拡張が再接続をやめる。
+func (s *PairingService) getEdgeTokenLocked(
+	ctx context.Context,
+	token string,
+) (raw, key string, err error) {
+	key = edgeTokenKey(token)
+	raw, err = s.store.Get(ctx, key)
 	if err == nil || !errors.Is(err, store.ErrNotFound) {
-		return raw, err
+		return raw, key, err
 	}
-	raw, err = s.store.Get(ctx, legacyEdgeTokenKey(token))
+	legacyKey := legacyEdgeTokenKey(token)
+	raw, err = s.store.Get(ctx, legacyKey)
 	if err != nil {
 		// 旧形式のキーは token そのものを含み、ストアのエラー文に出得るので、文言は使わない。
 		if errors.Is(err, store.ErrNotFound) {
-			return "", store.ErrNotFound
+			return "", "", store.ErrNotFound
 		}
-		return "", errors.New("edge: get legacy edge token")
+		return "", "", errors.New("edge: get legacy edge token")
 	}
 	if err := s.store.Set(ctx, key, raw, edgeTokenSlidingTTL); err != nil {
-		return "", fmt.Errorf("edge: migrate edge token: %w", err)
+		slog.WarnContext(ctx, "edge: could not migrate edge token; using the legacy entry",
+			slog.Any("error", err))
+		return raw, legacyKey, nil
 	}
-	return raw, nil
+	return raw, key, nil
 }
 
 // Revoke invalidates an edge token immediately.
