@@ -69,18 +69,20 @@ export function createPopupController(deps: PopupControllerDeps): PopupControlle
       // Clear first: the background drops its connection when the token goes
       // away, and logging out must work even if the gateway is unreachable.
       await clearEdgeToken(deps.storageArea);
+      if (!edgeUrl || !edgeToken) return loadState();
+      // Send the request before anything else is awaited: the popup may close
+      // right after the click, and only a request already sent survives that.
+      const failure = revokeEdgeToken(edgeUrl, edgeToken, deps.fetchImpl).then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      );
       const state = await loadState();
-      if (!edgeUrl || !edgeToken) return state;
-      try {
-        await revokeEdgeToken(edgeUrl, edgeToken, deps.fetchImpl);
-        return state;
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        return {
-          ...state,
-          error: `Logged out here, but the gateway could not revoke the token (${reason}). It expires after 30 days without use.`,
-        };
-      }
+      const reason = await failure;
+      if (reason === undefined) return state;
+      return {
+        ...state,
+        error: `Logged out here, but the gateway could not revoke the token (${reason}). It expires after 30 days without use.`,
+      };
     },
     async reconnect() {
       try {
