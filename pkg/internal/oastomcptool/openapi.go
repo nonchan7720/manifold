@@ -37,7 +37,7 @@ func sanitize_path_parameter_value(param_value any, param_name string) (string, 
 		return "", nil
 	}
 
-	value_str := fmt.Sprintf("%v", param_value)
+	value_str := stringifyParamValue(param_value)
 	if value_str == "" {
 		return "", nil
 	}
@@ -563,7 +563,7 @@ func mergeFormParameterBranches(
 		if res.discBranches == nil {
 			res.discBranches = map[string]formParameters{}
 		}
-		res.discBranches[fmt.Sprintf("%v", key)] = branch.parameters
+		res.discBranches[stringifyParamValue(key)] = branch.parameters
 	}
 	return res
 }
@@ -2205,7 +2205,7 @@ func discriminatorBranchParameters(v map[string]any, param formParameter) (formP
 	if !ok {
 		return nil, false
 	}
-	branch, ok := param.discriminatorBranches[fmt.Sprintf("%v", dv)]
+	branch, ok := param.discriminatorBranches[stringifyParamValue(dv)]
 	return branch, ok
 }
 
@@ -2300,7 +2300,7 @@ func writeMultipartValue(
 	if isEmptyFormValue(value) {
 		return nil
 	}
-	return writer.WriteField(name, fmt.Sprintf("%v", value))
+	return writer.WriteField(name, stringifyParamValue(value))
 }
 
 // writeMultipartFileItems は、isFile な位置に来た配列の要素を順に書き込む。
@@ -2371,7 +2371,7 @@ func writeURLEncodedValue(
 		return writeURLEncodedFile(ctx, formValues, name, value, param)
 	}
 
-	formValues.Set(name, fmt.Sprintf("%v", value))
+	formValues.Set(name, stringifyParamValue(value))
 	return nil
 }
 
@@ -2701,9 +2701,11 @@ func CreateToolFunction( //nolint: gocyclo
 				json_body = bv
 			} else if !isEmpty(body_value) {
 				if s, ok := body_value.(string); ok {
-					if err := json.Unmarshal([]byte(s), &json_body); err != nil {
-						json_body = map[string]any{"data": body_value}
+					decoded, err := DecodeArguments([]byte(s))
+					if err != nil {
+						decoded = map[string]any{"data": body_value}
 					}
+					json_body = decoded
 				} else {
 					json_body = map[string]any{"data": body_value}
 				}
