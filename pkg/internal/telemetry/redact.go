@@ -37,11 +37,23 @@ const (
 // 書き換えられない。
 type urlRedactingExporter struct {
 	sdktrace.SpanExporter
+	urlRedactor
+}
+
+// urlRedactor は、スパンの属性・ステータス・イベントに規則を当てる。
+type urlRedactor struct {
+	*util.URLRedactor
 }
 
 // newURLRedactingExporter は、URL の秘匿値を伏せてから next へ渡す SpanExporter を返す。
-func newURLRedactingExporter(next sdktrace.SpanExporter) sdktrace.SpanExporter {
-	return urlRedactingExporter{SpanExporter: next}
+// configuredURLs は、パスも伏せる設定済みの URL（util.URLRedactor を参照）。
+func newURLRedactingExporter(
+	next sdktrace.SpanExporter, configuredURLs ...string,
+) sdktrace.SpanExporter {
+	return urlRedactingExporter{
+		SpanExporter: next,
+		urlRedactor:  urlRedactor{util.NewURLRedactor(configuredURLs...)},
+	}
 }
 
 func (e urlRedactingExporter) ExportSpans(
@@ -50,7 +62,7 @@ func (e urlRedactingExporter) ExportSpans(
 ) error {
 	var out []sdktrace.ReadOnlySpan
 	for i, span := range spans {
-		redacted, changed := redactSpan(span)
+		redacted, changed := e.redactSpan(span)
 		if !changed {
 			if out != nil {
 				out[i] = span
@@ -84,11 +96,13 @@ func (s redactedSpan) Status() sdktrace.Status          { return s.status }
 func (s redactedSpan) Events() []sdktrace.Event         { return s.events }
 
 // redactSpan は span が運ぶ URL の秘匿値を伏せる。書き換えが無ければ changed は false。
-func redactSpan(span sdktrace.ReadOnlySpan) (_ sdktrace.ReadOnlySpan, changed bool) {
-	attrs, attrsChanged := redactURLAttributes(span.Attributes())
-	events, eventsChanged := redactEvents(span.Events())
+func (r urlRedactor) redactSpan(
+	span sdktrace.ReadOnlySpan,
+) (_ sdktrace.ReadOnlySpan, changed bool) {
+	attrs, attrsChanged := r.redactURLAttributes(span.Attributes())
+	events, eventsChanged := r.redactEvents(span.Events())
 	status := span.Status()
-	description := util.RedactText(status.Description)
+	description := r.Text(status.Description)
 	statusChanged := description != status.Description
 	if !attrsChanged && !eventsChanged && !statusChanged {
 		return span, false
@@ -99,10 +113,12 @@ func redactSpan(span sdktrace.ReadOnlySpan) (_ sdktrace.ReadOnlySpan, changed bo
 
 // redactEvents は events の属性（exception.message など）の秘匿値を伏せる。書き換えが
 // 無ければ events をそのまま返す。
-func redactEvents(events []sdktrace.Event) (_ []sdktrace.Event, changed bool) {
+func (r urlRedactor) redactEvents(
+	events []sdktrace.Event,
+) (_ []sdktrace.Event, changed bool) {
 	var out []sdktrace.Event
 	for i, event := range events {
-		attrs, attrsChanged := redactURLAttributes(event.Attributes)
+		attrs, attrsChanged := r.redactURLAttributes(event.Attributes)
 		if !attrsChanged {
 			continue
 		}
@@ -120,7 +136,9 @@ func redactEvents(events []sdktrace.Event) (_ []sdktrace.Event, changed bool) {
 // redactURLAttributes は attrs の秘匿値を伏せる。URL 属性は値全体を URL として、ほかの
 // 文字列の属性は文中の URL だけを扱う。書き換えが無ければ attrs をそのまま返す
 // （changed は false）。
-func redactURLAttributes(attrs []attribute.KeyValue) (_ []attribute.KeyValue, changed bool) {
+func (r urlRedactor) redactURLAttributes(
+	attrs []attribute.KeyValue,
+) (_ []attribute.KeyValue, changed bool) {
 	var out []attribute.KeyValue
 	for i, kv := range attrs {
 		if kv.Value.Type() != attribute.STRING {
@@ -132,9 +150,9 @@ func redactURLAttributes(attrs []attribute.KeyValue) (_ []attribute.KeyValue, ch
 		case attrURLQuery:
 			replaced = util.RedactQuery(value)
 		case attrURLFull, attrHTTPURL, attrHTTPTarget, attrResourceURI:
-			replaced = util.RedactURL(value)
+			replaced = r.URL(value)
 		default:
-			replaced = util.RedactText(value)
+			replaced = r.Text(value)
 		}
 		if replaced == value {
 			continue

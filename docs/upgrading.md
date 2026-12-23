@@ -91,6 +91,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - When a value in the configuration file has a malformed `${VAR}` reference, the startup error now names the setting instead of printing its value. A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass the lower-case names. **Rolling back** restores the previous behavior.
 
+**The path of a URL written in the configuration is now masked in traces and logs.** In 1.32.x and earlier, a backend URL with an API key in its path, such as `https://host/s/<key>/mcp`, was left as is in traces and in the logs of some errors.
+
+- Path segments of five or more characters in a configured URL become `REDACTED` (see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs)). If you search or aggregate traces by the path in `url.full`, update the conditions.
+- Traces and logs already stored are not changed. If you used a URL with a key in its path, consider reissuing the key.
+- Logs written during startup (fetching a spec, for example) now go to standard output as JSON, like the logs after startup. They used to go to standard error as text.
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.

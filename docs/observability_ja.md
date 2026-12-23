@@ -52,13 +52,17 @@ telemetry:
       insecure: true
 ```
 
-## トレースに記録する URL
+## トレースとログに記録する URL
 
 HTTP のスパンには、リクエストの URL が属性として付きます（受けたリクエストは `url.query`、バックエンドや認可サーバーへのリクエストは `url.full`）。Manifold は、エクスポートの前に、次のクエリパラメータの値を `REDACTED` に置き換えます。アクセスログと同じ規則です。
 
 `code`、`state`、`code_challenge`、`code_verifier`、`client_secret`、`client_assertion`、`access_token`、`refresh_token`、`id_token`、`id_token_hint`、`token`、`device_code`、`user_code`、`password`、`key`、`api_key` で終わる名前（`apikey`、`X-Api-Key` など）、`X-Amz-Signature`、`X-Amz-Credential`、`X-Amz-Security-Token`、`X-Goog-Signature`、`X-Goog-Credential`、`Signature`、`sig`
 
-URL の userinfo（`user:password@`）は、ユーザー名も含めて置き換えます。スパンのステータスや例外イベントのエラー文に含まれる URL も、同じ規則で置き換えます。これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
+URL の userinfo（`user:password@`）は、ユーザー名も含めて置き換えます。スパンのステータスや例外イベントのエラー文に含まれる URL も、同じ規則で置き換えます。ログのメッセージとエラーに含まれる URL も同じです。
+
+パスに API キーを含むバックエンドもあるので、設定に書いた URL（`mcpServers` の `url`・`baseURL`・`spec`・`prompts.url`・`tokenExchange.url` と、`agents` の `url`・`tokenExchange.url`）は、パスの要素のうち 5 文字以上のものと、クエリ全体も置き換えます。`https://host.example.com/s/<キー>/mcp` は `https://host.example.com/s/REDACTED/mcp` になります。OpenAPI の operation のように、設定した URL より後ろに続くパスは、そのまま記録します。
+
+これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
 
 ## オートスケール用のメトリクス
 
