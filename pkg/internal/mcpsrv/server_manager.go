@@ -203,6 +203,12 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			continue
 		}
 
+		warnAuthValueProblem(ctx, name, server.AuthValue)
+		for agentName, agent := range server.Agents {
+			if agent != nil {
+				warnAuthValueProblem(ctx, name+"/agents/"+agentName, agent.AuthValue)
+			}
+		}
 		srvOpts := &mcp.ServerOptions{}
 		passthrough := server.IsMCPBackend() || server.IsA2ABackend()
 		switch {
@@ -691,5 +697,14 @@ func generateContent(
 			return nil, err
 		}
 		return []mcp.Content{content}, nil
+	}
+}
+
+// warnAuthValueProblem は、認証に使えない authValue を警告する。警告が無いと、バックエンドの 401 や
+// リクエストの組み立ての失敗としてしか現れず、設定の誤りだと分からない。
+func warnAuthValueProblem(ctx context.Context, server string, auth *config.AuthValue) {
+	if problem := auth.Problem(); problem != "" {
+		slog.WarnContext(ctx, "authValue cannot authenticate to the backend",
+			slog.String("server", server), slog.String("problem", problem))
 	}
 }

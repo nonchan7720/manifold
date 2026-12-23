@@ -16,6 +16,7 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 	"github.com/goccy/go-yaml"
 	"github.com/nonchan7720/manifold/pkg/internal/oasbreaking"
+	"golang.org/x/net/http/httpguts"
 )
 
 type MCPTransport string
@@ -919,6 +920,33 @@ type AuthValue struct {
 	Header string `mapstructure:"header"`
 	Prefix string `mapstructure:"prefix"`
 	Value  string `mapstructure:"value"`
+}
+
+// HeaderValue は、送るヘッダーの値（prefix があれば "<prefix> <value>"）を返す。
+func (a *AuthValue) HeaderValue() string {
+	if a.Prefix == "" {
+		return a.Value
+	}
+	return a.Prefix + " " + a.Value
+}
+
+// Problem は、このままではバックエンドで認証できない設定なら、その理由を返す。問題が無ければ空。
+// 理由に値は含めない。
+//
+// 起動は止めない。1 つのサーバーの値が抜けているだけで（環境変数の設定漏れなど）、ほかのサーバーまで
+// 使えなくなるのを避けるため。呼び出し側が警告に使う。
+func (a *AuthValue) Problem() string {
+	switch {
+	case a == nil:
+		return ""
+	case !httpguts.ValidHeaderFieldName(a.Header):
+		return "header is missing or is not a valid HTTP header name"
+	case strings.TrimSpace(a.Value) == "":
+		return "value is empty"
+	case !httpguts.ValidHeaderFieldValue(a.HeaderValue()):
+		return "value has characters not allowed in an HTTP header, such as a trailing newline"
+	}
+	return ""
 }
 
 type TokenExchange struct {

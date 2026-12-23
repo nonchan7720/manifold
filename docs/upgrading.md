@@ -85,6 +85,12 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
 
+**The names in a `stdio` server's `env` are now passed with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
+
+- If you worked around this, for example with a shell in `args` that reads the lower-case name, change it to the name written in `env`.
+- When a value in the configuration file has a malformed `${VAR}` reference, the startup error now names the setting instead of printing its value. A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass the lower-case names. **Rolling back** restores the previous behavior.
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
