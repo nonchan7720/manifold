@@ -259,7 +259,7 @@ func swaggerCollectionValues(value any, collectionFormat string) []any {
 		if isEmptyFormValue(item) {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%v", item))
+		parts = append(parts, stringifyQueryValue(item))
 	}
 	return []any{strings.Join(parts, sep)}
 }
@@ -339,7 +339,8 @@ func extractParametersSwagger(
 		isMultipart  = false
 		paramNameMap = map[string]string{}
 		// sanitize 後の formData 名 -> collectionFormat（未指定は既定の csv）
-		collectionFormats = map[string]string{}
+		collectionFormats      = map[string]string{}
+		queryCollectionFormats = map[string]string{}
 
 		bodyFormParam formParameter
 	)
@@ -354,6 +355,9 @@ func extractParametersSwagger(
 		case "query":
 			queryParams = append(queryParams, name)
 			paramNameMap[name] = p.Name
+			if p.CollectionFormat != "" {
+				queryCollectionFormats[name] = p.CollectionFormat
+			}
 		case "body":
 			bodyParams = append(bodyParams, name)
 			// 実行時に JSON ボディを解決（binary 値の読み込み・サニタイズ済みプロパティ名の
@@ -384,6 +388,8 @@ func extractParametersSwagger(
 
 		bodyFormParam:     bodyFormParam,
 		collectionFormats: collectionFormats,
+
+		queryCollectionFormats: queryCollectionFormats,
 	}
 }
 
@@ -462,17 +468,8 @@ func (v swaggerFieldsView) describeNested() string {
 	return describeSchemaFieldsSwaggerVisited(v.schema, v.spec, v.visited)
 }
 
-// buildBodyDescriptionSwagger constructs a detailed description for a Swagger 2.x body parameter.
-func buildBodyDescriptionSwagger(
-	base_desc string,
-	schema *openapi2.Schema,
-	spec *openapi2.T,
-) string {
-	return buildBodyDescriptionSwaggerLimit(base_desc, schema, spec, nil)
-}
-
-// buildBodyDescriptionSwaggerLimit は buildBodyDescriptionSwagger と同じで、展開数の上限に
-// 達したことを limit に記録する。
+// buildBodyDescriptionSwaggerLimit は、Swagger 2.x の body パラメータの説明文を組み立てる。
+// 展開数の上限に達したことを limit に記録する。
 func buildBodyDescriptionSwaggerLimit(
 	base_desc string,
 	schema *openapi2.Schema,
@@ -623,21 +620,13 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 			}
 		}
 
-		params := map[string]any{}
-		for _, param_name := range extractParameter.queryParams {
-			param_value := input[param_name]
-			if param_value != nil && param_value != "" {
-				params[extractParameter.paramNameMap[param_name]] = param_value
-			}
-		}
-
 		parsedURL, err := url.Parse(_url)
 		if err != nil {
 			return nil, "", fmt.Errorf("error parsing URL: %w", err)
 		}
 		q := parsedURL.Query()
-		for k, v := range params {
-			q.Set(k, fmt.Sprintf("%v", v))
+		if err := extractParameter.buildQuery(q, input); err != nil {
+			return nil, "", err
 		}
 		parsedURL.RawQuery = q.Encode()
 		finalURL := parsedURL.String()
