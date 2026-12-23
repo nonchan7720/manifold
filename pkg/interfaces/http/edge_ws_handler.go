@@ -195,6 +195,9 @@ type edgeConnSession struct {
 	channels map[string]*edgeTabChannel
 	// pendingAppUps は処理中の app.up の数。
 	pendingAppUps int
+	// lastAppUp は、タブごとの最後の app.up の ready。処理中のものだけを持つ。app.down で
+	// channels から消えたあとも残り、次の app.up が前の処理の終了を待てるようにする。
+	lastAppUp map[string]chan struct{}
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -382,6 +385,11 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
+	previousReady := s.lastAppUp[key]
+	if s.lastAppUp == nil {
+		s.lastAppUp = map[string]chan struct{}{}
+	}
+	s.lastAppUp[key] = tab.ready
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
@@ -391,12 +399,15 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 			close(tab.ready)
 			s.mu.Lock()
 			s.pendingAppUps--
+			if s.lastAppUp[key] == tab.ready {
+				delete(s.lastAppUp, key)
+			}
 			s.mu.Unlock()
 		}()
-		if replaced {
-			// 前の app.up が後からバインドして、新しいほうを置き換えないように待つ。
-			// 前のチャネルは閉じてあるので、待つのは短い間だけ。
-			<-previous.ready
+		if previousReady != nil {
+			// 前の app.up が後から終わって、新しいほうのバインドを置き換えたり外したり
+			// しないように待つ。前のチャネルは閉じてあるので、待つのは短い間だけ。
+			<-previousReady
 		}
 		s.bringAppUp(ctx, frame, key, tab)
 	}()
