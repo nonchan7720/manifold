@@ -116,7 +116,15 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 		// （Swagger 2.0 の host と basePath の定義）。
 		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
 			(u.Scheme == "http" || u.Scheme == "https") {
-			return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, basePath)
+			scheme := u.Scheme
+			if u.Port() == "" && len(spec.Schemes) > 0 && !slices.Contains(spec.Schemes, "http") &&
+				slices.Contains(spec.Schemes, "https") {
+				// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
+				// ポートの指定があるときは、平文で応答したそのポートに https でつなげないので変えない。
+				// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
+				scheme = "https"
+			}
+			return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
 		}
 	}
 	return deriveBaseUrlFromSpecPath(ctx, specPath)
