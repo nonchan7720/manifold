@@ -16,6 +16,8 @@ func TestServer_ValidateWithContext_LocalSpecBaseURL(t *testing.T) {
 	}{
 		{"absolute server", "servers:\n  - url: https://api.example.com/v1\n", false},
 		{"relative server only", "servers:\n  - url: /api/v1\n", true},
+		{"null server is skipped", "servers: [null, {url: 'https://api.example.com'}]\n", false},
+		{"null server only", "openapi: 3.0.0\nservers: [null]\n", true},
 		{"no servers", "openapi: 3.0.0\n", true},
 		{"swagger host", "swagger: '2.0'\nhost: api.example.com\n", false},
 		{"swagger host unquoted version", "swagger: 2.0\nhost: api.example.com\n", false},
