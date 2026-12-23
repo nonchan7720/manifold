@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/memory"
@@ -46,7 +47,7 @@ func seedPairingCode(t *testing.T, s *PairingService, identityKey domainedge.Ide
 	require.NoError(t, err)
 	raw, err := json.Marshal(pairingCodeData{IdentityKey: string(identityKey)})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), pairingCodeKeyPrefix+code, raw, pairingCodeTTL))
+	require.NoError(t, s.store.Set(t.Context(), pairingCodeKey(code), raw, pairingCodeTTL))
 	return code
 }
 
@@ -86,6 +87,36 @@ func TestPairingService_ExchangeCode_SingleUse(t *testing.T) {
 
 	_, err = s.ExchangeCode(t.Context(), code, "")
 	require.ErrorIs(t, err, ErrInvalidCode)
+}
+
+// 同じコードの交換が同時に来ても、token を受け取れるのは 1 つだけ。
+func TestPairingService_ExchangeCode_SingleUseUnderConcurrency(t *testing.T) {
+	s := newTestPairingService(t)
+	code, err := s.IssueCode(t.Context(), "user-1")
+	require.NoError(t, err)
+
+	const attempts = 20
+	errs := make([]error, attempts)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range attempts {
+		wg.Go(func() {
+			<-start
+			_, errs[i] = s.ExchangeCode(t.Context(), code, "")
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	issued := 0
+	for _, err := range errs {
+		if err == nil {
+			issued++
+			continue
+		}
+		require.ErrorIs(t, err, ErrInvalidCode)
+	}
+	require.Equal(t, 1, issued)
 }
 
 func TestPairingService_ExchangeCode_WithValidExistingToken_AppendsBinding(t *testing.T) {
@@ -146,6 +177,27 @@ func TestPairingService_ExchangeCode_WithInvalidExistingToken_IssuesNewToken(t *
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
 	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keys)
+}
+
+// ストアの障害で新しい token を発行しない。拡張が使える token を置き換えてしまうため。
+func TestPairingService_ExchangeCode_StoreFailureOnExistingToken_IssuesNothing(t *testing.T) {
+	s := newTestPairingService(t)
+	token, err := s.ExchangeCode(t.Context(), seedPairingCode(t, s, "jwt:a"), "")
+	require.NoError(t, err)
+	inner := s.store
+	for _, key := range []string{edgeTokenKey(token), revokedTokenKey(token)} {
+		code := seedPairingCode(t, s, "jwt:b")
+		s.store = &failingGetStore{Client: inner, keyPrefix: key, err: errors.New("redis down")}
+		got, err := s.ExchangeCode(t.Context(), code, token)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrInvalidCode)
+		require.NotContains(t, err.Error(), token)
+		require.Empty(t, got)
+		s.store = inner
+	}
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
 }
 
 func TestPairingService_ExchangeCode_ConcurrentAppendBinding_BothBindingsPersist(t *testing.T) {
@@ -295,7 +347,7 @@ func TestPairingService_Authenticate_TokenWithNoBindings_ErrNotPaired(t *testing
 	const token = "zero-binding-token"
 	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{}})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), edgeTokenKeyPrefix+token, raw, edgeTokenSlidingTTL))
+	require.NoError(t, s.store.Set(t.Context(), edgeTokenKey(token), raw, edgeTokenSlidingTTL))
 
 	_, err = s.Authenticate(t.Context(), token)
 	require.ErrorIs(t, err, ErrNotPaired)
@@ -397,7 +449,7 @@ func seedPairingCodeWithValue(
 	t.Helper()
 	raw, err := json.Marshal(pairingCodeData{IdentityKey: string(identityKey)})
 	require.NoError(t, err)
-	require.NoError(t, s.store.Set(t.Context(), pairingCodeKeyPrefix+code, raw, pairingCodeTTL))
+	require.NoError(t, s.store.Set(t.Context(), pairingCodeKey(code), raw, pairingCodeTTL))
 }
 
 func TestPairingService_ExchangeCode_FiveFailures_BlocksSubsequentValidCode(t *testing.T) {
@@ -465,7 +517,11 @@ func TestPairingService_recordExchangeFailure_UnexpectedStoreError_Propagates(t 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = memClient.Close() })
 	wantErr := errors.New("store unavailable")
-	failing := &failingGetStore{Client: memClient, keyPrefix: pairFailureKeyPrefix, err: wantErr}
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: store.SecretKeyPrefix(pairFailureKeyPrefix),
+		err:       wantErr,
+	}
 	s := NewPairingService(failing)
 
 	err = s.recordExchangeFailure(t.Context(), "00000000")
@@ -480,7 +536,7 @@ func TestPairingService_ExchangeCode_RecordFailureStoreError_DoesNotWriteFailure
 	t.Cleanup(func() { _ = memClient.Close() })
 	failing := &failingGetStore{
 		Client:    memClient,
-		keyPrefix: pairFailureKeyPrefix,
+		keyPrefix: store.SecretKeyPrefix(pairFailureKeyPrefix),
 		err:       errors.New("store unavailable"),
 	}
 	s := NewPairingService(failing)
@@ -489,7 +545,7 @@ func TestPairingService_ExchangeCode_RecordFailureStoreError_DoesNotWriteFailure
 	require.ErrorIs(t, err, ErrInvalidCode,
 		"the code itself is invalid regardless of the failure-counter store's health")
 
-	_, getErr := memClient.Get(t.Context(), pairFailureKeyPrefix+"00000000")
+	_, getErr := memClient.Get(t.Context(), pairFailureKey("00000000"))
 	require.ErrorIs(t, getErr, store.ErrNotFound,
 		"recordExchangeFailure must not silently write a fresh counter over an "+
 			"unexpected store failure")
@@ -500,7 +556,11 @@ func TestPairingService_ExchangeCode_UnexpectedStoreError_Propagates(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = memClient.Close() })
 	wantErr := errors.New("store unavailable")
-	failing := &failingGetStore{Client: memClient, keyPrefix: pairingCodeKeyPrefix, err: wantErr}
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: store.SecretKeyPrefix(pairingCodeKeyPrefix),
+		err:       wantErr,
+	}
 	s := NewPairingService(failing)
 
 	_, err = s.ExchangeCode(t.Context(), "00000000", "")
@@ -518,7 +578,354 @@ func TestPairingService_ExchangeCode_Success_DoesNotCreateFailureCounter(t *test
 	_, err = s.ExchangeCode(t.Context(), code, "")
 	require.NoError(t, err)
 
-	_, err = s.store.Get(t.Context(), pairFailureKeyPrefix+code)
+	_, err = s.store.Get(t.Context(), pairFailureKey(code))
 	require.ErrorIs(t, err, store.ErrNotFound,
 		"a successful exchange must not create a failure counter entry")
+}
+
+// --- ストアキー: 秘匿値（ペアリングコード、edge token）をキーに含めない ---
+
+// recordingStore は呼ばれたキーをすべて記録する。
+type recordingStore struct {
+	store.Client
+
+	mu   sync.Mutex
+	keys []string
+}
+
+func (s *recordingStore) record(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, key)
+}
+
+func (s *recordingStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.record(key)
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+func (s *recordingStore) SetIfAbsent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) (bool, error) {
+	s.record(key)
+	return s.Client.SetIfAbsent(ctx, key, value, ttl)
+}
+
+func (s *recordingStore) Get(ctx context.Context, key string) (string, error) {
+	s.record(key)
+	return s.Client.Get(ctx, key)
+}
+
+func (s *recordingStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	s.record(key)
+	return s.Client.Expire(ctx, key, ttl)
+}
+
+func (s *recordingStore) Del(ctx context.Context, key string) error {
+	s.record(key)
+	return s.Client.Del(ctx, key)
+}
+
+func TestPairingService_StoreKeys_DoNotContainCodeOrToken(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	rec := &recordingStore{Client: memClient}
+	s := NewPairingService(rec)
+
+	code, err := s.IssueCode(t.Context(), "user-a")
+	require.NoError(t, err)
+	token, err := s.ExchangeCode(t.Context(), code, "")
+	require.NoError(t, err)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	code2 := seedPairingCode(t, s, "user-b")
+	_, err = s.ExchangeCode(t.Context(), code2, token)
+	require.NoError(t, err)
+
+	for _, key := range rec.keys {
+		require.NotContains(t, key, code)
+		require.NotContains(t, key, code2)
+		require.NotContains(t, key, token)
+	}
+}
+
+// 1.32.x 以前が書いた edge token（値そのものがキー）でも認証でき、以後はハッシュ済みキーで
+// 読み書きする。旧形式のキーは残す（旧バージョンのレプリカも同じ token を読めるように）。
+func TestPairingService_Authenticate_LegacyTokenKey_MigratesToHashedKey(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+
+	migrated, err := s.store.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
+	require.JSONEq(t, string(raw), migrated)
+	_, err = s.store.Get(t.Context(), legacyEdgeTokenKey(token))
+	require.NoError(t, err, "the legacy key is left to expire so older replicas can still read it")
+}
+
+// 旧形式の token へのバインディング追加は、ハッシュ済みキーへ引き継いでから行う。
+func TestPairingService_ExchangeCode_LegacyExistingToken_AppendsBinding(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	code := seedPairingCode(t, s, "user-b")
+	got, err := s.ExchangeCode(t.Context(), code, token)
+	require.NoError(t, err)
+	require.Equal(t, token, got)
+
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
+}
+
+// Revoke は旧形式のキーも消す。残っていると、次の認証で引き継がれて token が生き返る。
+func TestPairingService_Revoke_DeletesLegacyTokenKey(t *testing.T) {
+	s := newTestPairingService(t)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		s.store.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	require.NoError(t, s.Revoke(t.Context(), token))
+
+	_, err = s.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// 旧形式のキーの参照が失敗しても、token を含むストアのエラー文は外へ出さない。
+func TestPairingService_Authenticate_LegacyStoreError_DoesNotLeakToken(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "leaky-token"
+	failing := &failingGetStore{
+		Client:    memClient,
+		keyPrefix: edgeTokenKeyPrefix,
+		err:       errors.New("get " + legacyEdgeTokenKey(token) + ": connection refused"),
+	}
+	s := NewPairingService(failing)
+
+	_, _, err = s.getEdgeToken(t.Context(), token)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), token)
+}
+
+// afterDelStore は、最初の Del の直後に hook を 1 回だけ呼ぶ。
+type afterDelStore struct {
+	store.Client
+
+	once sync.Once
+	hook func()
+}
+
+func (s *afterDelStore) Del(ctx context.Context, key string) error {
+	err := s.Client.Del(ctx, key)
+	s.once.Do(s.hook)
+	return err
+}
+
+// 失効の途中に認証が割り込んでも、旧形式のキーからの引き継ぎで token が生き返らない。
+func TestPairingService_Revoke_DuringConcurrentAuthenticate_StaysRevoked(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "legacy-token"
+	hooked := &afterDelStore{Client: memClient}
+	s := NewPairingService(hooked)
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		memClient.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	hooked.hook = func() {
+		go func() {
+			defer close(done)
+			_, _ = s.Authenticate(t.Context(), token)
+		}()
+		// 引き継ぎがロックで待つなら Revoke が先に進む必要があるので、終わりは待ち切らない。
+		select {
+		case <-done:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	require.NoError(t, s.Revoke(t.Context(), token))
+	<-done
+
+	_, err = s.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// readOnlyStore は、Set だけが失敗するストア（Redis が maxmemory に達したときなど）。
+type readOnlyStore struct {
+	store.Client
+	readOnly bool
+}
+
+func (s *readOnlyStore) SetIfAbsent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) (bool, error) {
+	if s.readOnly {
+		return false, errors.New("OOM command not allowed")
+	}
+	return s.Client.SetIfAbsent(ctx, key, value, ttl)
+}
+
+func (s *readOnlyStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if s.readOnly {
+		return errors.New("OOM command not allowed")
+	}
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+// ハッシュ済みキーへ写せなくても、旧形式の token は認証できる。写すのは次の機会に行う。
+func TestPairingService_Authenticate_LegacyTokenKey_MigrationFails_StillAuthenticates(
+	t *testing.T,
+) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	st := &readOnlyStore{Client: memClient}
+	s := NewPairingService(st)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(t, st.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL))
+
+	st.readOnly = true
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+
+	st.readOnly = false
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	_, err = st.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
+}
+
+// afterGetStore は、key を引いた直後に 1 度だけ fn を呼ぶ。
+type afterGetStore struct {
+	store.Client
+	key string
+	fn  func()
+}
+
+func (s *afterGetStore) Get(ctx context.Context, key string) (string, error) {
+	raw, err := s.Client.Get(ctx, key)
+	if fn := s.fn; fn != nil && key == s.key {
+		s.fn = nil
+		fn()
+	}
+	return raw, err
+}
+
+// 引き継ぎの途中で別のレプリカがバインディングを足しても、旧形式の内容で上書きしない。
+func TestPairingService_Authenticate_LegacyTokenKey_KeepsBindingFromOtherReplica(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t, memClient.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	other := NewPairingService(memClient)
+	code := seedPairingCode(t, other, "user-b")
+	s := NewPairingService(&afterGetStore{
+		Client: memClient,
+		key:    legacyEdgeTokenKey(token),
+		fn: func() {
+			_, exErr := other.ExchangeCode(t.Context(), code, token)
+			require.NoError(t, exErr)
+		},
+	})
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
+}
+
+// 別のレプリカは appendMu を共有しないので、失効と同時に、消す前の値を書き戻すことがある。
+func TestPairingService_Revoke_StaysRevokedWhenAnotherReplicaWritesBack(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	s := NewPairingService(client)
+	const raw = `{"identityKeys":["static"]}`
+	require.NoError(t, client.Set(t.Context(), edgeTokenKey("tok"), raw, edgeTokenSlidingTTL))
+
+	require.NoError(t, s.Revoke(t.Context(), "tok"))
+	require.NoError(t, client.Set(t.Context(), edgeTokenKey("tok"), raw, edgeTokenSlidingTTL))
+
+	_, err = s.Authenticate(t.Context(), "tok")
+	require.ErrorIs(t, err, ErrInvalidToken)
+	code, err := s.IssueCode(t.Context(), "static")
+	require.NoError(t, err)
+	token, err := s.ExchangeCode(t.Context(), code, "tok")
+	require.NoError(t, err)
+	require.NotEqual(t, "tok", token, "pairing must not revive a revoked token")
+}
+
+func TestPairingService_Revoke_UnknownToken_StoresNothing(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	require.NoError(t, NewPairingService(client).Revoke(t.Context(), "unknown"))
+
+	_, err = client.Get(t.Context(), revokedTokenKey("unknown"))
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// 知らない token の要求が、ほかの利用者のペアリングや失効と同じロックを待たない。
+func TestPairingService_UnknownToken_DoesNotTakeTheLock(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	s := NewPairingService(client)
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+
+	done := make(chan error, 2)
+	go func() {
+		_, err := s.Authenticate(t.Context(), "unknown")
+		done <- err
+		done <- s.Revoke(t.Context(), "unknown")
+	}()
+	for _, want := range []error{ErrInvalidToken, nil} {
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, want)
+		case <-time.After(5 * time.Second):
+			t.Fatal("blocked on the lock")
+		}
+	}
 }
