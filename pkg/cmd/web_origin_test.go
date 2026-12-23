@@ -143,3 +143,35 @@ func TestMCPListWebOriginMiddleware(t *testing.T) {
 		})
 	}
 }
+
+// DNS rebinding で同じオリジンになったページの GET には、Origin が付かない。
+func TestMCPListWebOriginMiddleware_DNSRebinding(t *testing.T) {
+	servers := config.Servers{"caller": {Spec: "openapi.yaml"}}
+	srv := httptest.NewServer(mcpListWebOriginMiddleware(
+		servers, config.Gateway{}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	))
+	defer srv.Close()
+	for _, tt := range []struct {
+		name, host, query string
+		want              int
+	}{
+		{"rebound host", "evil.example:8081", "?tools=true", http.StatusForbidden},
+		{"rebound host without tools", "evil.example:8081", "", http.StatusOK},
+		{"rebound host with the caller token", "evil.example", "?tools=true&server=caller", 200},
+		{"localhost", "localhost:8081", "?tools=true", http.StatusOK},
+		{"IPv6 loopback", "[::1]:8081", "?tools=true", http.StatusOK},
+		{"loopback address", "", "?tools=true", http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(
+				t.Context(), http.MethodGet, srv.URL+"/mcp/list"+tt.query, nil,
+			)
+			require.NoError(t, err)
+			req.Host = tt.host
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tt.want, resp.StatusCode)
+		})
+	}
+}
