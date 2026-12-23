@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -170,7 +171,49 @@ func TestAuthzMiddleware_ResourcesRead_DotSegment_Denied(t *testing.T) {
 	require.Zero(t, d.allowCallCount())
 }
 
-func TestIsAmbiguousResourceURI(t *testing.T) {
+func TestCanonicalResourceURI(t *testing.T) {
+	for uri, want := range map[string]string{
+		"file:///reports/private%2Fsalary.csv":     "file:///reports/private/salary.csv",
+		"file:///reports/private%25252fsalary.csv": "file:///reports/private/salary.csv",
+		"file:///%73ecrets/x":                      "file:///secrets/x",
+		"file:///%25%37%33ecrets/x":                "file:///secrets/x",
+		"file:///public/a%5Cb":                     `file:///public/a\b`,
+		"file:///My%20Docs/100%25.csv":             "file:///My%20Docs/100%25.csv",
+		"file:///%E3%81%82?q=a%26b":                "file:///%E3%81%82?q=a%26b",
+		"file:///public/%":                         "file:///public/%",
+		"memo:today":                               "memo:today",
+	} {
+		got, ok := canonicalResourceURI(uri)
+		require.True(t, ok, uri)
+		require.Equal(t, want, got, uri)
+	}
+}
+
+// エンコードを戻すと許可の外を指す URI は、元の表記が許可されていても読めない。
+func TestAuthzMiddleware_ResourcesRead_PercentEncoded_ChecksCanonicalURI(t *testing.T) {
+	const uri = "file:///invoices/private%2Fsalary"
+	d := &denyingDecider{denied: "resource:file:///invoices/private/salary"}
+	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	require.ErrorContains(t, err, "tool not allowed by policy")
+	require.Equal(t, 2, d.allowCallCount())
+	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+}
+
+// denyingDecider は、denied という名前だけを拒否する。
+type denyingDecider struct {
+	fakeDecider
+	denied string
+}
+
+func (d *denyingDecider) Allow(
+	ctx context.Context, p authz.Principal, t authz.ToolRef,
+) (bool, error) {
+	_, err := d.fakeDecider.Allow(ctx, p, t)
+	return t.Name != d.denied, err
+}
+
+func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
 	for _, uri := range []string{
 		"file:///public/../secrets/x",
 		"file:///public/%2e%2e/secrets/x",
@@ -189,10 +232,12 @@ func TestIsAmbiguousResourceURI(t *testing.T) {
 		"file:///public/.\n./secrets/x",
 		"file:///public/.. ",
 		"\x00file:///public/x",
-		// 多重のエンコードは、戻し切らずに拒否する（長さの 2 乗の計算をしない）。
-		"file:///%" + strings.Repeat("25", 1<<20),
+		"file:///public/%" + strings.Repeat("25", 1<<20) + "2e/x",
+		// エンコードの文字自体をエンコードした多重は、戻し切らずに拒否する。
+		"file:///" + percentEncodeAll("a", maxPercentDecodePasses+2),
 	} {
-		require.True(t, isAmbiguousResourceURI(uri), uri)
+		_, ok := canonicalResourceURI(uri)
+		require.False(t, ok, uri)
 	}
 	for _, uri := range []string{
 		"file:///public/a..b/x.csv",
@@ -202,6 +247,19 @@ func TestIsAmbiguousResourceURI(t *testing.T) {
 		"memo:today",
 		"",
 	} {
-		require.False(t, isAmbiguousResourceURI(uri), uri)
+		_, ok := canonicalResourceURI(uri)
+		require.True(t, ok, uri)
 	}
+}
+
+// percentEncodeAll は、s のすべての文字のパーセントエンコードを times 回繰り返す。
+func percentEncodeAll(s string, times int) string {
+	for range times {
+		var b strings.Builder
+		for i := range len(s) {
+			fmt.Fprintf(&b, "%%%02X", s[i])
+		}
+		s = b.String()
+	}
+	return s
 }
