@@ -553,6 +553,13 @@ func (s *recordingStore) Set(ctx context.Context, key string, value any, ttl tim
 	return s.Client.Set(ctx, key, value, ttl)
 }
 
+func (s *recordingStore) SetIfAbsent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) (bool, error) {
+	s.record(key)
+	return s.Client.SetIfAbsent(ctx, key, value, ttl)
+}
+
 func (s *recordingStore) Get(ctx context.Context, key string) (string, error) {
 	s.record(key)
 	return s.Client.Get(ctx, key)
@@ -730,6 +737,15 @@ type readOnlyStore struct {
 	readOnly bool
 }
 
+func (s *readOnlyStore) SetIfAbsent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) (bool, error) {
+	if s.readOnly {
+		return false, errors.New("OOM command not allowed")
+	}
+	return s.Client.SetIfAbsent(ctx, key, value, ttl)
+}
+
 func (s *readOnlyStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if s.readOnly {
 		return errors.New("OOM command not allowed")
@@ -761,4 +777,47 @@ func TestPairingService_Authenticate_LegacyTokenKey_MigrationFails_StillAuthenti
 	require.NoError(t, err)
 	_, err = st.Get(t.Context(), edgeTokenKey(token))
 	require.NoError(t, err)
+}
+
+// afterGetStore は、key を引いた直後に 1 度だけ fn を呼ぶ。
+type afterGetStore struct {
+	store.Client
+	key string
+	fn  func()
+}
+
+func (s *afterGetStore) Get(ctx context.Context, key string) (string, error) {
+	raw, err := s.Client.Get(ctx, key)
+	if fn := s.fn; fn != nil && key == s.key {
+		s.fn = nil
+		fn()
+	}
+	return raw, err
+}
+
+// 引き継ぎの途中で別のレプリカがバインディングを足しても、旧形式の内容で上書きしない。
+func TestPairingService_Authenticate_LegacyTokenKey_KeepsBindingFromOtherReplica(t *testing.T) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(
+		t, memClient.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL),
+	)
+
+	other := NewPairingService(memClient)
+	code := seedPairingCode(t, other, "user-b")
+	s := NewPairingService(&afterGetStore{
+		Client: memClient,
+		key:    legacyEdgeTokenKey(token),
+		fn: func() {
+			_, exErr := other.ExchangeCode(t.Context(), code, token)
+			require.NoError(t, exErr)
+		},
+	})
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
 }
