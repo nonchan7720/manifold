@@ -73,7 +73,8 @@ func RegisterOpenAPI(
 		[]string{baseUrl},
 		nil,
 	)
-	// headers はツール関数がリクエストに付けるので、net/http がリダイレクト先へ引き継ぐ。
+	// headers と、in: header / in: cookie の引数は、ツール関数がリクエストに付けるので、net/http が
+	// リダイレクト先へ引き継ぐ。
 	// baseUrl 以外のホストへ向かうホップからは取り除く。
 	rt = guardRequestHeaders(rt, []string{baseUrl}, headers)
 	// このクライアントはツール関数（tools/call の上流リクエスト）専用。spec の取得は
