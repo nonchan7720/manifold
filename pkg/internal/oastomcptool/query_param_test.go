@@ -60,11 +60,11 @@ func oasQueryOperation(params ...*openapi3.Parameter) *openapi3.Operation {
 
 func TestCreateToolFunction_QueryParamSerialization(t *testing.T) {
 	tests := []struct {
-		name   string
-		params []*openapi3.Parameter
-		base   string // base_url のクエリ部分（"?fixed=op" など）
-		input  map[string]any
-		want   url.Values
+		name      string
+		params    []*openapi3.Parameter
+		pathQuery string // spec のパスに書かれたクエリ（"?fixed=op" など）
+		input     map[string]any
+		want      url.Values
 	}{
 		{
 			name:   "deepObject object",
@@ -244,11 +244,11 @@ func TestCreateToolFunction_QueryParamSerialization(t *testing.T) {
 			want:   url.Values{},
 		},
 		{
-			name:   "declared parameter overrides same-named query in base url",
-			params: []*openapi3.Parameter{oasQueryParam("ids", "array", "", nil)},
-			base:   "?ids=old&fixed=op",
-			input:  map[string]any{"ids": []any{"a", "b"}},
-			want:   url.Values{"ids": {"a", "b"}, "fixed": {"op"}},
+			name:      "declared parameter overrides same-named query in the path",
+			params:    []*openapi3.Parameter{oasQueryParam("ids", "array", "", nil)},
+			pathQuery: "?ids=old&fixed=op",
+			input:     map[string]any{"ids": []any{"a", "b"}},
+			want:      url.Values{"ids": {"a", "b"}, "fixed": {"op"}},
 		},
 	}
 
@@ -256,8 +256,8 @@ func TestCreateToolFunction_QueryParamSerialization(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newQueryServer(t)
 			fn := CreateToolFunction(
-				http.DefaultClient, "", "get",
-				oasQueryOperation(tt.params...), srv.URL+"/items"+tt.base, nil, false,
+				http.DefaultClient, "/items"+tt.pathQuery, "get",
+				oasQueryOperation(tt.params...), srv.URL, nil, false,
 			)
 
 			_, _, err := fn(t.Context(), tt.input)
@@ -276,14 +276,14 @@ func TestCreateToolFunction_QueryParamExplodedObjectCollision(t *testing.T) {
 	tests := []struct {
 		name         string
 		params       []*openapi3.Parameter
-		base         string
+		pathQuery    string
 		input        map[string]any
 		wantContains []string
 	}{
 		{
-			name:         "property collides with fixed query of base url",
+			name:         "property collides with fixed query of the path",
 			params:       []*openapi3.Parameter{oasQueryParam("filter", "object", "", nil)},
-			base:         "?fixed=op",
+			pathQuery:    "?fixed=op",
 			input:        map[string]any{"filter": map[string]any{"fixed": "secret-value"}},
 			wantContains: []string{"filter", "fixed"},
 		},
@@ -308,14 +308,35 @@ func TestCreateToolFunction_QueryParamExplodedObjectCollision(t *testing.T) {
 			},
 			wantContains: []string{"b", "k"},
 		},
+		{
+			name: "deepObject key collides with fixed query of the path",
+			params: []*openapi3.Parameter{
+				oasQueryParam("filter", "object", "deepObject", nil),
+			},
+			pathQuery:    "?filter[tenant]=op",
+			input:        map[string]any{"filter": map[string]any{"tenant": "secret-value"}},
+			wantContains: []string{"filter[tenant]"},
+		},
+		{
+			name: "deepObject key collides with another declared query parameter",
+			params: []*openapi3.Parameter{
+				oasQueryParam("filter", "object", "deepObject", nil),
+				oasQueryParam("filter[tenant]", "string", "", nil),
+			},
+			input: map[string]any{
+				"filter":        map[string]any{"tenant": "secret-value"},
+				"filter_tenant": "declared",
+			},
+			wantContains: []string{"filter[tenant]"},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newQueryServer(t)
 			fn := CreateToolFunction(
-				http.DefaultClient, "", "get",
-				oasQueryOperation(tt.params...), srv.URL+"/items"+tt.base, nil, false,
+				http.DefaultClient, "/items"+tt.pathQuery, "get",
+				oasQueryOperation(tt.params...), srv.URL, nil, false,
 			)
 
 			_, _, err := fn(t.Context(), tt.input)

@@ -16,7 +16,8 @@ type queryParamValues struct {
 	// name は spec 上の元のパラメータ名（エラー文用）。
 	name   string
 	values url.Values
-	// freeKeys は、キー名が呼び出し側の入力で決まる（form + explode=true の object）ことを表す。
+	// freeKeys は、キー名が呼び出し側の入力で決まる（deepObject か explode=true の object）
+	// ことを表す。
 	freeKeys bool
 }
 
@@ -101,6 +102,7 @@ func serializeOpenAPIQueryParam(
 	case map[string]any:
 		switch {
 		case method.Style == openapi3.SerializationDeepObject:
+			out.freeKeys = true
 			addDeepObjectValues(out.values, name, v)
 		case method.Explode:
 			out.freeKeys = true
@@ -190,10 +192,10 @@ func serializeSwaggerQueryParam(name string, value any, collectionFormat string)
 
 // buildQuery は、input から query パラメータを組み立てて q に反映する。
 //
-// baseURL / path に元からある同名のクエリは宣言済みパラメータの値で上書きする。一方、form +
-// explode=true の object はプロパティ名がそのままクエリ名になり、呼び出し側の入力で決まるため、
-// 運用者が baseURL に固定した値や他の宣言済みパラメータを上書きできてはいけない。衝突したら
-// リクエストを送らずエラーにする（エラー文には名前だけを入れ、値は入れない）。
+// path に元からある同名のクエリは宣言済みパラメータの値で上書きする。一方、deepObject と
+// explode=true の object はクエリ名が呼び出し側の入力（プロパティ名）で決まるため、path に
+// 固定された値や他の宣言済みパラメータを上書きできてはいけない。衝突したらリクエストを送らず
+// エラーにする（エラー文には名前だけを入れ、値は入れない）。
 func (e extractParameter) buildQuery(q url.Values, input map[string]any) error {
 	fixed := make(map[string]bool, len(q))
 	for k := range q {
@@ -243,7 +245,7 @@ func (e extractParameter) buildQuery(q url.Values, input map[string]any) error {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			// 自分のパラメータ名はクエリとして送らないので、同名のプロパティは衝突ではない。
+			// object のパラメータ名そのものはクエリとして送らないので、自分と同名は衝突ではない。
 			owner, used := taken[k]
 			if fixed[k] || (used && owner != p.name) {
 				return fmt.Errorf(
