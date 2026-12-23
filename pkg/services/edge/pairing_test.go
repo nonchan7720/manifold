@@ -89,6 +89,36 @@ func TestPairingService_ExchangeCode_SingleUse(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidCode)
 }
 
+// 同じコードの交換が同時に来ても、token を受け取れるのは 1 つだけ。
+func TestPairingService_ExchangeCode_SingleUseUnderConcurrency(t *testing.T) {
+	s := newTestPairingService(t)
+	code, err := s.IssueCode(t.Context(), "user-1")
+	require.NoError(t, err)
+
+	const attempts = 20
+	errs := make([]error, attempts)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range attempts {
+		wg.Go(func() {
+			<-start
+			_, errs[i] = s.ExchangeCode(t.Context(), code, "")
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	issued := 0
+	for _, err := range errs {
+		if err == nil {
+			issued++
+			continue
+		}
+		require.ErrorIs(t, err, ErrInvalidCode)
+	}
+	require.Equal(t, 1, issued)
+}
+
 func TestPairingService_ExchangeCode_WithValidExistingToken_AppendsBinding(t *testing.T) {
 	s := newTestPairingService(t)
 	firstCode, err := s.IssueCode(t.Context(), domainedge.IdentityKey("oauth:user-a"))
