@@ -517,7 +517,7 @@ func (c *MCPBackendClient) ReadResource(
 	return callBackendWithCapability(c, ctx, "mcpsrv/MCPBackendClient/ReadResource", params,
 		backendSupportsResources, (*mcp.ClientSession).ReadResource,
 		nil, mcp.ResourceNotFoundError(params.URI),
-		attribute.String("resource-uri", params.URI))
+		attribute.String("resource-uri", resourceURIForLog(params.URI)))
 }
 
 // backendSupportsPrompts は session のバックエンドが prompts capability を
