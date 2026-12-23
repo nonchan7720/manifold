@@ -30,6 +30,29 @@ func NewClient(_ context.Context) (*Client, error) {
 
 // Set はキーに値をTTL付きで保存する。
 func (c *Client) Set(_ context.Context, key string, value any, expiration time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data[key] = newEntry(value, expiration)
+	return nil
+}
+
+// SetIfAbsent はキーが存在しないか期限切れのときだけ、値をTTL付きで保存する。
+func (c *Client) SetIfAbsent(
+	_ context.Context,
+	key string,
+	value any,
+	expiration time.Duration,
+) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.data[key]; ok && !time.Now().After(e.expiresAt) {
+		return false, nil
+	}
+	c.data[key] = newEntry(value, expiration)
+	return true, nil
+}
+
+func newEntry(value any, expiration time.Duration) entry {
 	var strValue string
 	switch v := value.(type) {
 	case string:
@@ -39,11 +62,7 @@ func (c *Client) Set(_ context.Context, key string, value any, expiration time.D
 	default:
 		strValue = fmt.Sprintf("%v", v)
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.data[key] = entry{value: strValue, expiresAt: time.Now().Add(expiration)}
-	return nil
+	return entry{value: strValue, expiresAt: time.Now().Add(expiration)}
 }
 
 // Get はキーに対応する値を返す。キーが存在しないか期限切れの場合はエラーを返す。

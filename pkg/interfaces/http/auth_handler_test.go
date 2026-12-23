@@ -753,6 +753,16 @@ func (m *mockStore) Set(_ context.Context, key string, value any, _ time.Duratio
 	return nil
 }
 
+func (m *mockStore) SetIfAbsent(
+	ctx context.Context, key string, value any, expiration time.Duration,
+) (bool, error) {
+	if _, err := m.Get(ctx, key); err == nil {
+		return false, nil
+	}
+	err := m.Set(ctx, key, value, expiration)
+	return err == nil, err
+}
+
 // Get はキー不存在を store.ErrNotFound をラップして返す。実装（memory / sqlite）と
 // 同じ契約にしておかないと、呼び出し側の errors.Is による分岐をテストで検証できない。
 func (m *mockStore) Get(_ context.Context, key string) (string, error) {
@@ -1285,6 +1295,11 @@ func upstreamAuthQuery(t *testing.T, rw *httptest.ResponseRecorder) url.Values {
 	require.NoError(t, err)
 	return loc.Query()
 }
+
+// hashedSecretKeyPrefix は secretStoreKey（store.SecretKey）のキーの先頭。ストアに永続化される
+// 形式なので、実装の定数を参照せずリテラルで固定する（変わればアップグレードで既存の
+// セッションとリフレッシュトークンが読めなくなる）。
+const hashedSecretKeyPrefix = "sha256/"
 
 // storedAuthSession は store に保存された唯一の認証セッションを返す。
 func storedAuthSession(t *testing.T, st *mockStore) AuthSession {
