@@ -241,7 +241,7 @@ func (h *AuthHandler) OauthProtectedResource(
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	mcpServerURL := u.JoinPath("/mcp", srv.Name).String()
+	mcpServerURL := u.JoinPath("/mcp", url.PathEscape(srv.Name)).String()
 	metadata := map[string]any{
 		"bearer_methods_supported": []string{"header"},
 		"resource":                 mcpServerURL,
