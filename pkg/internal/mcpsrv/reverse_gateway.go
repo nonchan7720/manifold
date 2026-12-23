@@ -270,7 +270,9 @@ func (g *ReverseGateway) HandleAppUp(
 	for _, binding := range bindings {
 		previous, hadPrevious := g.registry.Bind(ctx, binding, connected)
 		if hadPrevious {
-			closeSessionHandle(previous)
+			// セッションの Close は実行中の呼び出しが終わるのを待つ。ここで待つと、置き換えた
+			// 古いタブの遅い呼び出しが終わるまで、新しいタブの次の app.up を処理できない。
+			go closeDisplacedSession(context.WithoutCancel(ctx), origin, previous)
 		}
 	}
 
@@ -528,6 +530,19 @@ func dropReservedSessionTools(ctx context.Context, origin string, tools []*mcp.T
 		out = append(out, tool)
 	}
 	return out
+}
+
+// closeDisplacedSession は、新しいタブに置き換えられたセッションを閉じる。HTTP ハンドラの外で
+// 動くので、panic でプロセスを落とさない。
+func closeDisplacedSession(ctx context.Context, origin string, handle any) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.ErrorContext(ctx, "closing a displaced reverse session panicked",
+				slog.String("origin", origin), slog.Any("panic", r),
+				slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	closeSessionHandle(handle)
 }
 
 func closeSessionHandle(handle any) {
