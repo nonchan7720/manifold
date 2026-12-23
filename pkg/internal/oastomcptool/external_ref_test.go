@@ -294,6 +294,39 @@ func TestLoadOpenAPI3Spec_LocalSpec_DiscriminatorMappingWithRemoteRef(t *testing
 	require.NoError(t, err)
 }
 
+// ローカルの文書が直接参照するオリジンは、参照の解決順に関係なく制限しない。リモートの文書が
+// 先に同じオリジンを参照しても読める。
+func TestLoadOpenAPI3Spec_LocalSpec_ReferencedOriginAllowedInAnyOrder(t *testing.T) {
+	t.Setenv("TEST", "true")
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(refTargetDoc))
+	}))
+	t.Cleanup(internal.Close)
+	refInternal := []byte(fmt.Sprintf(
+		"components: {schemas: {Secret: {$ref: %q}}}",
+		internal.URL+"/x.yaml#/components/schemas/Secret",
+	))
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(refInternal)
+	}))
+	t.Cleanup(remote.Close)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.yaml"), refInternal, 0o600))
+
+	remoteRef := remote.URL + "/a.yaml#/components/schemas/Secret"
+	localRef := "./b.yaml#/components/schemas/Secret"
+	for _, refs := range [][2]string{{remoteRef, localRef}, {localRef, remoteRef}} {
+		raw := specWithRef(refs[0]) + fmt.Sprintf(`components:
+  schemas:
+    A: {$ref: %q}
+    B: {$ref: %q}
+`, refs[0], refs[1])
+		got, err := loadedLeakDescription(t, filepath.Join(dir, "openapi.yaml"), []byte(raw))
+		require.NoError(t, err)
+		require.Equal(t, "RESOLVED-FROM-REF", got)
+	}
+}
+
 func TestSameOrigin(t *testing.T) {
 	tests := []struct {
 		a, b string
