@@ -195,7 +195,7 @@ prompts:
         content: "Summarize the pet {{.petId}}.{{if .tone}} Tone: {{.tone}}.{{end}}"
 ```
 
-`content` is a Go [`text/template`](https://pkg.go.dev/text/template) that refers to the arguments by name (`{{index . "pet-id"}}` for names that contain `-`). A missing required argument is rejected with an invalid-params error, and an omitted optional argument expands to an empty string. Rendered messages that exceed 4 MiB in total are an error. `authz` applies to these prompts with the same decisions as tools (see [Decision contract](authorization.md#decision-contract)); `tools.include` / `exclude` / `overrides` do not.
+`content` is a Go [`text/template`](https://pkg.go.dev/text/template) that refers to the arguments by name (`{{index . "pet-id"}}` for names that contain `-`). A missing required argument is rejected with an invalid-params error, and an omitted optional argument expands to an empty string. Rendered messages that exceed 4 MiB in total are an error. A document from `url` cannot use `range`, `template`, or `block`, or the functions `print`, `printf`, `println`, `html`, `js`, `urlquery`, and `call`, because they would let one `prompts/get` use up the CPU or memory. `authz` applies to these prompts with the same decisions as tools (see [Decision contract](authorization.md#decision-contract)); `tools.include` / `exclude` / `overrides` do not.
 
 ## Refreshing the spec periodically (`gateway.specRefresh`)
 

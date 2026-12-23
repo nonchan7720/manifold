@@ -25,7 +25,7 @@ func httpClientRoundTripper(
 		googleSource = client.NewGoogleTokenSource(googleSA)
 	}
 	return newHTTPClientRoundTripper(
-		client.Transport(),
+		client.NewResponseLimitRoundTripper(client.Transport(), false),
 		registry,
 		googleSource,
 		allowedURLs,

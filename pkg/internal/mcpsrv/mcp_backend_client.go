@@ -654,7 +654,8 @@ func (c *MCPBackendClient) buildTransport(ctx context.Context) (_ mcp.Transport,
 			Endpoint: c.cfg.URL,
 			HTTPClient: &http.Client{
 				Transport: newHTTPClientRoundTripper(
-					base,
+					// SSE は StreamableClientTransport がイベントごとに制限する
+					client.NewResponseLimitRoundTripper(base, true),
 					registry,
 					googleSource,
 					[]string{c.cfg.URL},

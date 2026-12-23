@@ -60,6 +60,9 @@ func sanitize_path_parameter_value(param_value any, param_name string) (string, 
 	return url.PathEscape(value_str), nil
 }
 
+// maxSpecSize は、http(s) で取得する spec と外部 $ref の文書の、1 つの最大バイト数。
+const maxSpecSize = 50 << 20
+
 // FetchSpecBytes fetches spec bytes from a file path, an http(s) URL, or a
 // configmap://<namespace>/<name>/<key> reference to a Kubernetes ConfigMap's data.
 func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error) {
@@ -67,12 +70,12 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	if strings.HasPrefix(specPath, "http://") || strings.HasPrefix(specPath, "https://") {
-		client := client.HTTPClient()
+		specClient := client.HTTPClient()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, specPath, nil)
 		if err != nil {
 			return nil, err
 		}
-		r, err := client.Do(req)
+		r, err := specClient.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -80,7 +83,8 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 		if r.StatusCode >= 400 {
 			return nil, fmt.Errorf("HTTP error: %d %s", r.StatusCode, r.Status)
 		}
-		return readBody(r, maxSpecSize)
+		client.LimitResponseBody(r, maxSpecSize)
+		return io.ReadAll(r.Body)
 	}
 	if strings.HasPrefix(specPath, configMapSpecPrefix) {
 		return fetchConfigMapSpecBytes(ctx, specPath)
@@ -174,7 +178,7 @@ func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	// 読み切るのは kin-openapi なので、上限はボディに掛けておく
-	resp.Body = http.MaxBytesReader(nil, resp.Body, maxSpecSize)
+	client.LimitResponseBody(resp, maxSpecSize)
 	return resp, nil
 }
 
@@ -2720,7 +2724,7 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		defer response.Body.Close() //nolint: errcheck
 
-		respBody, err := readBody(response, maxUpstreamResponseSize)
+		respBody, err := io.ReadAll(response.Body)
 		if err != nil {
 			return nil, "", fmt.Errorf("error reading response: %w", err)
 		}

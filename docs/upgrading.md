@@ -77,10 +77,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - Even when `spec` is a file or `configmap://`, an `http(s)` document it references can no longer reference a local file, or a loopback or link-local address on another origin. Files and origins referenced directly by the `spec` or by local documents are still read.
 - Servers started from `tools.file` (a generated catalog) are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
 
-**Responses received from upstreams now have a size limit.** In 1.32.x and earlier, the response of an OpenAPI / Swagger upstream and a spec fetched over `http(s)` were read into memory whatever their size. Exceeding one of the following limits is now an error (a compressed response is measured after decompression).
+**Responses received from upstreams now have a size limit.** In 1.32.x and earlier, the response of a backend and a spec fetched over `http(s)` were read into memory whatever their size. Exceeding one of the following limits is now an error (a compressed response is measured after decompression).
 
-- The upstream response to a tool call: 100 MiB. If a tool returns files larger than this, those calls fail.
+- A response of a backend (an OpenAPI / Swagger upstream, an MCP `http` backend, or an A2A agent): 100 MiB each. If a tool returns files larger than this, those calls fail.
 - A spec fetched over `http(s)`, and each document referenced by an external `$ref`: 50 MiB each.
+- A document from `prompts.url` can no longer use `range`, `template`, `block`, or functions such as `printf` in its templates ([list](openapi.md#prompts-for-an-openapi-backend-prompts)). If it does, `prompts/list` and `prompts/get` of that server return an error. `prompts.file` is not affected.
 - Fetching `prompts.url` is cut off after `callTimeout` (default `10s`), and the messages returned by `prompts/get` are limited to 4 MiB in total. If the fetch used to take 10 seconds or more, raise `callTimeout`.
 - No config file or persisted data change. **Rolling back** removes the limits.
 

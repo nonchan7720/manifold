@@ -199,7 +199,7 @@ prompts:
         content: "Summarize the pet {{.petId}}.{{if .tone}} Tone: {{.tone}}.{{end}}"
 ```
 
-`content` は Go の [`text/template`](https://pkg.go.dev/text/template) で、引数を名前で参照します（`-` を含む名前は `{{index . "pet-id"}}`）。必須引数が無い場合は invalid params エラーになり、省略された任意引数は空文字列に展開されます。展開したメッセージの合計が 4 MiB を超えるとエラーになります。`authz` はツールと同じ判定でこれらの prompts にも掛かります（[input / data の契約](authorization_ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。
+`content` は Go の [`text/template`](https://pkg.go.dev/text/template) で、引数を名前で参照します（`-` を含む名前は `{{index . "pet-id"}}`）。必須引数が無い場合は invalid params エラーになり、省略された任意引数は空文字列に展開されます。展開したメッセージの合計が 4 MiB を超えるとエラーになります。`url` のドキュメントでは、`range`・`template`・`block` と、`print`・`printf`・`println`・`html`・`js`・`urlquery`・`call` 関数は使えません（`prompts/get` 1 回で CPU やメモリを使い切れるため）。`authz` はツールと同じ判定でこれらの prompts にも掛かります（[input / data の契約](authorization_ja.md#input--data-の契約) 参照）。`tools.include` / `exclude` / `overrides` は適用されません。
 
 ## spec の定期的な再取得（`gateway.specRefresh`）
 

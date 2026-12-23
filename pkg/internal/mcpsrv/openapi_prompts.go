@@ -273,7 +273,14 @@ func (s *urlPromptSource) prompts(ctx context.Context) (_ *promptSet, rErr error
 	if len(raw) > maxPromptDocumentSize {
 		return nil, fmt.Errorf("fetch prompts: document exceeds %d bytes", maxPromptDocumentSize)
 	}
-	return parsePromptDocument(raw)
+	set, err := parsePromptDocument(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.restrictTemplates(); err != nil {
+		return nil, err
+	}
+	return set, nil
 }
 
 // newOpenAPIPromptsMiddleware は OpenAPI モードのサーバー向けに、prompts/list・
