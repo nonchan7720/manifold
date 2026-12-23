@@ -49,7 +49,7 @@ func redactQuery(rawQuery string, depth int) (_ string, masked bool) {
 		return redactedValue, true
 	}
 	for k, vs := range values {
-		if _, ok := sensitiveQueryParams[strings.ToLower(k)]; ok {
+		if isSensitiveQueryParam(k) {
 			values[k] = []string{redactedValue}
 			masked = true
 			continue
