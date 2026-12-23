@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.32.1](https://github.com/nonchan7720/manifold/compare/v1.32.0...v1.32.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#608](https://github.com/nonchan7720/manifold/issues/608)) ([86ee7fd](https://github.com/nonchan7720/manifold/commit/86ee7fd4611b8f079b4bd6ad4366611b24499de1))
+* **openapi:** query パラメータを style / explode に従って送る ([#611](https://github.com/nonchan7720/manifold/issues/611)) ([f699896](https://github.com/nonchan7720/manifold/commit/f6998960cf3492a66bc964bfff9e200b33ffda2a))
+* **openapi:** 大きな整数の引数を指数表記や丸めた値で送らない ([#614](https://github.com/nonchan7720/manifold/issues/614)) ([7002824](https://github.com/nonchan7720/manifold/commit/700282434d79c770a1df9a44fd01d8fffb5f4cf5))
+
+
+### Miscellaneous
+
+* **deps:** update aws-actions/configure-aws-credentials action to v6.3.3 ([#597](https://github.com/nonchan7720/manifold/issues/597)) ([089e221](https://github.com/nonchan7720/manifold/commit/089e22131abf5a2cbf3b7a7e0b8801b641677748))
+* **deps:** update jdx/mise-action action to v5.6.2 ([#612](https://github.com/nonchan7720/manifold/issues/612)) ([731a9f1](https://github.com/nonchan7720/manifold/commit/731a9f1b1f55df8fcc6400f65479fc0eb5f7a5ae))
+
 ## [1.32.0](https://github.com/nonchan7720/manifold/compare/v1.31.0...v1.32.0) (2026-12-22)
 
 
