@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nonchan7720/manifold/pkg/util"
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
 )
@@ -74,6 +76,8 @@ var numericHostPattern = regexp.MustCompile(`(?:^|\.)(?:[0-9]+|0[xX][0-9a-fA-F]*
 // 名前はゲートウェイ側で解決して検査する。解決できない名前は通す: 外部の名前を引けるのが
 // プロキシだけという構成があり、拒否するとその環境ではどこへも届かなくなる。実際の接続先は
 // プロキシが解決するので、名前の検査は（DNS が変わる場合も含めて）完全ではない。
+// 応答を遅らせて検査を外すこともできるが、拒否しても、検査のときだけ公開アドレスを返す方法が
+// 残るので守りは増えない。内部アドレスの最終的な拒否はプロキシ側に委ねる。
 func (t *proxyAwareTransport) checkTarget(ctx context.Context, host string) error {
 	// net/http は ASCII でないホストを IDNA で変換してから送る（全角の数字は ASCII の
 	// 数字になる）。同じ変換をしてから検査する。
@@ -104,7 +108,16 @@ func (t *proxyAwareTransport) checkTarget(ctx context.Context, host string) erro
 	defer cancel()
 	addrs, err := t.lookup(lookupCtx, host)
 	if err != nil {
-		return ctx.Err()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.InfoContext(
+			ctx,
+			"proxied target could not be resolved; passing it to the proxy unchecked",
+			slog.String("host", util.SanitizeLog(host)),
+			slog.Any("error", err),
+		)
+		return nil
 	}
 	for _, addr := range addrs {
 		if err := t.policy.check(addr.IP); err != nil {

@@ -95,7 +95,7 @@ When a URL is passed to a file input field of an OpenAPI/Swagger tool (or to an 
   - loopback, link-local (including cloud metadata endpoints such as `169.254.169.254`), unspecified, `0.0.0.0/8`, multicast and broadcast addresses are **always** refused;
   - private ranges (RFC 1918, `100.64.0.0/10`, `fc00::/7`) are refused by default, but allowed when the `SKIP_SECURE_CLIENT=true` environment variable is set. The official Docker image sets it, because inside Kubernetes signed URLs routinely point at in-cluster services (ClusterIP) and the ranges cannot practically be enumerated;
   - `deniedCIDRs` are refused regardless of `SKIP_SECURE_CLIENT`.
-  - When `HTTP_PROXY` / `HTTPS_PROXY` applies, the host of the URL is checked by the same rules before it is handed to the proxy. A name the gateway's DNS cannot resolve is let through, and the proxy resolves the address it actually connects to, so have the proxy refuse internal addresses as well.
+  - When `HTTP_PROXY` / `HTTPS_PROXY` applies, the host of the URL is checked by the same rules before it is handed to the proxy. A name the gateway's DNS cannot resolve (including no answer within 2 seconds) is let through, and the proxy resolves the address it actually connects to, so have the proxy refuse internal addresses as well.
 - **Host**: `allowedHosts` (allowlist) and `deniedHosts` (denylist), checked before the request and on every redirect hop.
 
 `SKIP_SECURE_CLIENT` also lifts every IP check for operator-configured upstream URLs (OAuth token/discovery endpoints). It never affects CIMD `client_id` URLs, which keep the full private-range block.
