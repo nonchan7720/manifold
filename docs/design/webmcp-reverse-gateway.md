@@ -150,7 +150,7 @@ sequenceDiagram
 - An edge token can hold multiple **(profile, value)** bindings. Servers sharing the same profile need only one pairing
 - Using a server with a different profile for the first time triggers an additional pairing via the not-paired error flow
 - Edge tokens: long-lived, sliding TTL. Managed in the existing store (Redis / SQLite)
-- Revoking an edge token: logging out in the extension deletes the stored token, drops the connection, and revokes the token with `POST /edge/unpair {token}` (holding the token is the authority to revoke it, and an unknown token also gets `204`). The token of a live connection is re-checked every minute, and the connection is closed with close(4401) once it is revoked. The same happens when an operator deletes the store keys starting with `sha256/edge:token:` (this revokes every token; a key does not tell which user it belongs to)
+- Revoking an edge token: logging out in the extension deletes the stored token, drops the connection, and revokes the token with `POST /edge/unpair {token}` (holding the token is the authority to revoke it, and an unknown token also gets `204`). The token of a live connection is re-checked every minute, and the connection is closed with close(4401) once it is revoked. The same happens when an operator deletes the store keys. To revoke every token, make sure no pod on 1.32.x or earlier is left, then delete the keys starting with `edge:token:` first and those starting with `sha256/edge:token:` second (an `edge:token:` key left behind is copied to the latter on the next authentication, which revives the token). A key does not tell which user it belongs to
 - Codes: short-lived (5 min), single-use, rate-limited
 
 #### type: static (single user)
