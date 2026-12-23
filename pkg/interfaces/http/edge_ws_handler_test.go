@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -448,4 +449,50 @@ func staticEdgeConfigForWS() config.EdgeConfig {
 		Auth:    config.EdgeAuthPairing,
 		Pairing: config.PairingConfig{Type: config.PairingTypeStatic},
 	}
+}
+
+// /edge/ws は拡張専用。Web ページからの接続は、WebSocket に切り替える前に拒否する
+// （WebSocket は CORS の対象外なので、サーバーが Origin を見ないと任意のサイトから届く）。
+func TestEdgeWSHandler_WebPageOrigin_Forbidden(t *testing.T) {
+	handler, _ := newTestEdgeWSHandler(t, staticEdgeConfigForWS())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, origin := range []string{"https://evil.example", "http://localhost:3000"} {
+		_, resp, err := websocket.Dial(ctx, wsURL(server), &websocket.DialOptions{
+			HTTPHeader: http.Header{"Origin": []string{origin}},
+		})
+		require.Error(t, err, origin)
+		require.NotNil(t, resp, origin)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, origin)
+		_ = resp.Body.Close()
+	}
+}
+
+// 拡張の Origin（chrome-extension://）からは、これまでどおり接続して認証できる。
+func TestEdgeWSHandler_ExtensionOrigin_Accepted(t *testing.T) {
+	handler, pairing := newTestEdgeWSHandler(t, staticEdgeConfigForWS())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL(server), &websocket.DialOptions{ //nolint:bodyclose
+		HTTPHeader: http.Header{
+			"Origin": []string{"chrome-extension://abcdefghijklmnopabcdefghijklmnop"},
+		},
+	})
+	require.NoError(t, err)
+	defer conn.CloseNow()
+
+	token := issueEdgeToken(t, pairing)
+	require.NoError(
+		t,
+		wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameAuth, Token: token}),
+	)
+	var ready mcpsrv.EdgeEnvelope
+	require.NoError(t, wsjson.Read(ctx, conn, &ready))
+	require.Equal(t, mcpsrv.EdgeFrameReady, ready.Type)
 }

@@ -22,6 +22,12 @@
 - `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、次のどちらかにしてください。1 つは、`oauth2`（`clientID`・`clientSecret`・`authURL`・`tokenURL`。`clientID` が CIMD の URL なら `clientSecret` は省略できます）を明示する方法です。この場合、`clientRegistration` と `cimdClientID` は `oauth2` と併用すると設定の検証で失敗するので、削除してください。もう 1 つは、`headers` からキーを外して自動検出を続ける方法です。この場合、`clientRegistration` と `cimdClientID` は残して構いません。
 - ほかの構成では設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
 
+**WebMCP reverse gateway が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`/edge/ws`・`/edge/pair` と、`edge.pairing.type: static` の reverse サーバーの `/mcp/{name}` が `Origin` を確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、ローカルのゲートウェイでペアリングコードを発行して edge token を取得し、タブになりすましたり、接続中のタブのツールを呼んだりできました。今後、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求に `403 forbidden_origin` を返します。あわせて、全エンドポイントの応答から `Access-Control-Allow-Credentials: true` を外します（`Access-Control-Allow-Origin: *` と併用しても、ブラウザは資格情報付きの応答を読ませないため、もともと効いていませんでした）。
+
+- `Origin` を送らないクライアント（Claude Code などの MCP クライアント、CLI、Node の `fetch`）と、同梱のブラウザ拡張（`chrome-extension://`）は影響を受けません。
+- ブラウザのページから static の reverse サーバーへ直接つなぐクライアント（MCP Inspector の直接接続など）は使えなくなります。プロキシ経由で接続するか、`Origin` を送らないクライアントを使ってください。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり要求を受け付けます。**ロールバック**すると従来の挙動に戻ります。
+
 ## 1.30.x 以前からのアップグレード
 
 **`oauth2` は、呼び出し元のトークンを設定したホストにだけ送るようになります。** 1.30.x 以前は、`oauth2` のサーバー（MCP `http`・OpenAPI・prompts）が、別ホストへのリダイレクトを含むすべてのリクエストに `Authorization: Bearer <呼び出し元のトークン>` を付けていました。今後は、サーバーに設定した URL（`url` / `baseURL`）のホストにだけ付け、それ以外のホストへのリクエストからは `Authorization` を外します（`forwardCallerToken` と同じ規則です）。`https://` で設定したホストへの平文 `http://` のホップにも付けません。あわせて、全件一覧（`/mcp/list?tools=true`）では、呼び出し元のトークンが要る `tokenExchange` のサーバーも `authRequired: true` として返します。

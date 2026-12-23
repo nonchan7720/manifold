@@ -23,7 +23,8 @@ func TestCorsMiddleware_OPTIONS(t *testing.T) {
 	require.Equal(t, "*", rw.Header().Get("Access-Control-Allow-Origin"))
 	require.Equal(t, "*", rw.Header().Get("Access-Control-Allow-Methods"))
 	require.Equal(t, "*", rw.Header().Get("Access-Control-Allow-Headers"))
-	require.Equal(t, "true", rw.Header().Get("Access-Control-Allow-Credentials"))
+	// ワイルドカードの Origin と Allow-Credentials は併用しない。
+	require.Empty(t, rw.Header().Get("Access-Control-Allow-Credentials"))
 }
 
 func TestCorsMiddleware_GET(t *testing.T) {
@@ -41,7 +42,8 @@ func TestCorsMiddleware_GET(t *testing.T) {
 	require.True(t, called)
 	require.Equal(t, http.StatusOK, rw.Code)
 	require.Equal(t, "*", rw.Header().Get("Access-Control-Allow-Origin"))
-	require.Equal(t, "true", rw.Header().Get("Access-Control-Allow-Credentials"))
+	// ワイルドカードの Origin と Allow-Credentials は併用しない。
+	require.Empty(t, rw.Header().Get("Access-Control-Allow-Credentials"))
 }
 
 func TestCorsMiddleware_POST(t *testing.T) {
