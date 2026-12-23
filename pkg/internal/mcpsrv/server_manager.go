@@ -610,7 +610,7 @@ func newResourceLink(
 	if err != nil {
 		return nil, err
 	}
-	// URI には ID を使う。url は署名付き URL のことがあり、ガードレールへ渡すと漏れる。
+	// URI には、検査に必要な ID だけを使う（url は署名付き URL のことがある）。
 	recordUploadedFile(ctx, guardrail.File{
 		URI: id, MIMEType: contentType, Data: storage.StoredContent(data),
 	})
