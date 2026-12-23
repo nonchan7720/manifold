@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -153,11 +154,15 @@ func authzHandleToolCall(
 	return next(ctx, method, req)
 }
 
+// nestedUserinfo は、"https://proxy/https://user:pass@host/" のように、パスの中の URL が持つ
+// userinfo に一致する。
+var nestedUserinfo = regexp.MustCompile(`/[^/@]*:[^/@]*@`)
+
 // resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体を伏せた文字列を返す。
 // リソースの URI はバックエンドが決めるので、署名付き URL の署名や API キーが、どの名前の
 // パラメータに入るかを列挙できない。
 func resourceURIForLog(uri string) string {
-	redacted := util.RedactURL(uri)
+	redacted := nestedUserinfo.ReplaceAllString(util.RedactURL(uri), "/REDACTED@")
 	if loc := queryDelimiter.FindStringIndex(redacted); loc != nil {
 		return redacted[:loc[1]] + "REDACTED"
 	}

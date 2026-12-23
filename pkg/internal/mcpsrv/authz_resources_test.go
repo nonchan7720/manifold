@@ -188,6 +188,7 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 		"https://files.example.com/r.csv?X-Amz-Signature=SECRET&sig=SECRET",
 		"https://files.example.com/r.csv#key=SECRET",
 		"https://files.example.com/r.csv%3Ftoken=SECRET",
+		"https://proxy.example/https://user:SECRET@files.example.com/r.csv",
 	} {
 		d := &fakeDecider{allowResult: false}
 		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
@@ -306,6 +307,9 @@ func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
 		"file:///public/.. /secrets/x",
 		"file:///public/..%00/x",
 		"https://a.example/public/..%3Fx",
+		"fs://read?path=public/..&y=1",
+		"fs://read?dir=public&file=../secrets/x",
+		"fs://read?path=public/..%26y%3D1",
 		"\x00file:///public/x",
 		"file:///public/%" + strings.Repeat("25", 1<<20) + "2e/x",
 		// エンコードの文字自体をエンコードした多重は、戻し切らずに拒否する。
