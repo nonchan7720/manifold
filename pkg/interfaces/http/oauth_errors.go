@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 
 	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	"golang.org/x/oauth2"
@@ -58,11 +59,16 @@ func writeRefreshError(w http.ResponseWriter, err error) {
 	writeTokenError(w, http.StatusBadGateway, oauthErrServerError, "upstream refresh failed")
 }
 
+// upstreamErrorCode は、OAuth のエラーコードの形（unauthorized_client、独自の token_expired など）に
+// 一致する。API ゲートウェイが返す {"error": "Not Found"} のような文言には一致しない。
+var upstreamErrorCode = regexp.MustCompile(`^[a-z0-9_]+$`)
+
 // refreshRejected は、err が一時的な障害ではなく、上流の認可サーバーによる拒否かを返す。
 //
 // 独自のコードを返す（GitHub の bad_refresh_token など）、200 でエラーを返す、コードを付けない認可
-// サーバーもあるので、invalid_grant だけを拒否とはみなさない。それ以外のステータスは、上流の手前に
-// いるプロキシや WAF も返すので、認可サーバーのコードがあるときだけ拒否とみなす。
+// サーバーもあるので、invalid_grant だけを拒否とはみなさない。それ以外の 4xx は、上流の手前に
+// いるプロキシや WAF も返すので、認可サーバーのコード（upstreamErrorCode）があるときだけ拒否と
+// みなす。拒否を障害と取り違えると、クライアントは使えないトークンで再試行を続けてしまう。
 //
 // invalid_client も拒否に含める。リフレッシュはログイン時に保存したクライアントの資格情報で行うので、
 // 資格情報が変わったあとは、ログインし直すまで成功しない。
@@ -77,11 +83,15 @@ func refreshRejected(err error) bool {
 	case oauthErrInvalidGrant, oauthErrInvalidClient:
 		return true
 	}
-	switch retrieveErr.Response.StatusCode {
+	switch status := retrieveErr.Response.StatusCode; status {
 	case http.StatusOK, http.StatusBadRequest, http.StatusUnauthorized:
 		return true
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	default:
+		return status < http.StatusInternalServerError &&
+			upstreamErrorCode.MatchString(retrieveErr.ErrorCode)
 	}
-	return false
 }
 
 // authErrorCode は、上流の認可サーバーがコールバックに付けた error を、クライアントへ返す
