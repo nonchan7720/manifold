@@ -372,6 +372,9 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 		return extracted{text: text}, nil
 	}
 	if h.cfg.Extractor == nil || !h.cfg.Extractor.Supports(f.MIMEType) {
+		if f.MustBeReadable() {
+			return extracted{blocked: "the guardrail could not read a text file"}, nil
+		}
 		if h.cfg.AllowUnsupported {
 			slog.WarnContext(ctx, "file guardrail passed an unsupported file unchecked",
 				slog.String("mime_type", f.MIMEType), slog.Int("bytes", len(f.Data)))
