@@ -63,12 +63,24 @@ func (h *redactingHandler) attr(a slog.Attr) slog.Attr {
 	case slog.KindAny:
 		// 伏せる必要が無ければ、エラーの型を保ったまま渡す。
 		if err, ok := a.Value.Any().(error); ok && err != nil {
-			text := err.Error()
-			if redacted := h.redactor.Text(text); redacted != text {
-				a.Value = slog.StringValue(redacted)
+			if text, ok := errorText(err); ok {
+				if redacted := h.redactor.Text(text); redacted != text {
+					a.Value = slog.StringValue(redacted)
+				}
 			}
 		}
 	default:
 	}
 	return a
+}
+
+// errorText は err の文言を返す。中身が nil のポインタなど、Error が panic する値では false を返す。
+// 標準のハンドラはそうした値も記録できるので、そのまま渡す。
+func errorText(err error) (text string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			text, ok = "", false
+		}
+	}()
+	return err.Error(), true
 }
