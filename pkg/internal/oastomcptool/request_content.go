@@ -20,8 +20,8 @@ const (
 // メディアタイプを選ぶ。contentType は送るときの Content-Type。無ければ mt は nil。
 //
 // kind と完全に一致するキーを優先する。3 つの kind のどれとも完全に一致するキーが無いときだけ、
-// パラメータ付き（"application/json; charset=utf-8"）、"+json"（"application/vnd.api+json"）、
-// ワイルドカード（"*/*"。JSON で送る）のキーも読む。
+// パラメータ付き（"application/json; charset=utf-8"）と "+json"（"application/vnd.api+json"）、
+// それも無ければワイルドカード（"*/*"。JSON で送る）のキーを読む。
 func requestContent(
 	content openapi3.Content, kind string,
 ) (contentType string, mt *openapi3.MediaType) {
@@ -31,19 +31,53 @@ func requestContent(
 	if hasPlainRequestContent(content) {
 		return "", nil
 	}
+	var wildcard *openapi3.MediaType
 	for _, key := range slices.Sorted(maps.Keys(content)) {
+		mt := content[key]
 		base, _, err := mime.ParseMediaType(key)
-		if content[key] == nil || err != nil {
+		if mt == nil || err != nil {
+			continue
+		}
+		if base == kind && kind != jsonContentType {
+			return key, mt
+		}
+		if kind != jsonContentType || !acceptsObjectBody(mt) {
 			continue
 		}
 		switch {
-		case base == kind, kind == jsonContentType && strings.HasSuffix(base, "+json"):
-			return key, content[key]
-		case kind == jsonContentType && (base == "*/*" || base == "application/*"):
-			return jsonContentType, content[key]
+		case base == kind, isConcreteJSONSuffix(base):
+			return key, mt
+		case wildcard == nil && slices.Contains(jsonWildcards, base):
+			wildcard = mt
 		}
 	}
+	if wildcard != nil {
+		return jsonContentType, wildcard
+	}
 	return "", nil
+}
+
+// jsonWildcards は、JSON を送ってよいワイルドカード。そのままでは Content-Type にできないので、
+// jsonContentType で送る。
+var jsonWildcards = []string{"*/*", "application/*", "application/*+json"}
+
+// isConcreteJSONSuffix は、base が "+json" の具体的なメディアタイプか（"application/*+json" の
+// ようなワイルドカードではないか）を返す。
+func isConcreteJSONSuffix(base string) bool {
+	return strings.HasSuffix(base, "+json") && !strings.Contains(base, "*")
+}
+
+// acceptsObjectBody は、ボディの最上位がオブジェクトになり得るかを返す。ツールの引数 body は
+// オブジェクトなので、配列のボディ（JSON Patch など）は正しく送れない。
+func acceptsObjectBody(mt *openapi3.MediaType) bool {
+	if mt.Schema == nil || mt.Schema.Value == nil {
+		return true
+	}
+	schema := mt.Schema.Value
+	if len(schema.AllOf) > 0 {
+		schema = mergeAllOf(schema)
+	}
+	return schema.Type == nil || len(*schema.Type) == 0 || schema.Type.Includes("object")
 }
 
 func hasPlainRequestContent(content openapi3.Content) bool {
@@ -69,8 +103,10 @@ func jsonRequestContentTypeSwagger(operation *openapi2.Operation, spec *openapi2
 	if len(consumes) == 0 && spec != nil {
 		consumes = spec.Consumes
 	}
-	if types := jsonMediaTypes(consumes); len(types) > 0 {
-		return types[0]
+	for _, mediaType := range jsonMediaTypes(consumes) {
+		if !strings.Contains(mediaType, "*") {
+			return mediaType
+		}
 	}
 	return jsonContentType
 }
