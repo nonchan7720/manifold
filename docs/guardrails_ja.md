@@ -24,9 +24,9 @@ guardrail:
 Manifold は `{"texts": [...], "input_type": "request" | "response", ...}` を POST し、`additional_provider_specific_params` に `server`・`service`・`method`（`tools/call` または `resources/read`）と、`tools/call` では `tool`、`resources/read` では `uri` を渡します。
 
 - **`pre_call`** は引数を1つの JSON テキストとして送ります。`GUARDRAIL_INTERVENED` なら、書き換えた引数（JSON のオブジェクトである必要があります）でバックエンドを呼びます。
-- **`post_call`** は結果の `text` の Content と埋め込みリソース（`resource`）のテキストをすべて、続けて `structuredContent` があれば JSON として送ります。`GUARDRAIL_INTERVENED` なら書き換えたものを返します。画像・音声・埋め込みリソースの blob は、`files.enabled` が `true` のときだけ送ります（下記）。リソースリンクの先は取得しません。呼び出し元がそれを `resources/read` で読むときに `resource_read` で検査します。
+- **`post_call`** は結果の `text` の Content と埋め込みリソース（`resource`）のテキストをすべて、続けて `structuredContent` があれば JSON として送ります。`GUARDRAIL_INTERVENED` なら書き換えたものを返します。画像・音声・埋め込みリソースの blob は、`files.enabled` が `true` のときだけ送ります（下記）。[`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存してリソースリンクで返すファイルも同じです。それ以外のリソースリンクの先は取得しません。呼び出し元がそれを `resources/read` で読むときに `resource_read` で検査します。
 - **`resource_read`** は `resources/read` の結果の各 content のテキストを送ります（`input_type` は `response`）。`GUARDRAIL_INTERVENED` なら書き換えたものを返します。blob の扱いは `post_call` と同じです。`mode` に明示したときだけ有効で、`mode` を省略したときの既定には含まれません。
-- **`files`**: `files.enabled` が `true` なら、検査する結果に含まれるファイルもガードレールへ送ります。画像（種類が `image/*` のもの、または中身から画像と判定できるもの）は Generic Guardrail API の `images`（base64）で、それ以外は `files`（`[{"uri": ..., "mime_type": ..., "data": <base64>}]`）で送ります。`files` は LiteLLM の仕様に無い Manifold の拡張フィールドなので、これを読まないガードレールはそのファイルを検査しません（未知のフィールドを拒否するガードレールでは呼び出しが失敗し、fail closed になります）。ガードレールはファイルを書き換えられないので、判定は通すか `BLOCKED` かだけです。ガードレールが画像の書き換え（`GUARDRAIL_INTERVENED` で元と異なる `images`。空の配列を含む）を返した場合は、元のファイルを通さずに `blocked by guardrail: the guardrail would rewrite a file, which cannot be rewritten` で拒否します。ファイルの合計が `files.maxBytes` を超える結果は検査できないため、ガードレールを呼ばずに `blocked by guardrail: files exceed the size limit of the guardrail check` で拒否します。
+- **`files`**: `files.enabled` が `true` なら、検査する結果に含まれるファイルもガードレールへ送ります。画像（種類が `image/*` のもの、または中身から画像と判定できるもの）は Generic Guardrail API の `images`（base64）で、それ以外は `files`（`[{"uri": ..., "mime_type": ..., "data": <base64>}]`）で送ります。`files` は LiteLLM の仕様に無い Manifold の拡張フィールドなので、これを読まないガードレールはそのファイルを検査しません（未知のフィールドを拒否するガードレールでは呼び出しが失敗し、fail closed になります）。ガードレールはファイルを書き換えられないので、判定は通すか `BLOCKED` かだけです。ガードレールが画像の書き換え（`GUARDRAIL_INTERVENED` で元と異なる `images`。空の配列を含む）を返した場合は、元のファイルを通さずに `blocked by guardrail: the guardrail would rewrite a file, which cannot be rewritten` で拒否します。ファイルの合計が `files.maxBytes` を超える結果は検査できないため、ガードレールを呼ばずに `blocked by guardrail: files exceed the size limit of the guardrail check` で拒否します。 `storage` に保存したファイルは、保存した後に検査します。`uri` にはダウンロード URL ではなく保存した ID を送ります。拒否した場合、ダウンロード URL は呼び出し元に返しませんが、保存したオブジェクトは残ります。バケットのライフサイクルルールで消してください。
 - **`BLOCKED`** は `blocked by guardrail: <blocked_reason>` で呼び出しを拒否します。`pre_call` ではバックエンドを呼びません。
 - **fail closed**: ガードレールの呼び出しの失敗・200 以外・不正な応答は、`guardrail check failed` で呼び出しを拒否します。理由は呼び出し元に返さず、ログに出します。
 
@@ -80,5 +80,5 @@ guardrail:
 | `headers` | map[string]string | ガードレールへのリクエストに付けるヘッダー |
 | `timeout` | duration          | ガードレールの1回の呼び出しのタイムアウト（デフォルト `5s`） |
 | `mode`    | []string          | `pre_call`・`post_call`・`resource_read` の組み合わせ（デフォルト: `pre_call` と `post_call`） |
-| `files.enabled`  | bool       | 検査する結果に含まれるファイル（画像・音声・リソースの blob）もガードレールへ送る（デフォルト: `false`） |
+| `files.enabled`  | bool       | 検査する結果に含まれるファイル（画像・音声・リソースの blob・`storage` に保存したファイル）もガードレールへ送る（デフォルト: `false`） |
 | `files.maxBytes` | int        | 1回の呼び出しで送るファイルの合計バイト数の上限。超えた呼び出しは拒否する（デフォルト: `8388608`） |

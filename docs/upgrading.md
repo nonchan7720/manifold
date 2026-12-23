@@ -52,6 +52,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - OPA receives more queries: one per resource listing and read.
 - Deployments without `authz` are not affected. No config file or persisted data change. **Rolling update**: pods on 1.32.x keep forwarding without a decision. **Rolling back** returns to the old behavior.
 
+**Files saved to `storage` are now checked by the guardrail.** In 1.32.x and earlier, files were not checked when `storage` was configured, even with `guardrail.files.enabled: true`, because they appear in the result only as a download URL (a resource link). The content of saved files is now sent as well.
+
+- If you use both `storage` and `guardrail.files.enabled` (with `post_call` in `mode`), a tool that returns files totalling more than `guardrail.files.maxBytes` (default 8 MiB) is rejected. If you handle larger files, raise the cap **before upgrading**.
+- No config file or persisted data format change. **Rolling update**: pods on 1.32.x let the files through unchecked. **Rolling back** returns to the old behavior.
+
+**HTML and SVG from `/media/download/{id}` are now downloaded instead of opened in the browser.** HTML returned by the upstream API used to open as a page on the gateway's origin, and its scripts ran. Images (except SVG), audio, video, PDF, and plain text are still displayed. The response body and `Content-Type` are unchanged, so programmatic downloads are not affected.
+
 **An OpenAPI spec fetched over `http(s)` can no longer reference local files through `$ref`.** In 1.32.x and earlier, a `$ref` to `file://` or an absolute path was resolved even in a spec fetched from a URL. If the place serving the spec was tampered with, parts of the gateway's local files (the values of keys named like schema keywords) ended up in a tool's input schema, visible to every client through `tools/list`. A cross-origin `$ref` could also fetch URLs on the internal network.
 
 - When `spec` is a URL and a `$ref` points at a local file, the spec fails to load (the gateway starts with no tools for that server; on a refresh it keeps the existing tools). Serve the referenced document under the same URL, or make `spec` a file path. A `spec` that is a file path or `configmap://` can reference local files as before.

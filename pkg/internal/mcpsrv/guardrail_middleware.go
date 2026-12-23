@@ -41,7 +41,7 @@ type GuardrailOptions struct {
 	// caller.
 	ResourceRead bool
 	// Files also sends the files of a checked result (images, audio, resource
-	// blobs) to the guardrail. Without it they pass through unchecked.
+	// blobs, files saved to the media storage) to the guardrail. Without it they pass through unchecked.
 	Files bool
 	// MaxFileBytes caps the total size of the files of one result. A result
 	// over it cannot be checked and is rejected. Zero means no files fit.
@@ -98,6 +98,9 @@ func guardrailToolsCall(
 		if req, err = guardrailPreCall(ctx, g, gp, req, params); err != nil {
 			return nil, err
 		}
+	}
+	if opts.PostCall && opts.Files {
+		ctx = withUploadedFiles(ctx)
 	}
 	res, err := next(ctx, authzMethodToolsCall, req)
 	if err != nil || !opts.PostCall {
@@ -304,7 +307,8 @@ func (in *guardrailResponseInput) check(
 
 // guardrailPostCall checks result: the text of every TextContent and embedded
 // resource, then StructuredContent (as JSON) when present, and with
-// opts.Files the images, audio and embedded resource blobs. Resource links
+// opts.Files the images, audio and embedded resource blobs, and the files the
+// call saved to the media storage (uploadedFilesFrom). Other resource links
 // are not fetched: the caller reads them with resources/read, which
 // opts.ResourceRead checks.
 func guardrailPostCall(
@@ -346,6 +350,7 @@ func guardrailPostCall(
 			}
 		}
 	}
+	in.files = append(in.files, uploadedFilesFrom(ctx)...)
 	if result.StructuredContent != nil {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
