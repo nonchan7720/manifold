@@ -114,14 +114,8 @@ func generatedSpecSection(ctx context.Context, source *SpecSource) (map[string]a
 }
 
 // WriteGeneratedCatalog encodes g as YAML (2-space indent) to w.
-func WriteGeneratedCatalog(w io.Writer, g *GeneratedCatalog) (rErr error) {
-	enc := yaml.NewEncoder(w, yaml.Indent(2), yaml.IndentSequence(true))
-	defer func() {
-		if err := enc.Close(); rErr == nil {
-			rErr = err
-		}
-	}()
-	return enc.Encode(g)
+func WriteGeneratedCatalog(w io.Writer, g *GeneratedCatalog) error {
+	return encodeCatalogYAML(w, g)
 }
 
 // ReadGeneratedCatalog decodes a generated tools file from r, rejecting an
