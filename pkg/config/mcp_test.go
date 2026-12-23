@@ -1085,7 +1085,14 @@ func TestServer_HasNonOAuth2BackendAuth_StaticAuthorizationHeader(t *testing.T) 
 			want:    true,
 		},
 		{name: "canonical", headers: map[string]string{"Authorization": "Bearer pat"}, want: true},
+		{name: "raw token", headers: map[string]string{"authorization": "pat"}, want: true},
 		{name: "unrelated header", headers: map[string]string{"x-tenant": "acme"}, want: false},
+		{name: "unset variable", headers: map[string]string{"authorization": " "}, want: false},
+		{
+			name:    "scheme with an unset variable",
+			headers: map[string]string{"authorization": "Bearer "},
+			want:    false,
+		},
 		{name: "no headers", want: false},
 	}
 	for _, tt := range tests {
