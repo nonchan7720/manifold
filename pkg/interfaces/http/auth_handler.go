@@ -791,9 +791,14 @@ func (h *AuthHandler) CallbackEndpoint(
 		err = sanitizeStoreErr("auth session not found", err)
 		slog.WarnContext(
 			ctx,
-			"session not found in redis",
+			"failed to look up auth session",
 			slog.String("state_fp", util.Fingerprint(sessionID)),
+			slog.Any("error", err),
 		)
+		if !errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
 		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
@@ -983,10 +988,11 @@ func (h *AuthHandler) TokenEndpoint(
 		err = sanitizeStoreErr("auth code not found", err)
 		slog.WarnContext(
 			ctx,
-			"auth code not found in redis",
+			"failed to look up auth code",
 			slog.String("code_fp", util.Fingerprint(code)),
+			slog.Any("error", err),
 		)
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "invalid or expired code")
+		writeGrantLookupError(w, err, "invalid or expired code")
 		return
 	}
 	var authCodeData AuthCodeData
@@ -1606,11 +1612,11 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		err = sanitizeStoreErr("refresh session not found", err)
 		slog.WarnContext(
 			ctx,
-			"refresh session not found",
+			"failed to look up refresh session",
 			slog.String("refresh_token_fp", util.Fingerprint(refreshToken)),
 			slog.Any("error", err),
 		)
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		writeGrantLookupError(w, err, "")
 		return
 	}
 	rtSessionJSON, err := h.decryptToken(encryptedRTSession)
