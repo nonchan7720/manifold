@@ -206,6 +206,28 @@ ADC は設定ロード時ではなく最初のリクエストで遅延して解�
 
 トークンは設定したバックエンドのホスト（`baseURL`、`http` トランスポートでは `url`。`prompts.url` も対象）にだけ、かつ `https` でのみ送ります（平文の `http` は loopback アドレスのみ許可。loopback 以外の `http://` URL は設定エラー）。リダイレクト先など他のホストへのリクエストは `Authorization` ヘッダーを付けずに転送します。
 
+## Web ページからの要求
+
+`/mcp/<name>` は、既定では Bearer トークンがあることしか確かめません。そのトークンを誰も検証しないサーバーでは、利用者のブラウザが開いた任意のサイトが、適当なトークンを付けるだけで、運用者の資格情報を使うツールを呼べてしまいます。そのため、次のサーバーでは、Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否します。
+
+- MCP の `stdio` バックエンド
+- MCP の `http` バックエンドと A2A エージェントで、`oauth2`（MCP の自動検出を含む）・`tokenExchange`・`forwardCallerToken` のどれも無いもの
+- OpenAPI / Swagger で、`authValue`・`googleServiceAccount`・`headers` のどれかがあるもの
+- `oauth2` も `tokenExchange` も無い A2A エージェントを、`agents` でぶら下げたサーバー
+- static ペアリングの `reverse` サーバー
+
+`auth.jwt` でトークンを検証するサーバーは対象外です。`Origin` を送らないクライアント（Claude Code などの MCP クライアントや CLI）と、ブラウザ拡張の要求も拒否しません。
+
+ブラウザで動く自前のクライアントから呼ぶ場合は、`auth.jwt` を設定するか、そのページの Origin を許可します。
+
+```yaml
+gateway:
+  allowedOrigins:
+    - https://chat.example.com
+```
+
+`"*"` を指定すると、すべての Origin を許可します。ゲートウェイへ届くブラウザで開いたどのサイトからもツールを呼べるようになるので、通常は使わないでください。
+
 ## クライアントの JWT をゲートウェイで検証する（`auth.jwt`）
 
 既定では、ゲートウェイは `/mcp/<name>` のリクエストに Bearer トークンがあることだけを確認し、検証はしません。判断は、トークンを受け取るバックエンドに任せます（どのバックエンドが受け取るかは、[バックエンドが受け取るもの](#バックエンドが受け取るもの)を参照）。`auth.jwt` を設定すると、転送の前にゲートウェイがトークンを検証します。検証は `identities`（`source: jwt`）と同じ実装で、JWKS による署名、`iss`、`aud`、`exp` を確認します（`exp` の無いトークンは拒否）。検証に失敗したトークンには、従来と同じ `WWW-Authenticate: Bearer resource_metadata=...` を付けて `401` を返します。`auth.jwt` の無いサーバーは従来どおり素通しです。JWKS は起動時に取得し（`jwksURL` に到達できないと起動エラー）、以降は検証器がキャッシュ・更新します。`transport: reverse` のサーバーは `identity` で認証するため `auth` は指定できません。トップレベルの [`agents`](a2a-agents_ja.md) のエージェントには `auth` フィールドが無く、そこへ送られるトークンをゲートウェイが検証することはありません。エージェントを `mcpServers.<name>.agents` にぶら下げれば、そのサーバーの `auth.jwt` で検証できます。
