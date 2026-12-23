@@ -1,8 +1,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -748,4 +750,46 @@ func TestMCPServer_OperationOverrides_UnmatchedMetric_NotRecordedWithoutOverride
 
 	// 上書きを設定していないサーバーは系列を作らない。
 	require.Empty(t, gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+}
+
+// 固定の資格情報の送り先を別ホストの spec が決めるときは、最初に採用するのが起動時でも
+// refresh でも警告する。
+func TestWarnUnpinnedCredentialDestination(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	const warning = "baseURL is not set"
+	body := strings.Replace(specWithOperations("ping"),
+		`"paths"`, `"servers":[{"url":"https://api.example.com"}],"paths"`, 1)
+	withKey := func(srv *config.Server) {
+		srv.BaseURL = ""
+		srv.AuthValue = &config.AuthValue{Header: "X-Api-Key", Value: "topsecret"}
+	}
+	for _, tt := range []struct {
+		name      string
+		startup   string
+		configure func(*config.Server)
+		want      int
+	}{
+		{"at startup", body, withKey, 1},
+		{"at the first refresh", "not a spec", withKey, 1},
+		{"without fixed credentials", body, func(srv *config.Server) { srv.BaseURL = "" }, 0},
+		{"with baseURL", body, func(srv *config.Server) {
+			withKey(srv)
+			srv.BaseURL = "https://api.example.com"
+		}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			spec := newSpecTestServer(t, tt.startup)
+			s := newRefreshTestMCPServerWith(t, spec, tt.configure)
+			spec.setBody(body)
+			_, err := s.refreshServer(t.Context(), "api")
+			require.NoError(t, err)
+
+			require.Equal(t, tt.want, strings.Count(buf.String(), warning), buf.String())
+			require.NotContains(t, buf.String(), "topsecret")
+		})
+	}
 }

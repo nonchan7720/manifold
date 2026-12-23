@@ -152,6 +152,11 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		return false, nil
 	}
 
+	if baseURL == "" {
+		// 起動時の取得に失敗していて、これが最初に採用する spec になる。
+		warnUnpinnedCredentialDestination(ctx, name, state.cfg, register.BaseURL())
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	toolInfos := attachTools(state.srv, register, s.mediaUploader)
