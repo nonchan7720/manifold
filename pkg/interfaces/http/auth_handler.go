@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1370,7 +1369,12 @@ func sendProbeRequest(
 	if err != nil {
 		return nil, fmt.Errorf("probe request build failed: %w", err)
 	}
+	guardedHeaders := make([]string, 0, len(headers))
 	for name, value := range headers {
+		// 下で probe の固定値に置き換える 2 つは、リダイレクト先にも必要なので外さない。
+		if !strings.EqualFold(name, "Content-Type") && !strings.EqualFold(name, "Accept") {
+			guardedHeaders = append(guardedHeaders, name)
+		}
 		// 未設定の環境変数で "Bearer" だけになった Authorization は付けない。401 ではなく
 		// 400（RFC 6750 の invalid_request）を返すバックエンドで、検出できなくなる。
 		if strings.EqualFold(name, "Authorization") && !config.HasAuthorizationCredentials(value) {
@@ -1386,7 +1390,7 @@ func sendProbeRequest(
 	}
 	guarded := *c
 	guarded.Transport = client.NewCredentialGuardRoundTripper(
-		c.Transport, []string{url}, slices.Collect(maps.Keys(headers))...,
+		c.Transport, []string{url}, guardedHeaders...,
 	)
 	probeResp, err := guarded.Do(probeReq)
 	if err != nil {
@@ -1411,6 +1415,9 @@ const probeSessionCloseTimeout = 5 * time.Second
 // 場合に、それを閉じる。静的ヘッダーで認証できるバックエンドでは毎回成功し、probe は未認証の
 // 要求からも走るので、閉じないと運用者の資格情報で作ったセッションが溜まる。
 // DELETE に対応しないバックエンドもあるので、失敗は無視する。
+//
+// 呼び出し元が切断しても閉じるように、ctx の取り消しは引き継がない。リダイレクトには従わない
+// （セッション ID を、発行元以外へ送らない）。
 func closeProbeSession(
 	ctx context.Context,
 	c *http.Client,
@@ -1422,7 +1429,7 @@ func closeProbeSession(
 	if sessionID == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeSessionCloseTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeSessionCloseTimeout)
 	defer cancel()
 	// リダイレクトされた場合、セッションはリダイレクト先にある。
 	req, err := http.NewRequestWithContext(
@@ -1433,7 +1440,11 @@ func closeProbeSession(
 	}
 	req.Header = probeReq.Header.Clone()
 	req.Header.Set(sessionHeader, sessionID)
-	resp, err := c.Do(req)
+	noRedirect := *c
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return
 	}

@@ -183,13 +183,19 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	const uri = "https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10"
-	d := &fakeDecider{allowResult: false}
-	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
-	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
-	require.Error(t, err)
-	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
-	require.Contains(t, buf.String(), "files.example.com")
+	for _, uri := range []string{
+		"https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10",
+		"https://files.example.com/r.csv?X-Amz-Signature=SECRET&sig=SECRET",
+		"https://files.example.com/r.csv#key=SECRET",
+		"https://files.example.com/r.csv%3Ftoken=SECRET",
+	} {
+		d := &fakeDecider{allowResult: false}
+		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+		require.Error(t, err)
+		require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	}
+	require.Contains(t, buf.String(), "files.example.com/r.csv")
 	require.NotContains(t, buf.String(), "SECRET")
 }
 
@@ -211,9 +217,10 @@ func TestCanonicalResourceURI(t *testing.T) {
 		"file:///reports/private%25252fsalary.csv": "file:///reports/private/salary.csv",
 		"file:///%73ecrets/x":                      "file:///secrets/x",
 		"file:///%25%37%33ecrets/x":                "file:///secrets/x",
-		"file:///public/a%5Cb":                     `file:///public/a\b`,
+		"file:///public/a%5Cb":                     "file:///public/a/b",
+		`file:///public/a\b`:                       "file:///public/a/b",
 		"file:///My%20Docs/100%25.csv":             "file:///My%20Docs/100%25.csv",
-		"file:///%E3%81%82?q=a%26b":                "file:///%E3%81%82?q=a%26b",
+		"db://t/%E3%81%82?q=a%26b":                 "db://t/%E3%81%82?q=a%26b",
 		"file:///public/%":                         "file:///public/%",
 		"memo:today":                               "memo:today",
 	} {
@@ -225,13 +232,18 @@ func TestCanonicalResourceURI(t *testing.T) {
 
 // エンコードを戻すと許可の外を指す URI は、元の表記が許可されていても読めない。
 func TestAuthzMiddleware_ResourcesRead_PercentEncoded_ChecksCanonicalURI(t *testing.T) {
-	const uri = "file:///invoices/private%2Fsalary"
-	d := &denyingDecider{denied: "resource:file:///invoices/private/salary"}
-	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
-	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
-	require.ErrorContains(t, err, "tool not allowed by policy")
-	require.Equal(t, 2, d.allowCallCount())
-	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	for _, uri := range []string{
+		"file:///invoices/private%2Fsalary",
+		"file:///invoices/private%5Csalary",
+		`file:///invoices/private\salary`,
+	} {
+		d := &denyingDecider{denied: "resource:file:///invoices/private/salary"}
+		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+		require.ErrorContains(t, err, "tool not allowed by policy", uri)
+		require.Equal(t, 2, d.allowCallCount(), uri)
+		require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	}
 }
 
 // denyingDecider は、denied という名前だけを拒否する。
@@ -245,6 +257,43 @@ func (d *denyingDecider) Allow(
 ) (bool, error) {
 	_, err := d.fakeDecider.Allow(ctx, p, t)
 	return t.Name != d.denied, err
+}
+
+func TestResourceURIForLog(t *testing.T) {
+	for uri, want := range map[string]string{
+		"file:///reports/q1.csv":                          "file:///reports/q1.csv",
+		"file:///C:/reports/q1.csv":                       "file:///C:/reports/q1.csv",
+		"memo:today":                                      "memo:today",
+		"https://a.example/r?sig=SECRET#x":                "https://a.example/r?REDACTED",
+		"https://a.example/https://SECRET@h/r.csv":        "https://a.example/https:/REDACTED",
+		"https://a.example/https://u:SEC/RET@h/r":         "https://a.example/https:/REDACTED",
+		"https://a.example/https%3A%2F%2Fu%3ASECRET%40h/": "https://a.example/https%3A%2FREDACTED",
+		"mysql:user:SECRET@h/db":                          "mysql:REDACTED@h/db",
+	} {
+		require.Equal(t, want, resourceURIForLog(uri), uri)
+	}
+}
+
+func TestResourceURIForms(t *testing.T) {
+	for uri, want := range map[string][]string{
+		"file:///r/a.csv":            nil,
+		"file:///r/a.xlsx?.csv":      {"file:///r/a.xlsx"},
+		"FILE:///r/a.xlsx#.csv":      {"FILE:///r/a.xlsx"},
+		"file:///r/a%23b.csv":        nil,
+		"file:///r/c%23%2Fx.txt":     {"file:///r/c%23/x.txt"},
+		"file:///r/c#%2Fx.txt":       {"file:///r/c#/x.txt", "file:///r/c"},
+		"https://a.example/r?q=.csv": nil,
+	} {
+		got, ok := resourceURIForms(uri)
+		require.True(t, ok, uri)
+		require.Equal(t, append([]string{uri}, want...), got, uri)
+	}
+}
+
+func TestAuthzResourceTemplateNames(t *testing.T) {
+	const template = "file:///logs/{name}.log{?tail}"
+	require.Equal(t, []string{"resource:" + template}, authzResourceTemplateNames(template))
+	require.Empty(t, authzResourceTemplateNames("file:///logs/../{name}"))
 }
 
 func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
@@ -265,6 +314,16 @@ func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
 		"file:///public/.\t./secrets/x",
 		"file:///public/.\n./secrets/x",
 		"file:///public/.. ",
+		"file:///public/.%09./secrets/x",
+		"file:///public/.%250A./secrets/x",
+		"file:///public/.%25%30%39./secrets/x",
+		"file:///public/..%20/secrets/x",
+		"file:///public/.. /secrets/x",
+		"file:///public/..%00/x",
+		"https://a.example/public/..%3Fx",
+		"fs://read?path=public/..&y=1",
+		"fs://read?dir=public&file=../secrets/x",
+		"fs://read?path=public/..%26y%3D1",
 		"\x00file:///public/x",
 		"file:///public/%" + strings.Repeat("25", 1<<20) + "2e/x",
 		// エンコードの文字自体をエンコードした多重は、戻し切らずに拒否する。
