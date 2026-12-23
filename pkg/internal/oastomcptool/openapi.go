@@ -294,6 +294,12 @@ type extractParameter struct {
 	// collectionFormats は Swagger 2.x の in: formData 配列の collectionFormat
 	// （sanitized name -> csv / ssv / tsv / pipes / multi）。OpenAPI 3.x では使わない。
 	collectionFormats map[string]string
+	// queryStyles は OpenAPI 3.x の query パラメータの style / explode（sanitized name ->
+	// 既定値を解決済みの直列化方法）。path などの同名パラメータと混ざらないよう query 専用。
+	queryStyles map[string]openapi3.SerializationMethod
+	// queryCollectionFormats は Swagger 2.x の in: query 配列の collectionFormat。formData 用の
+	// collectionFormats とキーが衝突しうるので別に持つ。
+	queryCollectionFormats map[string]string
 }
 
 // sanitizeParamName converts an OpenAPI parameter/property name into one that is
@@ -1206,6 +1212,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		bodyFormParam formParameter
 		isMultipart   = false
 		paramNameMap  = map[string]string{}
+		queryStyles   = map[string]openapi3.SerializationMethod{}
 	)
 
 	for _, paramRef := range operation.Parameters {
@@ -1217,6 +1224,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 			pathParams = append(pathParams, name)
 		case "query":
 			queryParams = append(queryParams, name)
+			queryStyles[name] = queryParamSerialization(p)
 		case "body":
 			bodyParams = append(bodyParams, name)
 		}
@@ -1252,6 +1260,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		bodyFormParam: bodyFormParam,
 		isMultipart:   isMultipart,
 		paramNameMap:  paramNameMap,
+		queryStyles:   queryStyles,
 	}
 }
 
@@ -2458,22 +2467,13 @@ func CreateToolFunction( //nolint: gocyclo
 			}
 		}
 
-		params := map[string]any{}
-		for _, param_name := range extractParameter.queryParams {
-			param_value := input[param_name]
-			if param_value != nil && param_value != "" {
-				original_name := extractParameter.paramNameMap[param_name]
-				params[original_name] = param_value
-			}
-		}
-
 		parsedURL, err := url.Parse(_url)
 		if err != nil {
 			return nil, "", fmt.Errorf("error parsing URL: %w", err)
 		}
 		q := parsedURL.Query()
-		for k, v := range params {
-			q.Set(k, fmt.Sprintf("%v", v))
+		if err := extractParameter.buildQuery(q, input); err != nil {
+			return nil, "", err
 		}
 		parsedURL.RawQuery = q.Encode()
 		finalURL := parsedURL.String()
