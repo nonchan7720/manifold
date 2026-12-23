@@ -96,6 +96,11 @@ func (t *proxyAwareTransport) checkTarget(ctx context.Context, host string) erro
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return t.policy.check(net.IP(addr.AsSlice()))
 	}
+	// 空のラベルを含む名前（"169.254.169.254.." など）は DNS では引けず、「解決できない名前」
+	// として通ってしまう。余分なドットを取り除いて接続するプロキシに備えて拒否する。
+	if strings.Contains("."+host+".", "..") {
+		return fmt.Errorf("invalid host %q: empty label", host)
+	}
 	if numericHostPattern.MatchString(host) {
 		return fmt.Errorf("host %q is not a valid IP address", host)
 	}
