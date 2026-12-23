@@ -20,6 +20,7 @@ func TestURLRedactor(t *testing.T) {
 		"./openapi/SECRETKEY.yaml",
 		"",
 		"configmap://ns/longname/key",
+		"https://esc.example/k/SECRETSHORT", "https://esc.example.com/k/SECRET=KEY",
 	)
 	for _, tt := range []struct{ name, in, want string }{
 		{"backend url", "https://mcp.example.com/s/SECRETKEY/mcp", "https://mcp.example.com/s/REDACTED/mcp"},
@@ -43,6 +44,35 @@ func TestURLRedactor(t *testing.T) {
 			"https://other.example.com/x?token=REDACTED",
 		},
 		{"no url", "plain text", "plain text"},
+		{
+			"well-known url built from the configured path",
+			"https://mcp.example.com/.well-known/oauth-protected-resource/s/SECRETKEY/mcp",
+			"https://mcp.example.com/.well-known/oauth-protected-resource/s/REDACTED/mcp",
+		},
+		{
+			"sibling path", "https://mcp.example.com/s/SECRETKEY/api/items",
+			"https://mcp.example.com/s/REDACTED/api/items",
+		},
+		{
+			"another port and case", "https://MCP.example.com:443/s/SECRETKEY",
+			"https://MCP.example.com:443/s/REDACTED",
+		},
+		{
+			"escaped differently", "https://esc.example.com/k/SECRET%3DKEY/x",
+			"https://esc.example.com/k/REDACTED/x",
+		},
+		{
+			"host that starts with another configured host", "https://esc.example/k/SECRETSHORT",
+			"https://esc.example/k/REDACTED",
+		},
+		{
+			"same segment on another host", "https://other.example.com/s/SECRETKEY",
+			"https://other.example.com/s/SECRETKEY",
+		},
+		{
+			"trailing punctuation", "see https://api.example.com/botSECRETKEY.",
+			"see https://api.example.com/REDACTED.",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, r.Text(tt.in))
