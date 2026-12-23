@@ -1,52 +1,70 @@
 package mcpsrv
 
-import "strings"
-
-// percentDecoder は、パスの区切りと "." に関わる文字のパーセントエンコードだけを戻す。
-var percentDecoder = strings.NewReplacer(
-	"%25", "%",
-	"%2e", ".", "%2E", ".",
-	"%2f", "/", "%2F", "/",
-	"%5c", `\`, "%5C", `\`,
-	"%3b", ";", "%3B", ";",
+import (
+	"regexp"
+	"strconv"
+	"strings"
 )
 
-// maxPercentDecodePasses は、多重のパーセントエンコードを戻す回数の上限。"%252525..." は
-// 1 回に 1 段しか戻らないので、上限が無いと長い URI の計算量が長さの 2 乗になる。
+// percentEncoded は、多重を含むパーセントエンコード 1 文字分に一致する（"%2F" も
+// "%25252F" も一致する）。
+var percentEncoded = regexp.MustCompile(`%(?:25)*[0-9A-Fa-f]{2}`)
+
+// maxPercentDecodePasses は、パーセントエンコードを戻す回数の上限。"%25%32%46" のように
+// エンコードの文字自体をエンコードした多重は、1 回に 1 段しか戻らない。
 const maxPercentDecodePasses = 4
 
-// isAmbiguousResourceURI は、uri の文字列での照合と、uri を解決した結果が食い違い得るかを返す。
+// canonicalResourceURI は、uri の中の、エンコードしても意味の変わらない文字（RFC 3986 の
+// unreserved）とパスの区切りのパーセントエンコードを戻した URI を返す。
 //
-// authz の判定は URI の文字列をポリシーのパターンと照合する。"file:///public/**" の許可に
-// "file:///public/../secrets/x" が一致し、パスを解決するバックエンドが許可の外のリソースを
-// 返し得るので、こうした URI は判定の前に拒否する。正規化して判定しないのは、バックエンドの
-// 解釈と一致する保証がないため。次のものを対象にする。
+// authz の判定は URI の文字列をポリシーのパターンと照合する。バックエンドがエンコードを戻して
+// パスを解決すると、照合した文字列とは別のリソースを返し得るので（"*" は "/" をまたがないが
+// "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。
 //
-//   - "." か ".." だけのセグメント（パーセントエンコードされたもの、多重にエンコードされたものを含む）。
-//     ";" も区切りとして扱う。"..;" の ";" 以降をパスパラメータとして捨てる実装がある。
+// ok が false の URI は、どう解決されるかが決まらないので、判定の前に拒否する。
+//
+//   - "." か ".." だけのセグメント（"file:///public/../secrets/x" は "file:///public/**" の
+//     許可に一致する）。";" も区切りとして扱う。"..;" の ";" 以降をパスパラメータとして
+//     捨てる実装がある。
 //   - 制御文字と、前後の空白。URL のパーサーには、これらを取り除いてからパスを解決するものが
 //     ある（".<TAB>." が ".." になる）。正しい URI には現れない。
 //   - maxPercentDecodePasses 回で戻し切れない多重のエンコード。
-func isAmbiguousResourceURI(uri string) bool {
+func canonicalResourceURI(uri string) (canonical string, ok bool) {
 	if strings.TrimSpace(uri) != uri || strings.ContainsFunc(uri, isControl) {
-		return true
+		return "", false
 	}
 	for pass := 0; ; pass++ {
-		decoded := percentDecoder.Replace(uri)
+		decoded := percentEncoded.ReplaceAllStringFunc(uri, decodePercentEncoded)
 		if decoded == uri {
 			break
 		}
 		if pass == maxPercentDecodePasses {
-			return true
+			return "", false
 		}
 		uri = decoded
 	}
 	for segment := range strings.FieldsFuncSeq(uri, isURISegmentDelimiter) {
 		if segment == "." || segment == ".." {
-			return true
+			return "", false
 		}
 	}
-	return false
+	return uri, true
+}
+
+// decodePercentEncoded は、percentEncoded に一致した encoded を 1 文字に戻す。戻す対象で
+// ない文字（"%20" や "%25" など）はそのまま返す。
+func decodePercentEncoded(encoded string) string {
+	n, err := strconv.ParseUint(encoded[len(encoded)-2:], 16, 8)
+	if err != nil {
+		return encoded
+	}
+	c := byte(n)
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9',
+		strings.IndexByte(`-._~/\;`, c) >= 0:
+		return string(rune(c))
+	}
+	return encoded
 }
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
