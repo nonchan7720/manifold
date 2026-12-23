@@ -8,6 +8,12 @@
 
 ## 1.32.x 以前からのアップグレード
 
+1.33.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+
+- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.32.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.33.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
+- **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
+- **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
+
 **OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.x 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 
 - path パラメータとフォーム（OpenAPI 3.x の `multipart/form-data` と `application/x-www-form-urlencoded`、Swagger 2.x の `in: formData`。`collectionFormat: multi` の配列の要素を含む）の大きな整数も、指数表記ではなく `1234567` のまま送ります。
@@ -22,11 +28,11 @@
 - `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、次のどちらかにしてください。1 つは、`oauth2`（`clientID`・`clientSecret`・`authURL`・`tokenURL`。`clientID` が CIMD の URL なら `clientSecret` は省略できます）を明示する方法です。この場合、`clientRegistration` と `cimdClientID` は `oauth2` と併用すると設定の検証で失敗するので、削除してください。もう 1 つは、`headers` からキーを外して自動検出を続ける方法です。この場合、`clientRegistration` と `cimdClientID` は残して構いません。
 - ほかの構成では設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
 
-1.33.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+**WebMCP reverse gateway が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`/edge/ws`・`/edge/pair` と、`edge.pairing.type: static` の reverse サーバーの `/mcp/{name}` が `Origin` を確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、ローカルのゲートウェイでペアリングコードを発行して edge token を取得し、タブになりすましたり、接続中のタブのツールを呼んだりできました。今後、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求に `403 forbidden_origin` を返します。あわせて、全エンドポイントの応答から `Access-Control-Allow-Credentials: true` を外します（`Access-Control-Allow-Origin: *` と併用しても、ブラウザは資格情報付きの応答を読ませないため、もともと効いていませんでした）。
 
-- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.32.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.33.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
-- **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
-- **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
+- `Origin` を送らないクライアント（Claude Code などの MCP クライアント、CLI、Node の `fetch`）と、同梱のブラウザ拡張（`chrome-extension://`）は影響を受けません。
+- ブラウザのページから static の reverse サーバーへ直接つなぐクライアント（MCP Inspector の直接接続など）は使えなくなります。プロキシ経由で接続するか、`Origin` を送らないクライアントを使ってください。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり要求を受け付けます。**ロールバック**すると従来の挙動に戻ります。
 
 ## 1.30.x 以前からのアップグレード
 

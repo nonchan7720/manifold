@@ -341,6 +341,7 @@ mcpServer:
 - **トークンの扱い**: edge token はクエリ文字列に載せず first-message で送る。`hash: true` の生値は保存しない。edge token・ペアリングコードは既存 store で管理し失効可能
 - **ページへの非透過**: エージェントのクレデンシャルをページへ転送しない。ページのツールはページ自身のセッション（cookie 等）で動作する
 - **レート制限・サイズ制限**: ペアリングコード交換の試行、WS フレームサイズ、接続あたりのメッセージレートに上限を設ける
+- **Web ページからの要求の拒否**: `/edge/ws` と `/edge/pair` は拡張専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアントや CLI）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
 
 ## v1 のスコープ外
 

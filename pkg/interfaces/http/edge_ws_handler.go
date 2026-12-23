@@ -16,6 +16,7 @@ import (
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 )
@@ -62,8 +63,15 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 拡張(chrome-extension://)からの接続は同一オリジンにならないため、Origin 検証は
-	// first-message auth（edge token）に委ねる。
+	// /edge/ws は拡張専用。利用者のブラウザが開いた Web ページからの接続は拒否する
+	// （WebSocket は CORS の対象外なので、ここで見ないと任意のサイトから届く）。
+	if middleware.RejectWebPageOrigin(w, r) {
+		return
+	}
+
+	// 拡張(chrome-extension://)からの接続は同一オリジンにならないため、ライブラリの
+	// Origin 検証（Host との一致）は使わない。Web ページの Origin は上で弾いており、
+	// 認証は first-message auth（edge token）で行う。
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
