@@ -512,12 +512,18 @@ func runGatewayServer(ctx context.Context) error {
 				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, pathServerName,
 				middleware.WithTokenVerifiers(tokenVerifiers),
 			)(webOriginMiddleware(
-				globalConfig.MCPServer, globalConfig.Gateway, pathServerName,
-			)(mcpHTTPSrv)),
+				globalConfig.MCPServer,
+				globalConfig.Gateway,
+				globalConfig.Identities,
+				pathServerName,
+			)(
+				mcpHTTPSrv,
+			)),
 		),
 	)
 	mux.Handle("/mcp/list", mcpListWebOriginMiddleware(
-		globalConfig.MCPServer, globalConfig.Gateway, http.HandlerFunc(mcpHandler.MCPList),
+		globalConfig.MCPServer, globalConfig.Gateway, globalConfig.Identities,
+		http.HandlerFunc(mcpHandler.MCPList),
 	))
 	mux.Handle("/healthz", http.HandlerFunc(healthHandler.Healthz))
 	mux.Handle("/readyz", http.HandlerFunc(healthHandler.Readyz))

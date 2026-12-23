@@ -41,7 +41,7 @@
 
 **固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
 
-- API がリクエストを別のホスト（別のポート、`https` から `http` を含む）へリダイレクトし、そこでも同じ資格情報を要求する構成は、リダイレクト先で認証に失敗するようになります。`baseURL` / `url` をリダイレクト先のホストに設定してください。
+- API がリクエストを別のホスト（別のポート、`https` から `http` を含む。同じホストの `http`（80）から `https`（443）は除く）へリダイレクトし、そこでも同じ資格情報を要求する構成は、リダイレクト先で認証に失敗するようになります。`baseURL` / `url` をリダイレクト先のホストに設定してください。
 - 設定ファイルと永続データは変わりません。**ローリングアップデート中**は Pod ごとに挙動が異なるだけで、**ロールバック**すると従来の挙動に戻ります。
 
 **認可（`authz`）が MCP バックエンドの `resources/*` も判定するようになります。** 1.32.x 以前は、`resources/list`・`resources/templates/list`・`resources/read` を判定せずにバックエンドへ転送していました。ポリシーでツールをすべて拒否された利用者や、識別ヘッダーの無いリクエストでも、バックエンドのリソースを一覧・読み取りできました。今後は、URI に `resource:` を付けた名前（`resource:file:///reports/q1.csv` など）で、ツールと同じ `decisionPath.call` / `decisionPath.list` に問い合わせます。
