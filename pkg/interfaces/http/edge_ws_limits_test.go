@@ -392,6 +392,40 @@ func TestEdgeConnSession_AppUpFlood_BoundsPendingWork(t *testing.T) {
 	require.Eventually(t, func() bool { return pending() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
 
+// app.down を挟んでも、同じタブの次の app.up は前の処理の終了を待つ。待たないと、遅れて終わった
+// 前の処理の後始末が、新しいバインドを外してしまう。
+func TestEdgeConnSession_AppUpAfterAppDown_WaitsForPrevious(t *testing.T) {
+	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	key := domainedge.StaticIdentityKey
+	sess := newEdgeConnSession("conn-1", nil, []domainedge.IdentityKey{key}, handler.gateway)
+	sender := &blockingFrameSender{
+		blocked: make(chan struct{}, 1), release: make(chan struct{}),
+	}
+	sess.sender = sender
+	frame := mcpsrv.EdgeEnvelope{Origin: edgeTestOrigin, AppSession: "tab"}
+	sess.handleAppUp(t.Context(), frame)
+	<-sender.blocked
+	sess.handleAppDown(t.Context(), frame)
+
+	connectFakeTabToSession(t, sess, edgeTestOrigin, "tab")
+	time.Sleep(50 * time.Millisecond)
+	_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+	require.False(t, ok, "the second app.up must wait for the first")
+
+	close(sender.release)
+	require.Eventually(t, func() bool {
+		_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+		return ok
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool {
+		_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+		return !ok
+	}, 100*time.Millisecond, 10*time.Millisecond)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	require.Empty(t, sess.lastAppUp)
+}
+
 // app.up の処理の間にタブが閉じたら、バインドを残さない。
 func TestEdgeConnSession_AppDownDuringAppUp_LeavesNoBinding(t *testing.T) {
 	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
