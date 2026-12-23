@@ -1133,6 +1133,7 @@ func TestServer_AcceptsUnverifiedCaller(t *testing.T) {
 			false,
 		},
 		{"stdio", Server{Transport: MCPTransportStdio}, true},
+		{"stdio with oauth2", Server{Transport: MCPTransportStdio, OAuth2: &OAuth2{}}, true},
 		{"a2a", Server{Transport: MCPTransportA2A}, true},
 		{
 			"attached agent without the caller token",

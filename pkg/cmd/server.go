@@ -508,15 +508,17 @@ func runGatewayServer(ctx context.Context) error {
 	mux.Handle(
 		fmt.Sprintf("/mcp/{%s}", pathServerName),
 		middleware.MaxBodyBytes(globalConfig.Gateway.MaxRequestBodySize)(
-			webOriginMiddleware(globalConfig.MCPServer, globalConfig.Gateway, pathServerName)(
-				mcpAuthMiddleware(
-					globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers,
-					pathServerName, middleware.WithTokenVerifiers(tokenVerifiers),
-				)(mcpHTTPSrv),
-			),
+			mcpAuthMiddleware(
+				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, pathServerName,
+				middleware.WithTokenVerifiers(tokenVerifiers),
+			)(webOriginMiddleware(
+				globalConfig.MCPServer, globalConfig.Gateway, pathServerName,
+			)(mcpHTTPSrv)),
 		),
 	)
-	mux.Handle("/mcp/list", http.HandlerFunc(mcpHandler.MCPList))
+	mux.Handle("/mcp/list", mcpListWebOriginMiddleware(
+		globalConfig.MCPServer, globalConfig.Gateway, http.HandlerFunc(mcpHandler.MCPList),
+	))
 	mux.Handle("/healthz", http.HandlerFunc(healthHandler.Healthz))
 	mux.Handle("/readyz", http.HandlerFunc(healthHandler.Readyz))
 	mux.Handle("GET /edge/ws", edgeWSHandler)

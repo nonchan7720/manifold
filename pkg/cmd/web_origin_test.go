@@ -83,3 +83,63 @@ func TestWebOriginMiddleware(t *testing.T) {
 		})
 	}
 }
+
+// OAuth を自動検出するサーバーは、最初のログインまで検出の結果を持たない。ページがログインを
+// 始められるように、トークンの無い要求には 401 を返す。
+func TestWebOriginMiddleware_UndiscoveredOAuth_PageGetsLoginChallenge(t *testing.T) {
+	servers := config.Servers{"svc": {Name: "svc", Transport: config.MCPTransportHTTP}}
+	srv := newTestMCPAuthMux(t, servers, nil, config.EdgeConfig{}.WithDefaults(), nil)
+	for token, want := range map[string]int{
+		"":         http.StatusUnauthorized,
+		"Bearer x": http.StatusForbidden,
+	} {
+		req, err := http.NewRequestWithContext(
+			t.Context(), http.MethodPost, srv.URL+"/mcp/svc", strings.NewReader("{}"),
+		)
+		require.NoError(t, err)
+		req.Header.Set("Origin", "https://chat.example.com")
+		if token != "" {
+			req.Header.Set("Authorization", token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, want, resp.StatusCode, token)
+	}
+}
+
+func TestMCPListWebOriginMiddleware(t *testing.T) {
+	servers := config.Servers{
+		"stdio":  {Transport: config.MCPTransportStdio},
+		"caller": {Spec: "openapi.yaml"},
+	}
+	gateway := config.Gateway{AllowedOrigins: []string{"https://portal.example.com"}}
+	handler := mcpListWebOriginMiddleware(
+		servers, gateway, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	)
+	const page = "https://evil.example"
+	for _, tt := range []struct {
+		name, query, origin string
+		want                int
+	}{
+		{"all tools", "?tools=true", page, http.StatusForbidden},
+		{"tools of a server", "?tools=true&server=stdio", page, http.StatusForbidden},
+		{"tools of an unknown server", "?tools=true&server=none", page, http.StatusForbidden},
+		{"tools with the caller token", "?tools=true&server=caller", page, http.StatusOK},
+		{"allowed origin", "?tools=true", "https://portal.example.com", http.StatusOK},
+		{"no origin", "?tools=true", "", http.StatusOK},
+		{"without tools", "", page, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodGet, "/mcp/list"+tt.query, nil,
+			)
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+			rw := httptest.NewRecorder()
+			handler.ServeHTTP(rw, req)
+			require.Equal(t, tt.want, rw.Code)
+		})
+	}
+}

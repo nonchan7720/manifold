@@ -216,7 +216,13 @@ By default `/mcp/<name>` only checks that a Bearer token is present. On a server
 - Servers with an A2A agent attached under `agents` that has neither `oauth2` nor `tokenExchange`
 - `reverse` servers with static pairing
 
+`GET /mcp/list?tools=true` is rejected in the same way, because it queries the backends with the operator's credentials (unless `server` names a server not listed above).
+
 A server that verifies the token with `auth.jwt` is not affected. Neither are clients that send no `Origin` (MCP clients such as Claude Code, CLIs) and browser extensions.
+
+An MCP `http` backend whose OAuth 2.1 is auto-discovered counts as one of these servers until discovery has run (including on a pod that has not handled a login, and after a restart). A request without a token still gets `401`, so a browser-based client can start the login. To keep it from getting `403` after logging in, allow the origin of the page.
+
+An OpenAPI / Swagger server with no authentication settings forwards the caller's token upstream, so it is not rejected. If its upstream requires no authentication (an API that only the internal network can reach, for example), web pages can call its tools too. Verify the token with `auth.jwt`.
 
 To call such a server from your own browser-based client, set `auth.jwt`, or allow the origin of the page:
 
