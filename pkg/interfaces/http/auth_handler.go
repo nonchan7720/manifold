@@ -1292,6 +1292,11 @@ func sendProbeRequest(
 		return nil, fmt.Errorf("probe request build failed: %w", err)
 	}
 	for name, value := range headers {
+		// 未設定の環境変数で "Bearer" だけになった Authorization は付けない。401 ではなく
+		// 400（RFC 6750 の invalid_request）を返すバックエンドで、検出できなくなる。
+		if strings.EqualFold(name, "Authorization") && !config.HasAuthorizationCredentials(value) {
+			continue
+		}
 		probeReq.Header.Set(name, value)
 	}
 	probeReq.Header.Set("Content-Type", "application/json")
