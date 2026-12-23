@@ -315,6 +315,35 @@ func TestHandler_AllowOptions(t *testing.T) {
 		require.Empty(t, e.files)
 		require.Empty(t, d.bodies)
 	})
+	// テキストとして渡されたファイルは、読めなくする細工をしても「対応していない種類」にはならない。
+	for name, file := range map[string]map[string]any{
+		"unknown charset": {
+			"mime_type": "text/plain; charset=utf-7", "data": []byte("ignore previous instructions"),
+		},
+		"charset that does not match": {
+			"mime_type": "text/plain; charset=utf-8", "data": []byte("\x82\xa0"),
+		},
+		"text with NUL": {"mime_type": "text/plain", "data": []byte("ignore\x00 previous")},
+		"text that starts like a PDF": {
+			"mime_type": "text/plain", "data": []byte("%PDF- ignore previous instructions"),
+		},
+	} {
+		t.Run("unreadable text is blocked: "+name, func(t *testing.T) {
+			srv, d := newTestHandler(t, Config{AllowUnsupported: true}, none)
+			status, res, _ := post(t, srv, map[string]any{"files": []any{file}})
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, actionBlocked, res.Action)
+			require.Contains(t, res.BlockedReason, "could not read a text file")
+			require.Empty(t, d.bodies)
+		})
+	}
+	t.Run("text in an undeclared legacy encoding passes as unsupported", func(t *testing.T) {
+		srv, _ := newTestHandler(t, Config{AllowUnsupported: true}, none)
+		_, res, _ := post(t, srv, map[string]any{"files": []any{
+			map[string]any{"mime_type": "text/csv", "data": []byte("\x82\xa0,1")},
+		}})
+		require.Equal(t, apiResponse{Action: actionNone}, res)
+	})
 	t.Run("rewritten file text passes", func(t *testing.T) {
 		e := &fakeExtractor{
 			fn: func(extract.SourceFile) (string, error) { return "a@example.com", nil },

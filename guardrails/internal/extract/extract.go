@@ -30,6 +30,19 @@ type SourceFile struct {
 	Data     []byte
 	// Charset は申告された文字コード（小文字）。無ければ空。
 	Charset string
+	// textual は、テキストの種類として渡されたかどうか（中身から別の種類と分かったものを含む）。
+	textual bool
+}
+
+// MustBeReadable は、f がテキストとして渡されたのに読めない（Text が false を返す）とき、検査せずに
+// 通してはいけないかを返す。
+//
+// 対応していない種類のファイルは、設定（--allow-unsupported-files）によっては検査せずに通る。
+// 読めない文字コードを申告したり、NUL や PDF の目印を入れたりするだけで、検査できたはずの
+// テキストまで「対応していない種類」にできてはいけない。文字コードの申告が無い、UTF-8 でもない
+// ファイルは、古い文字コードのテキストかもしれないので、対応していない種類として扱う。
+func (f SourceFile) MustBeReadable() bool {
+	return f.textual && (f.Charset != "" || utf8.Valid(f.Data))
 }
 
 // Extractor はファイルの中身をテキストに起こす。
@@ -165,6 +178,7 @@ func NewSourceFile(uri, declared string, data []byte) SourceFile {
 	if !isTextType(f.MIMEType) {
 		return f
 	}
+	f.textual = true
 	if actual := binaryType(data); actual != "" {
 		f.MIMEType = actual
 		return f
