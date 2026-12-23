@@ -48,6 +48,8 @@ On an OpenAPI / Swagger backend it never does: the caller's token replaces it, a
 | `googleServiceAccount` | The backend is a Google API called with a service account (or Application Default Credentials) |
 | `forwardCallerToken` | An MCP `http` backend uses plain Bearer authentication, does not advertise OAuth, and should receive the caller's own token |
 
+Whichever you set, credentials are sent only to the configured backend host (and port): `baseURL` for OpenAPI / Swagger, `url` for the MCP `http` transport, `prompts.url`, the host an A2A agent's Agent Card is fetched from (`url`), and the endpoint the Agent Card declares for `message/send`. When the backend redirects to another host, `Authorization`, the `authValue` header, and the `headers` headers are removed from that request. When the configured URL is `https`, they are not sent over plain `http` to the same host either. Where an A2A agent's `message/send` goes is decided by its Agent Card, so configure only agents whose card host you trust.
+
 ### Static header (`authValue`)
 
 Adds a fixed header to every request to the backend.
