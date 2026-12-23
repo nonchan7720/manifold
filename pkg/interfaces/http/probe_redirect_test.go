@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,6 +29,7 @@ func TestSendProbeRequest_CrossHostRedirect_DoesNotForwardStaticHeaders(t *testi
 	got, err := sendProbeRequest(t.Context(), backend.URL, &http.Client{}, map[string]string{
 		"X-Api-Key":     "operator-secret",
 		"Authorization": "Basic operator-secret",
+		"content-type":  "text/plain",
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"Bearer"}, got)
@@ -37,6 +39,31 @@ func TestSendProbeRequest_CrossHostRedirect_DoesNotForwardStaticHeaders(t *testi
 	require.NotNil(t, redirected)
 	require.Empty(t, redirected.Get("X-Api-Key"))
 	require.Empty(t, redirected.Get("Authorization"))
+	require.Equal(t, "application/json", redirected.Get("Content-Type"))
+}
+
+// セッションを閉じる要求は、呼び出し元が切断しても送り、リダイレクトには従わない。
+func TestCloseProbeSession_CanceledCaller_DoesNotFollowRedirect(t *testing.T) {
+	var leaked, deleted int
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		leaked++
+	}))
+	t.Cleanup(other.Close)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deleted++
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(backend.Close)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	probeReq, err := http.NewRequestWithContext(ctx, http.MethodPost, backend.URL, nil)
+	require.NoError(t, err)
+	closeProbeSession(ctx, &http.Client{}, probeReq, &http.Response{
+		Request: probeReq, Header: http.Header{"Mcp-Session-Id": {"session-1"}},
+	})
+	require.Equal(t, 1, deleted)
+	require.Zero(t, leaked)
 }
 
 // 静的ヘッダーで認証できるバックエンドは probe の initialize でセッションを作るので、閉じる。
