@@ -10,10 +10,17 @@
 
 **OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.x 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 
-- Swagger 2.x の `in: formData` の配列の要素も変わり、大きな整数を指数表記ではなく `1234567` のまま送ります。`collectionFormat: multi` の配列は変わりません。
+- path パラメータとフォーム（OpenAPI 3.x の `multipart/form-data` と `application/x-www-form-urlencoded`、Swagger 2.x の `in: formData`。`collectionFormat: multi` の配列の要素を含む）の大きな整数も、指数表記ではなく `1234567` のまま送ります。
+- 2^53 を超える整数は、これまで丸められた値（`1234567890123456789` が `1234567890123456800`）で届いていました。今後は query・path・フォーム・JSON ボディのどこでも、元の数字のまま送ります。
 - 壊れた形を上流側（プロキシや API 側）で解釈して補っている場合は、アップグレードの前に、旧形式と新形式の両方を受け付けるようにしてください。旧形式の処理は、すべての Pod が新しいバージョンになり、ロールバックする予定がなくなってから外してください。
 - object のプロパティから作るクエリ名（`explode: true` の `form` の object なら `status`、`deepObject` なら `filter[status]`）が、spec のパスに書かれたクエリや同じ operation の別の query パラメータと衝突すると、リクエストを送らずエラーになります。
 - 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来の形で送ります。**ロールバック**すると従来の形に戻ります。
+
+**`headers` に `Authorization` を書いた MCP の `http` バックエンドでは、OAuth 2.1 の自動検出を行わなくなります。** 1.32.x 以前は、`headers` で上流を認証しているサーバーでも、誰かが未認証の `/register` と `/authorize` を呼ぶだけで自動検出が走りました。検出に成功すると、そのプロセスが再起動するまで、呼び出し元のトークンが `headers` の `Authorization` を上書きし、設定した認証が使われなくなっていました。今後は `authValue` などと同じく検出の対象から外し、ログインの要求には、`oauth2` を明示していなければ `500 oauth2 not configured for this server` を返します。値に資格情報が無い場合（空、または環境変数が未設定で `Bearer` だけ）は、対象から外しません。あわせて、自動検出の probe に `headers` を付けて送ります。`X-Api-Key` のようなヘッダーで認証できるバックエンドは `401` を返さなくなるので、OAuth が必要だとは検出されません。
+
+- `headers` の `Authorization` と自動検出の両方に頼っていた構成（最初のログインまでは `headers`、以後は利用者ごとの OAuth）は、ログインできなくなります。OAuth を使うなら `headers` から `Authorization` を外し、静的な認証を使うならそのままで構いません。
+- `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、次のどちらかにしてください。1 つは、`oauth2`（`clientID`・`clientSecret`・`authURL`・`tokenURL`。`clientID` が CIMD の URL なら `clientSecret` は省略できます）を明示する方法です。この場合、`clientRegistration` と `cimdClientID` は `oauth2` と併用すると設定の検証で失敗するので、削除してください。もう 1 つは、`headers` からキーを外して自動検出を続ける方法です。この場合、`clientRegistration` と `cimdClientID` は残して構いません。
+- ほかの構成では設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
 
 **推奨: `gateway.publicURL` を設定してください。** 互換性を破る変更ではありません。既存の設定はそのまま起動し、`publicURL` が未設定なら、外向きの URL はこれまでどおりリクエストの `Host` / `X-Forwarded-Proto` から作ります。その場合、OAuth 2.1 の自動検出で上流に登録されるコールバック URI は、最初のログインの `Host` に再起動まで固定されるため、`Host` を偽装したリクエストで正規のホストからのログインを壊せます。リバースプロキシの裏など外向きの URL が決まっている構成では、`gateway.publicURL`（例: `https://mcp.example.com`）を設定してください（[認証](authentication_ja.md#外向きの-url-を固定するgatewaypublicurl)）。永続データは変わりません。**ローリングアップデート中**は、1.32.x のままの Pod は `Host` ヘッダーを使い続けます。**ロールバック**: 旧バージョンもこの設定のまま起動します（設定の読み込みは未知のキー `gateway.publicURL` を無視します）。外向きの URL は `Host` から作る挙動に戻ります。新バージョンの Pod が、その URL と違う `publicURL` で始めたログインは、コールバックを旧バージョンの Pod が受けると失敗し、利用者はログインをやり直すことになります。あわせて、Redis / SQLite に保存する進行中のログインのセッションに、上流へ渡したコールバック URI（`upstream_redirect_uri`）を保存し、コールバックのトークン交換ではこれを使います。そのため、`publicURL` が違う Pod の間でログインの開始と完了が分かれても、ログインは完了します。旧バージョンが保存したセッションにはこの項目が無いので、従来どおりリクエストから作ります。旧バージョンはこの項目を無視します。
 
