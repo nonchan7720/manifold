@@ -669,19 +669,19 @@ func (s *Server) HasNonOAuth2BackendAuth() bool {
 
 // HasStaticAuthorizationHeader は headers に Authorization が設定されているかを返す。
 // 設定ローダーはキーを小文字にするため、大文字小文字を無視して照合する。空の値は設定と
-// みなさない（hasCredentials）。
+// みなさない（HasAuthorizationCredentials）。
 func (s *Server) HasStaticAuthorizationHeader() bool {
 	for name, value := range s.ExtraHeaders {
-		if strings.EqualFold(name, "Authorization") && hasCredentials(value) {
+		if strings.EqualFold(name, "Authorization") && HasAuthorizationCredentials(value) {
 			return true
 		}
 	}
 	return false
 }
 
-// hasCredentials は Authorization ヘッダーの値に資格情報が入っているかを返す。未設定の環境変数は
+// HasAuthorizationCredentials は Authorization ヘッダーの値に資格情報が入っているかを返す。未設定の環境変数は
 // 空文字列に展開されるので、"${VAR}" は空に、"Bearer ${VAR}" はスキームだけになる。
-func hasCredentials(authorization string) bool {
+func HasAuthorizationCredentials(authorization string) bool {
 	fields := strings.Fields(authorization)
 	switch len(fields) {
 	case 0:
