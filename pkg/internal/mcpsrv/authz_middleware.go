@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -154,17 +155,26 @@ func authzHandleToolCall(
 	return next(ctx, method, req)
 }
 
-// nestedUserinfo は、"https://proxy/https://user:pass@host/" のように、パスの中の URL が持つ
-// userinfo に一致する。
-var nestedUserinfo = regexp.MustCompile(`/[^/@]*:[^/@]*@`)
+var (
+	// opaqueUserinfo は、"mysql:user:pass@host/db" のような、"//" の無い URI の userinfo に一致する。
+	opaqueUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*:)[^/].*@`)
+	// nestedURL は、"https://proxy/https://token@host/" のように、パスの中で始まる URL の
+	// 「スキームと ":/"」に、エンコードしたものを含めて一致する。"/C:/" のようなドライブ名には一致しない。
+	nestedURL = regexp.MustCompile(`(?i)[a-z0-9+.-]{2}(?::|%(?:25)*3A)(?:/|%(?:25)*2F)`)
+)
 
-// resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体を伏せた文字列を返す。
+// resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体、パスの中の別の URL を伏せた
+// 文字列を返す。
 // リソースの URI はバックエンドが決めるので、署名付き URL の署名や API キーが、どの名前の
 // パラメータに入るかを列挙できない。
 func resourceURIForLog(uri string) string {
-	redacted := nestedUserinfo.ReplaceAllString(util.RedactURL(uri), "/REDACTED@")
+	redacted := opaqueUserinfo.ReplaceAllString(util.RedactURL(uri), "${1}REDACTED@")
 	if loc := queryDelimiter.FindStringIndex(redacted); loc != nil {
-		return redacted[:loc[1]] + "REDACTED"
+		redacted = redacted[:loc[1]] + "REDACTED"
+	}
+	_, rest, _ := strings.Cut(redacted, "://")
+	if loc := nestedURL.FindStringIndex(rest); loc != nil {
+		return redacted[:len(redacted)-len(rest)+loc[1]] + "REDACTED"
 	}
 	return redacted
 }
