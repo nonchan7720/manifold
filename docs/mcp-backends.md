@@ -56,7 +56,7 @@ mcpServers:
 
 Toward the backend, an `http` backend is told the caller supports MCP Apps (in its `initialize`) only when Manifold treats the caller as supporting them. A `stdio` backend shares one session between every caller, so it is always told so; Manifold strips the UI for callers that don't support it. Tools with a UI should still return text content, for those callers.
 
-Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
+Resources are not subject to `tools.include` / `exclude`; the endpoint's authentication applies, and so does [authorization](authorization.md) when it is enabled.
 
 ## Tool summary in the catalog
 

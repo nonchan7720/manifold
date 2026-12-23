@@ -475,6 +475,7 @@ func TestAuthzMiddleware_ToolsList_BypassHeaderTrue_ReturnsUnfilteredListWithout
 	require.NoError(t, err)
 	require.Len(t, result.Tools, 2)
 	require.Equal(t, 0, d.allowedToolsCallCount())
+	require.Equal(t, "private", result.CacheScope, "other users must not get the unfiltered list")
 }
 
 func TestAuthzMiddleware_ToolCall_BypassHeaderTrue_LogsBypassDecision(t *testing.T) {
