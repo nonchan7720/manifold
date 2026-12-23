@@ -146,19 +146,42 @@ func authzHandleToolCall(
 	if !allowed {
 		return nil, errToolNotAllowedByPolicy
 	}
-	res, err := next(ctx, method, req)
-	if read, ok := res.(*mcp.ReadResourceResult); ok && read != nil {
-		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
-		copied := *read
-		copied.CacheScope = cacheScopePrivate
-		return &copied, err
-	}
-	return res, err
+	return next(ctx, method, req)
 }
 
-// cacheScopePrivate は、利用者ごとに判定した結果に付ける cacheScope（SEP-2549）。
-// "public" のままだと、経路上のキャッシュが、ある利用者の結果を別の利用者に返してよいことになる。
-const cacheScopePrivate = "private"
+// privateCacheScope は、利用者ごとに判定した結果 res の cacheScope（SEP-2549）を "private" に
+// する。"public" のままだと、経路上のキャッシュが、ある利用者の結果を別の利用者に返してよいことに
+// なる。判定を省いた結果（authz bypass）も、判定を受ける利用者に返してはいけないので同じ。
+//
+// 結果はバックエンドのクライアントと共有している可能性があるため、複製して返す。
+func privateCacheScope(res mcp.Result) mcp.Result {
+	const private = "private"
+	switch r := res.(type) {
+	case *mcp.ListToolsResult:
+		return withCacheScope(r, func(r *mcp.ListToolsResult) { r.CacheScope = private })
+	case *mcp.ListPromptsResult:
+		return withCacheScope(r, func(r *mcp.ListPromptsResult) { r.CacheScope = private })
+	case *mcp.ListResourcesResult:
+		return withCacheScope(r, func(r *mcp.ListResourcesResult) { r.CacheScope = private })
+	case *mcp.ListResourceTemplatesResult:
+		return withCacheScope(
+			r,
+			func(r *mcp.ListResourceTemplatesResult) { r.CacheScope = private },
+		)
+	case *mcp.ReadResourceResult:
+		return withCacheScope(r, func(r *mcp.ReadResourceResult) { r.CacheScope = private })
+	}
+	return res
+}
+
+func withCacheScope[R any](res *R, set func(*R)) *R {
+	if res == nil {
+		return nil
+	}
+	copied := *res
+	set(&copied)
+	return &copied
+}
 
 // authzListSpec は authzHandleList が一覧系メソッドの結果を絞り込むための、
 // 結果の型 R と要素の型 T ごとの差分をまとめたもの。
@@ -182,7 +205,6 @@ var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
 		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
 		copied := *r
 		copied.Tools = filtered
-		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -197,7 +219,6 @@ var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
 		// 結果はパススルーの取得元やバックエンドと共有している可能性があるため複製する。
 		copied := *r
 		copied.Prompts = filtered
-		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -219,7 +240,6 @@ var authzResourcesListSpec = authzListSpec[*mcp.ListResourcesResult, *mcp.Resour
 		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
 		copied := *r
 		copied.Resources = filtered
-		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -244,7 +264,6 @@ var authzResourceTemplatesListSpec = authzListSpec[
 	) *mcp.ListResourceTemplatesResult {
 		copied := *r
 		copied.ResourceTemplates = filtered
-		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -362,7 +381,14 @@ func NewAuthzMiddleware(
 	headers config.AuthzHeaders,
 	fromHeaders map[string]config.AuthzInputHeaderField,
 ) mcp.Middleware {
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(inner mcp.MethodHandler) mcp.MethodHandler {
+		next := func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := inner(ctx, method, req)
+			if err != nil {
+				return res, err
+			}
+			return privateCacheScope(res), nil
+		}
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
 			case authzMethodToolsCall, authzMethodToolsList,

@@ -430,6 +430,15 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 		Description: "from [EMAIL]",
 	}, got.(*mcp.CallToolResult).Content[0])
 	require.Equal(t, "from a@example.com", link.Description, "the original is not changed")
+
+	// A2A エージェントのファイルは、名前が無ければ URL を名前にする。
+	g = &fakeGuardrail{fn: maskEmail}
+	_, err = guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.ResourceLink{URI: link.URI, Name: link.URI},
+		}})
+	require.NoError(t, err)
+	require.Empty(t, g.requests)
 }
 
 // メディアストレージへ保存したファイルは、結果に resource_link としてだけ現れる。

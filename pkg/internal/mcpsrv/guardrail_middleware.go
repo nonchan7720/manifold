@@ -311,8 +311,9 @@ func (in *guardrailResponseInput) check(
 // call saved to the media storage (uploadedFilesFrom). Other resource links
 // are not fetched: the caller reads them with resources/read, which
 // opts.ResourceRead checks. Of a resource link, the name, title and
-// description are checked. Its URI is not: it can carry a credential (the
-// signature of a presigned URL), and a rewritten one would not resolve.
+// description are checked. Its URI is not, wherever it appears: it can carry a
+// credential (the signature of a presigned URL), and a rewritten one would not
+// resolve.
 func guardrailPostCall(
 	ctx context.Context,
 	g guardrail.Guardrail,
@@ -347,7 +348,7 @@ func guardrailPostCall(
 			for _, field := range []*string{
 				&rewritten.Name, &rewritten.Title, &rewritten.Description,
 			} {
-				if *field == "" {
+				if *field == "" || *field == v.URI {
 					continue
 				}
 				in.addText(*field, func(text string) error {
