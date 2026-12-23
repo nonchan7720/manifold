@@ -82,7 +82,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **The OAuth endpoints now answer as the specifications require.**
 
-- Errors from the token endpoint are JSON (such as `{"error": "invalid_grant"}`) instead of plain text. An invalid refresh token returns `400` instead of `401`, and a temporary failure of the upstream authorization server returns `502 server_error` instead of `401 invalid_grant`, so clients do not discard their login during an outage. Check any client of your own that looks at the response text or status directly.
+- Errors from the token endpoint are JSON (such as `{"error": "invalid_grant"}`) instead of plain text. An invalid refresh token returns `400` instead of `401`, and a temporary failure of the upstream authorization server returns `502 server_error` instead of `401 invalid_grant`. A failure of the gateway's own store (Redis, for example) returns `500 server_error`. Clients therefore do not discard their login during an outage. Check any client of your own that looks at the response text or status directly.
 - When the upstream authorization server ends a login with an error (for example, the user declined consent), the gateway returns `error` to the client's `redirect_uri` instead of stopping at a `400` page.
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
