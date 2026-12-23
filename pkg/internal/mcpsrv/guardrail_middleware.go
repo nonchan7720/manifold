@@ -101,7 +101,7 @@ func guardrailToolsCall(
 		}
 	}
 	if opts.PostCall && opts.Files {
-		ctx = withUploadedFiles(ctx)
+		ctx = withOpaqueFiles(ctx)
 	}
 	res, err := next(ctx, authzMethodToolsCall, req)
 	if err != nil || !opts.PostCall {
@@ -309,7 +309,7 @@ func (in *guardrailResponseInput) check(
 // guardrailPostCall checks result: the text of every TextContent and embedded
 // resource, then StructuredContent (as JSON) when present, and with
 // opts.Files the images, audio and embedded resource blobs, and the files the
-// call saved to the media storage (uploadedFilesFrom). Other resource links
+// call saved to the media storage (opaqueFilesFrom). Other resource links
 // are not fetched: the caller reads them with resources/read, which
 // opts.ResourceRead checks. Of a resource link, the name, title and
 // description are checked. Its URI is not, wherever it appears: it can carry a
@@ -368,7 +368,7 @@ func guardrailPostCall(
 			}
 		}
 	}
-	in.files = append(in.files, uploadedFilesFrom(ctx)...)
+	in.files = append(in.files, opaqueFilesFrom(ctx)...)
 	if result.StructuredContent != nil {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {

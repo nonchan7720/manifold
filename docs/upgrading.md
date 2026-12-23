@@ -140,6 +140,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **Files saved to `storage` are now checked by the guardrail.** In 1.32.x and earlier, files were not checked when `storage` was configured, even with `guardrail.files.enabled: true`, because they appear in the result only as a download URL (a resource link). The content of saved files is now sent as well.
 
 - If you use both `storage` and `guardrail.files.enabled` (with `post_call` in `mode`), a tool that returns files totalling more than `guardrail.files.maxBytes` (default 8 MiB) is rejected. If you handle larger files, raise the cap **before upgrading**.
+- Without `storage`, the content of a PDF, a ZIP, and so on returned by OpenAPI / Swagger tools and A2A agents is now sent too (only the base64 string was sent before). The same cap applies. If the guardrail rejects file types it does not support (the default of `manifold-guardrail file`), tools that return such files are rejected.
 - No config file or persisted data format change. **Rolling update**: pods on 1.32.x let the files through unchecked. **Rolling back** returns to the old behavior.
 
 **The guardrail's `post_call` also checks the name and description of resource links.** 1.32.x and earlier did not check a `resource_link` in a result, so text placed in its `name`, `title` or `description` reached the caller without passing the guardrail.

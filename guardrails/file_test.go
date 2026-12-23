@@ -1,6 +1,9 @@
 package main
 
 import (
+	"flag"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -87,6 +90,58 @@ func TestParseFileFlags(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+// フラグの値は秘匿値を含みうるので、エラーにも標準エラーにも出さない。
+func TestParseFileFlags_ErrorsOmitValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"header", []string{"--downstream-header", "Authorization: s3cret"},
+			"--downstream-header: invalid value"},
+		{"multiline", []string{"--downstream-header", "a\ns3cret"},
+			"--downstream-header: invalid value"},
+		{"int", []string{"--port", "s3cret"}, "--port: invalid value"},
+		{"bool", []string{"--allow-unsupported-files=s3cret"},
+			"--allow-unsupported-files: invalid value"},
+		{"argument", []string{"--port", "1", "s3cret"}, "unexpected argument"},
+		{"syntax", []string{"--=s3cret"}, "bad flag syntax"},
+		{"unknown flag", []string{"--no-such-flag=s3cret"}, "-no-such-flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			stderr := captureStderr(t, func() { _, err = parseFileFlags(tc.args) })
+			require.ErrorContains(t, err, tc.wantErr)
+			require.NotContains(t, err.Error()+stderr, "s3cret")
+		})
+	}
+}
+
+func TestParseFileFlags_HelpOmitsValuesFromEnv(t *testing.T) {
+	t.Setenv("FILE_GUARDRAIL_DOWNSTREAM_URL", "https://guard.example.com/?key=s3cret")
+	stderr := captureStderr(t, func() {
+		_, err := parseFileFlags([]string{"-h"})
+		require.ErrorIs(t, err, flag.ErrHelp)
+	})
+	require.Contains(t, stderr, "-downstream-url")
+	require.Contains(t, stderr, "(default 8091)")
+	require.NotContains(t, stderr, "s3cret")
+}
+
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	out, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	original := os.Stderr
+	os.Stderr = out
+	defer func() { os.Stderr = original }()
+	f()
+	require.NoError(t, out.Close())
+	raw, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	return string(raw)
 }
 
 func TestRun_Version(t *testing.T) {

@@ -57,7 +57,7 @@ Settings go in a YAML file (`--config`, or the `FILE_GUARDRAIL_CONFIG` environme
 
 - The keys are the flag names without the leading `--`; `manifold-guardrail file -h` lists them with their defaults. An unknown key is an error at startup.
 - A repeatable flag (`fetch-allowed-host`) is a YAML list. A `name=value` flag (`downstream-header`, `openapi-header`, `openapi-param`) is a YAML map.
-- `${VAR}` and `${VAR:-default}` in a value are replaced by the environment variable, so secrets stay out of the file. A variable that is not set and has no default is an error.
+- `${VAR}` and `${VAR:-default}` in a value are replaced by the environment variable, so secrets stay out of the file. The default is used when the variable is not set or is empty. A variable that is not set and has no default is an error.
 - Every setting can also be given as a flag on the command line, which wins over the file. Use that for a one-off override, not as the place where the settings live: a header given as a flag is visible in the process list.
 
 The endpoint has no authentication, so run it where only the caller (Manifold or LiteLLM) can reach it. By default it listens on every interface, and putting it in the same Pod as the caller does not by itself keep other Pods out. As a sidecar, set `host: 127.0.0.1` so that only containers in the same Pod can connect (an `httpGet` probe cannot reach a loopback listener; use an `exec` probe or none). When it runs as its own Pod or host, restrict the callers with a NetworkPolicy or a firewall. It trusts the caller to assemble the request correctly (that `texts` covers the text of `structured_messages`, and so on).

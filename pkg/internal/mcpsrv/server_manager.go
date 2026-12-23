@@ -640,7 +640,7 @@ func newResourceLink(
 		return nil, err
 	}
 	// URI には、検査に必要な ID だけを使う（url は署名付き URL のことがある）。
-	recordUploadedFile(ctx, guardrail.File{
+	recordOpaqueFile(ctx, guardrail.File{
 		URI: id, MIMEType: contentType, Data: data,
 	})
 	return &mcp.ResourceLink{
@@ -693,6 +693,10 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
+			if !utf8.Valid(data) {
+				// 結果には base64 の文字列としてしか現れない。
+				recordOpaqueFile(ctx, guardrail.File{MIMEType: contentType, Data: data})
+			}
 			return []mcp.Content{&mcp.TextContent{Text: binaryText(data)}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
