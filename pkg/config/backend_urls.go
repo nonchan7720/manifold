@@ -1,7 +1,11 @@
 package config
 
-// BackendURLs は、設定に書かれたバックエンドの URL を返す。ログとトレースでパスを伏せるために使う
-// （パスに API キーを含むバックエンドがある）。空の値と、URL でない spec（ファイルのパス）も含みうる。
+// BackendURLs は、設定に書かれたバックエンドと、呼び出しを判定するサービス（ガードレール・OPA・
+// identity の introspection）の URL を返す。ログとトレースでパスを伏せるために使う（パスに API キーを
+// 含むものがある）。空の値と、URL でない spec（ファイルのパス）も含みうる。
+//
+// OAuth の authURL・tokenURL と jwksURL は含めない。パスに秘匿値を置くものではなく、伏せると
+// ログインの失敗を調べにくくなる。
 func (c *Config) BackendURLs() []string {
 	var urls []string
 	addAgent := func(agent *Agent) {
@@ -28,5 +32,10 @@ func (c *Config) BackendURLs() []string {
 	for _, agent := range c.Agents {
 		addAgent(agent)
 	}
-	return urls
+	for _, profile := range c.Identities {
+		if profile != nil {
+			urls = append(urls, profile.URL)
+		}
+	}
+	return append(urls, c.Guardrail.URL, c.Authz.OPAURL)
 }
