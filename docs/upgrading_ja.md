@@ -27,7 +27,7 @@
 **`headers` に `Authorization` を書いた MCP の `http` バックエンドでは、OAuth 2.1 の自動検出を行わなくなります。** 1.32.x 以前は、`headers` で上流を認証しているサーバーでも、誰かが未認証の `/register` と `/authorize` を呼ぶだけで自動検出が走りました。検出に成功すると、そのプロセスが再起動するまで、呼び出し元のトークンが `headers` の `Authorization` を上書きし、設定した認証が使われなくなっていました。今後は `authValue` などと同じく検出の対象から外し、ログインの要求には、`oauth2` を明示していなければ `500 oauth2 not configured for this server` を返します。値に資格情報が無い場合（空、または環境変数が未設定で `Bearer` だけ）は、対象から外しません。あわせて、自動検出の probe に `headers` を付けて送ります。`X-Api-Key` のようなヘッダーで認証できるバックエンドは `401` を返さなくなるので、OAuth が必要だとは検出されません。
 
 - `headers` の `Authorization` と自動検出の両方に頼っていた構成（最初のログインまでは `headers`、以後は利用者ごとの OAuth）は、ログインできなくなります。OAuth を使うなら `headers` から `Authorization` を外し、静的な認証を使うならそのままで構いません。
-- `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、`oauth2`（`clientID`・`authURL`・`tokenURL`）を明示するか、`headers` からキーを外してください。
+- `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、次のどちらかにしてください。1 つは、`oauth2`（`clientID`・`clientSecret`・`authURL`・`tokenURL`。`clientID` が CIMD の URL なら `clientSecret` は省略できます）を明示する方法です。この場合、`clientRegistration` と `cimdClientID` は `oauth2` と併用すると設定の検証で失敗するので、削除してください。もう 1 つは、`headers` からキーを外して自動検出を続ける方法です。この場合、`clientRegistration` と `cimdClientID` は残して構いません。
 - ほかの構成では設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
 
 **WebMCP reverse gateway が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`/edge/ws`・`/edge/pair` と、`edge.pairing.type: static` の reverse サーバーの `/mcp/{name}` が `Origin` を確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、ローカルのゲートウェイでペアリングコードを発行して edge token を取得し、タブになりすましたり、接続中のタブのツールを呼んだりできました。今後、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求に `403 forbidden_origin` を返します。あわせて、全エンドポイントの応答から `Access-Control-Allow-Credentials: true` を外します（`Access-Control-Allow-Origin: *` と併用しても、ブラウザは資格情報付きの応答を読ませないため、もともと効いていませんでした）。
@@ -72,6 +72,10 @@
 - `X-Forwarded-Proto` は `http` と `https` だけを受け付け、それ以外の値は無視します。`https, http` のように並んでいれば先頭を使います。
 - 動的クライアント登録の本文の上限を、1 MiB から 64 KiB に下げました。超える登録には `400 invalid_client_metadata` を返します。
 - 永続データは変わりません。**ローリングアップデート中**は、1.32.x の Pod が従来どおり `Host` から組み立てます。**ロールバック**するときは、`publicURL` を残したままで構いません（無視されます）。
+
+**`null` の要素がある spec で、ゲートウェイが落ちなくなります。** 1.32.x 以前は、Swagger 2.0 の spec の path item やパラメータが `null` のとき、または OpenAPI 3.x の spec の先頭の server が `null` のときに、ゲートウェイの起動時と `openapi generate` で異常終了していました。今後は、その要素を読み飛ばします。
+
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**と**ロールバック後**は、1.32.x の Pod がそのような spec で引き続き落ちます。新しいバージョンで生成した `tools.file` に埋め込まれた spec も同じです。両方のバージョンを動かす可能性があるなら、spec から `null` の要素を除いて、ファイルを生成し直してください。
 
 **固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
 
