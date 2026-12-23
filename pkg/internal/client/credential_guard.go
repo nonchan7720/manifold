@@ -1,6 +1,7 @@
 package client
 
 import (
+	"maps"
 	"net/http"
 )
 
@@ -8,6 +9,22 @@ type credentialGuardRoundTripper struct {
 	base    http.RoundTripper
 	allowed hostAllowlist
 	headers []string
+	// onlyContentHeaders は、headers に加えて、contentHeaders にないヘッダーもすべて取り除く。
+	onlyContentHeaders bool
+}
+
+// contentHeaders は、本文と応答の形式を伝えるヘッダーと、net/http が付けるヘッダー。資格情報を
+// 運ばないので、どのホストにも送ってよい。
+var contentHeaders = map[string]bool{
+	"Accept":           true,
+	"Accept-Encoding":  true,
+	"Accept-Language":  true,
+	"Content-Encoding": true,
+	"Content-Language": true,
+	"Content-Length":   true,
+	"Content-Type":     true,
+	"Referer":          true,
+	"User-Agent":       true,
 }
 
 // NewCredentialGuardRoundTripper は、allowedURLs のホスト以外へ向かうリクエストから
@@ -31,9 +48,36 @@ func NewCredentialGuardRoundTripper(
 	if base == nil {
 		base = Transport()
 	}
+	guard := newCredentialGuard(base, allowedURLs, headerNames)
+	if guard == nil {
+		return base
+	}
+	return guard
+}
+
+// NewRequestHeaderGuardRoundTripper は NewCredentialGuardRoundTripper と同じだが、allowedURLs の
+// ホスト以外へ向かうリクエストには contentHeaders だけを残す。
+//
+// OpenAPI のツールは、spec の in: header / in: cookie のパラメータ（X-Api-Key など）をリクエストに
+// 付ける。名前は spec が決め、どれが資格情報かは分からないので、残すほうを列挙する。
+func NewRequestHeaderGuardRoundTripper(
+	base http.RoundTripper, allowedURLs []string, headerNames ...string,
+) http.RoundTripper {
+	guard := newCredentialGuard(base, allowedURLs, headerNames)
+	if guard == nil {
+		return base
+	}
+	guard.onlyContentHeaders = true
+	return guard
+}
+
+// newCredentialGuard は、allowedURLs からホストを 1 つも得られなければ nil を返す。
+func newCredentialGuard(
+	base http.RoundTripper, allowedURLs, headerNames []string,
+) *credentialGuardRoundTripper {
 	allowed := newHostAllowlist(allowedURLs)
 	if allowed.empty() {
-		return base
+		return nil
 	}
 	headers := make([]string, 0, len(headerNames)+1)
 	headers = append(headers, "Authorization")
@@ -52,6 +96,11 @@ func (t *credentialGuardRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 	req = req.Clone(req.Context())
 	for _, name := range t.headers {
 		req.Header.Del(name)
+	}
+	if t.onlyContentHeaders {
+		maps.DeleteFunc(req.Header, func(name string, _ []string) bool {
+			return !contentHeaders[http.CanonicalHeaderKey(name)]
+		})
 	}
 	return t.base.RoundTrip(req)
 }

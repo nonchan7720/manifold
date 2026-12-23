@@ -88,6 +88,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **The names in a `stdio` server's `env` are now passed with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
 
 - If you worked around this, for example with a shell in `args` that reads the lower-case name, change it to the name written in `env`.
+- If the gateway's own environment has the same name, the value written in `env` wins. An empty string, or a `${VAR}` that refers to an unset variable, passes an empty value. To use the inherited value, remove the name from `env`, or leave the name without a value.
 - When a value in the configuration file has a malformed `${VAR}` reference, the startup error now names the setting instead of printing its value. A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass the lower-case names. **Rolling back** restores the previous behavior.
 

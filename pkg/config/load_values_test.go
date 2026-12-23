@@ -37,6 +37,32 @@ mcpServers:
 	require.Empty(t, cfg.MCPServer["other"].Env)
 }
 
+// 名前だけを書いた環境変数は、ゲートウェイから引き継ぐ値を空で上書きしない。
+func TestLoadInternal_StdioEnv_NameWithoutValue_IsNotSet(t *testing.T) {
+	cfg, err := loadFromYAML(t, `
+mcpServers:
+  mixed:
+    description: m
+    transport: stdio
+    command: x
+    env:
+      GITHUB_TOKEN:
+      EMPTY: ""
+      HTTP_PROXY:
+      http_proxy: http://lower
+  only:
+    description: o
+    transport: stdio
+    command: x
+    env:
+      GITHUB_TOKEN:
+`)
+	require.NoError(t, err)
+	require.Equal(t,
+		map[string]string{"EMPTY": "", "http_proxy": "http://lower"}, cfg.MCPServer["mixed"].Env)
+	require.Empty(t, cfg.MCPServer["only"].Env)
+}
+
 func TestLoadInternal_StdioEnv_FromJSONAndInclude(t *testing.T) {
 	t.Setenv("TEST_ENV_JSON", `{"GITHUB_TOKEN":"secret"}`)
 	dir := t.TempDir()
