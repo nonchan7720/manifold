@@ -57,6 +57,13 @@ func newHTTPClientRoundTripper(
 	forwardCallerToken bool,
 	headers map[string]string,
 ) http.RoundTripper {
+	// 固定の資格情報（authValue、tokenExchange で得たトークン、headers）は、allowedURLs の
+	// ホストにだけ送る。下の認証ラッパーはリダイレクトの各ホップでヘッダーを付け直すので、
+	// それらより内側（実際のトランスポートの直前）で、対象外のホストへ向かうリクエストから
+	// 取り除く。
+	transport = client.NewCredentialGuardRoundTripper(
+		transport, allowedURLs, credentialHeaderNames(auth, headers)...,
+	)
 	var base http.RoundTripper
 	switch {
 	case forwardCallerToken:
@@ -67,8 +74,8 @@ func newHTTPClientRoundTripper(
 		base = client.NewCallerTokenRoundTripper(transport, allowedURLs...)
 	case auth != nil:
 		// AuthValue が設定されている場合は API キー等の静的認証。
-		// コンテキストのトークンは転送せず、AuthValue のヘッダーを付加する。
-		// AuthValue が未設定の場合はコンテキストのトークンを転送する。
+		// AuthValue のヘッダーを付加する（送信先は上の資格情報ガードが allowedURLs の
+		// ホストに限る）。
 		base = client.NewAuthValueRoundTripper(transport, auth)
 	case tokenExchange != nil:
 		// API Key をトークン交換してOAuthトークンを利用する場合
@@ -90,4 +97,27 @@ func newHTTPClientRoundTripper(
 		base = transport
 	}
 	return client.NewExtraHeaderRoundTripper(base, headers)
+}
+
+// credentialHeaderNames は、設定された固定の資格情報を運ぶヘッダー名（authValue の
+// ヘッダーと headers のキー）を返す。Authorization は資格情報ガードが常に対象にする。
+func credentialHeaderNames(auth *config.AuthValue, headers map[string]string) []string {
+	names := make([]string, 0, len(headers)+1)
+	if auth != nil {
+		names = append(names, auth.Header)
+	}
+	for name := range headers {
+		names = append(names, name)
+	}
+	return names
+}
+
+// guardRequestHeaders は、呼び出し側がリクエストに直接付ける headers を、allowedURLs の
+// ホスト以外へ向かうホップ（リダイレクト先）から取り除く RoundTripper を返す。
+func guardRequestHeaders(
+	rt http.RoundTripper, allowedURLs []string, headers map[string]string,
+) http.RoundTripper {
+	return client.NewCredentialGuardRoundTripper(
+		rt, allowedURLs, credentialHeaderNames(nil, headers)...,
+	)
 }

@@ -80,8 +80,7 @@ type A2ABackendClient struct {
 	// agents では空、mcpServers.<name>.agents 配下では "<agent>__"。
 	toolPrefix string
 
-	cardHTTPClient    *http.Client
-	messageHTTPClient *http.Client
+	cardHTTPClient *http.Client
 
 	mu     sync.Mutex
 	card   *a2a.AgentCard
@@ -111,11 +110,9 @@ func NewA2ABackendClient(
 		cfg:          cfg,
 		mediaService: mediaService,
 		cardHTTPClient: &http.Client{
-			Transport: httpClientRoundTripper(cfg.AuthValue, nil, nil, nil, nil, cfg.ExtraHeaders),
-		},
-		messageHTTPClient: &http.Client{
+			// Agent Card は cfg.URL のホストから取得する。固定の資格情報はそのホストにだけ送る。
 			Transport: httpClientRoundTripper(
-				cfg.AuthValue, cfg.EffectiveOAuth2(), cfg.TokenExchange, nil, nil, cfg.ExtraHeaders,
+				cfg.AuthValue, nil, nil, nil, []string{cfg.URL}, cfg.ExtraHeaders,
 			),
 		},
 	}
@@ -123,6 +120,24 @@ func NewA2ABackendClient(
 		opt(c)
 	}
 	return c
+}
+
+// newMessageHTTPClient は message/send 用の HTTP クライアントを作る。送信先は Agent Card が
+// 決めるので、資格情報（固定のものと呼び出し元のトークン）は card の JSONRPC エンドポイントの
+// ホストにだけ送る。エンドポイントが別のホストへリダイレクトしても、そこへは送らない。
+func (c *A2ABackendClient) newMessageHTTPClient(card *a2a.AgentCard) *http.Client {
+	var endpoints []string
+	for _, iface := range card.SupportedInterfaces {
+		if iface.ProtocolBinding == a2a.TransportProtocolJSONRPC {
+			endpoints = append(endpoints, iface.URL)
+		}
+	}
+	return &http.Client{
+		Transport: httpClientRoundTripper(
+			c.cfg.AuthValue, c.cfg.EffectiveOAuth2(), c.cfg.TokenExchange, nil,
+			endpoints, c.cfg.ExtraHeaders,
+		),
+	}
 }
 
 // parseAgentCard は両形式の Agent Card を復号する。v1.0 の Card は
@@ -288,15 +303,16 @@ func (c *A2ABackendClient) resolveCard(
 	if len(card.SupportedInterfaces) == 0 {
 		return nil, nil, fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
 	}
+	messageHTTPClient := c.newMessageHTTPClient(card)
 	var client *a2aclient.Client
 	err = recoverToError(ctx, "a2a client from agent card", func() (err error) {
 		client, err = a2aclient.NewFromCard(
 			resolveCtx,
 			card,
 			a2aclient.WithDefaultsDisabled(),
-			a2aclient.WithJSONRPCTransport(c.messageHTTPClient),
+			a2aclient.WithJSONRPCTransport(messageHTTPClient),
 			a2av0.WithJSONRPCTransport(
-				a2av0.JSONRPCTransportConfig{Client: c.messageHTTPClient},
+				a2av0.JSONRPCTransportConfig{Client: messageHTTPClient},
 			),
 		)
 		return err

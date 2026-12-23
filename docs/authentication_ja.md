@@ -48,6 +48,8 @@ OpenAPI / Swagger バックエンドには届きません。呼び出し元の�
 | `googleServiceAccount` | サービスアカウント（または Application Default Credentials）で Google の API を呼ぶ |
 | `forwardCallerToken` | MCP の `http` バックエンドが単純な Bearer 認証で OAuth を広告せず、呼び出し元自身のトークンを渡したい |
 
+どの設定でも、資格情報は設定したバックエンドのホスト（とポート）にだけ送ります。対象は OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの Agent Card の取得先（`url`）と、`message/send` の送信先（Agent Card が宣言したエンドポイント）です。バックエンドが別のホストへリダイレクトした場合、そのリクエストからは `Authorization`、`authValue` のヘッダー、`headers` のヘッダーを外します。設定が `https` のときは、同じホストへの平文の `http` にも送りません。A2A エージェントの `message/send` の送信先は Agent Card が決めます。Card を配信するホストを信頼できるエージェントだけを設定してください。
+
 ### 静的ヘッダー（`authValue`）
 
 バックエンドへのすべてのリクエストに、固定のヘッダーを付けます。
