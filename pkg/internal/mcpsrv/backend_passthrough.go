@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // normalizeCacheable は SEP-2549 のキャッシュ項目に既定値を入れる。cacheScope は
@@ -19,6 +20,15 @@ func normalizeCacheable(c *mcp.Cacheable) {
 	if c.CacheScope == "" {
 		c.CacheScope = "public"
 	}
+}
+
+// redactBackendError は、バックエンドへの接続で起きた err から、接続先の URL の秘匿値を伏せる。
+// バックエンド自身が返した JSON-RPC エラーは、code と data ごとそのまま中継する。
+func redactBackendError(err error, urls ...string) error {
+	if _, ok := err.(*jsonrpc.Error); ok { //nolint:errorlint // 包まれていないものだけ
+		return err
+	}
+	return util.RedactError(err, urls...)
 }
 
 // protocolMetaPrefix は MCP が予約する _meta キーの接頭辞。

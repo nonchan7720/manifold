@@ -280,7 +280,9 @@ func (c *A2ABackendClient) exposedSkills(card *a2a.AgentCard) []a2a.AgentSkill {
 // クライアントを組み立てる。ロックを保持せずに呼ぶこと。
 func (c *A2ABackendClient) resolveCard(
 	ctx context.Context,
-) (*a2a.AgentCard, *a2aclient.Client, error) {
+) (_ *a2a.AgentCard, _ *a2aclient.Client, rErr error) {
+	defer func() { rErr = redactBackendError(rErr, c.cfg.URL) }()
+
 	resolveCtx, cancel := context.WithTimeout(ctx, c.cfg.CallTimeoutOrDefault())
 	defer cancel()
 
@@ -513,7 +515,13 @@ func (c *A2ABackendClient) CallTool(
 	defer cancel()
 	result, err := client.SendMessage(callCtx, &a2a.SendMessageRequest{Message: msg})
 	if err != nil {
-		return a2aErrorResult(fmt.Errorf("agent %s: send message: %w", c.name, err)), nil
+		urls := []string{c.cfg.URL}
+		for _, i := range card.SupportedInterfaces {
+			urls = append(urls, i.URL)
+		}
+		return a2aErrorResult(redactBackendError(
+			fmt.Errorf("agent %s: send message: %w", c.name, err), urls...,
+		)), nil
 	}
 	return c.toCallToolResult(ctx, result)
 }

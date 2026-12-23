@@ -410,6 +410,28 @@ func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	require.Equal(t, map[string]any{"email": "a@example.com"}, result.StructuredContent)
 }
 
+// リソースリンクの名前と説明は、呼び出し元の LLM が読むので検査する。URI は秘匿値を含みうる
+// ので送らない。
+func TestGuardrailPostCall_ResourceLink(t *testing.T) {
+	link := &mcp.ResourceLink{
+		URI:         "https://s3.example/x?X-Amz-Signature=secret",
+		Name:        "a@example.com.txt",
+		Description: "from a@example.com",
+	}
+	g := &fakeGuardrail{fn: maskEmail}
+
+	got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{link}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"a@example.com.txt", "from a@example.com"}, g.requests[0].Texts)
+	require.Equal(t, &mcp.ResourceLink{
+		URI:         "https://s3.example/x?X-Amz-Signature=secret",
+		Name:        "[EMAIL].txt",
+		Description: "from [EMAIL]",
+	}, got.(*mcp.CallToolResult).Content[0])
+	require.Equal(t, "from a@example.com", link.Description, "the original is not changed")
+}
+
 // メディアストレージへ保存したファイルは、結果に resource_link としてだけ現れる。
 // それでも files が有効なら、保存した中身をガードレールで検査する。
 func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
@@ -482,6 +504,7 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 		_, err := newClient(t, g, GuardrailOptions{PostCall: true}).
 			CallTool(t.Context(), &mcp.CallToolParams{Name: "image"})
 		require.NoError(t, err)
-		require.Empty(t, g.requests)
+		require.Len(t, g.requests, 1, "the name and description of the link are checked")
+		require.Empty(t, g.requests[0].Files)
 	})
 }

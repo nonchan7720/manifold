@@ -146,8 +146,19 @@ func authzHandleToolCall(
 	if !allowed {
 		return nil, errToolNotAllowedByPolicy
 	}
-	return next(ctx, method, req)
+	res, err := next(ctx, method, req)
+	if read, ok := res.(*mcp.ReadResourceResult); ok && read != nil {
+		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
+		copied := *read
+		copied.CacheScope = cacheScopePrivate
+		return &copied, err
+	}
+	return res, err
 }
+
+// cacheScopePrivate は、利用者ごとに判定した結果に付ける cacheScope（SEP-2549）。
+// "public" のままだと、経路上のキャッシュが、ある利用者の結果を別の利用者に返してよいことになる。
+const cacheScopePrivate = "private"
 
 // authzListSpec は authzHandleList が一覧系メソッドの結果を絞り込むための、
 // 結果の型 R と要素の型 T ごとの差分をまとめたもの。
@@ -171,6 +182,7 @@ var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
 		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
 		copied := *r
 		copied.Tools = filtered
+		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -185,6 +197,7 @@ var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
 		// 結果はパススルーの取得元やバックエンドと共有している可能性があるため複製する。
 		copied := *r
 		copied.Prompts = filtered
+		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -206,6 +219,7 @@ var authzResourcesListSpec = authzListSpec[*mcp.ListResourcesResult, *mcp.Resour
 		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
 		copied := *r
 		copied.Resources = filtered
+		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }
@@ -230,6 +244,7 @@ var authzResourceTemplatesListSpec = authzListSpec[
 	) *mcp.ListResourceTemplatesResult {
 		copied := *r
 		copied.ResourceTemplates = filtered
+		copied.CacheScope = cacheScopePrivate
 		return &copied
 	},
 }

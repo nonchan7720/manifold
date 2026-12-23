@@ -64,6 +64,7 @@ func TestAuthzMiddleware_ResourcesRead_Allowed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Contents, 1)
 	require.Equal(t, "TOP SECRET", res.Contents[0].Text)
+	require.Equal(t, "private", res.CacheScope, "the result depends on the user")
 }
 
 // 識別ヘッダーの無い要求は、Decider に問い合わせずに拒否する（tools/call と同じ）。
@@ -95,6 +96,7 @@ func TestAuthzMiddleware_ResourcesList_FiltersToAllowed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Resources, 1)
 	require.Equal(t, "ui://billing/invoice.html", res.Resources[0].URI)
+	require.Equal(t, "private", res.CacheScope, "the result depends on the user")
 
 	require.Equal(t, 1, d.allowedToolsCallCount())
 	var names []string

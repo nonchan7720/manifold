@@ -310,7 +310,9 @@ func (in *guardrailResponseInput) check(
 // opts.Files the images, audio and embedded resource blobs, and the files the
 // call saved to the media storage (uploadedFilesFrom). Other resource links
 // are not fetched: the caller reads them with resources/read, which
-// opts.ResourceRead checks.
+// opts.ResourceRead checks. Of a resource link, the name, title and
+// description are checked. Its URI is not: it can carry a credential (the
+// signature of a presigned URL), and a rewritten one would not resolve.
 func guardrailPostCall(
 	ctx context.Context,
 	g guardrail.Guardrail,
@@ -340,6 +342,20 @@ func guardrailPostCall(
 				rewritten.Resource = rc
 				copied.Content[i] = &rewritten
 			})
+		case *mcp.ResourceLink:
+			rewritten := *v
+			for _, field := range []*string{
+				&rewritten.Name, &rewritten.Title, &rewritten.Description,
+			} {
+				if *field == "" {
+					continue
+				}
+				in.addText(*field, func(text string) error {
+					*field = text
+					copied.Content[i] = &rewritten
+					return nil
+				})
+			}
 		case *mcp.ImageContent:
 			if opts.Files && len(v.Data) > 0 {
 				in.files = append(in.files, guardrail.File{MIMEType: v.MIMEType, Data: v.Data})

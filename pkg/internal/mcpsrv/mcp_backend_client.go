@@ -259,10 +259,14 @@ func (c *MCPBackendClient) invalidateSession(session *mcp.ClientSession) {
 // ユーザー・テナントをまたいでセッションが共有されることがない。
 // Close 済みのクライアントでは接続せずエラーを返し、接続中に Close が
 // 割り込んだ場合もセッションを破棄してエラーを返す（stdio パスと同じ挙動）。
+//
+// エラーは呼び出し元への応答・/mcp/list・監査ログに載るので、設定した url の秘匿値を伏せる。
 func (c *MCPBackendClient) withStatelessSession(
 	ctx context.Context,
 	fn func(*mcp.ClientSession) error,
-) error {
+) (rErr error) {
+	defer func() { rErr = redactBackendError(rErr, c.cfg.URL) }()
+
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
