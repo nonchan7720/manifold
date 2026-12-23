@@ -113,6 +113,37 @@ func Run(t *testing.T, newClient func(t *testing.T) store.Client, opts Options) 
 		require.Equal(t, "second", got)
 	})
 
+	t.Run("SetIfAbsent", func(t *testing.T) {
+		ctx := t.Context()
+		c := newClient(t)
+
+		stored, err := c.SetIfAbsent(ctx, "k", "first", time.Minute)
+		require.NoError(t, err)
+		require.True(t, stored)
+		stored, err = c.SetIfAbsent(ctx, "k", []byte("second"), time.Minute)
+		require.NoError(t, err)
+		require.False(t, stored)
+
+		got, err := c.Get(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, "first", got)
+	})
+
+	if opts.NegativeTTLExpires {
+		t.Run("SetIfAbsent_Expired", func(t *testing.T) {
+			ctx := t.Context()
+			c := newClient(t)
+
+			require.NoError(t, c.Set(ctx, "k", "old", -time.Second))
+			stored, err := c.SetIfAbsent(ctx, "k", "new", time.Minute)
+			require.NoError(t, err)
+			require.True(t, stored)
+			got, err := c.Get(ctx, "k")
+			require.NoError(t, err)
+			require.Equal(t, "new", got)
+		})
+	}
+
 	t.Run("Del", func(t *testing.T) {
 		ctx := t.Context()
 		c := newClient(t)
@@ -179,6 +210,9 @@ func Run(t *testing.T, newClient func(t *testing.T) store.Client, opts Options) 
 		// 呼び出し側のコンパイル時に保証される。ここでは返った値が使えることを確かめる。
 		var _ interface {
 			Set(ctx context.Context, key string, value any, expiration time.Duration) error
+			SetIfAbsent(
+				ctx context.Context, key string, value any, expiration time.Duration,
+			) (bool, error)
 			Get(ctx context.Context, key string) (string, error)
 			Del(ctx context.Context, key string) error
 			Expire(ctx context.Context, key string, expiration time.Duration) error

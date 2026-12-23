@@ -424,10 +424,17 @@ func (s *PairingService) getEdgeTokenLocked(
 		}
 		return "", "", errors.New("edge: get legacy edge token")
 	}
-	if err := s.store.Set(ctx, key, raw, edgeTokenSlidingTTL); err != nil {
+	// appendMu は別のレプリカには効かない。別のレプリカが先に引き継いでバインディングを足して
+	// いれば、上書きせずにその内容を使う。
+	stored, err := s.store.SetIfAbsent(ctx, key, raw, edgeTokenSlidingTTL)
+	if err != nil {
 		slog.WarnContext(ctx, "edge: could not migrate edge token; using the legacy entry",
 			slog.Any("error", err))
 		return raw, legacyKey, nil
+	}
+	if !stored {
+		raw, err = s.store.Get(ctx, key)
+		return raw, key, err
 	}
 	return raw, key, nil
 }
