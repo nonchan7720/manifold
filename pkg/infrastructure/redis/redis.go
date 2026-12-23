@@ -200,6 +200,26 @@ func (c *Client) Set(
 	return c.client.Set(ctx, c.prefixed(key), value, expiration).Err()
 }
 
+// SetIfAbsent stores value only when key does not exist (SET NX), and reports
+// whether it was stored.
+func (c *Client) SetIfAbsent(
+	ctx context.Context,
+	key string,
+	value any,
+	expiration time.Duration,
+) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "redis/Client/SetIfAbsent")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	err := c.client.SetArgs(
+		ctx, c.prefixed(key), value, redis.SetArgs{Mode: "NX", TTL: expiration},
+	).Err()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Get retrieves a string value by key
 func (c *Client) Get(ctx context.Context, key string) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "redis/Client/Get")

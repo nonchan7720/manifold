@@ -16,6 +16,9 @@ var ErrNotFound = errors.New("store: key not found")
 type Client interface {
 	// Set はキーに値をTTL付きで保存する。
 	Set(ctx context.Context, key string, value any, expiration time.Duration) error
+	// SetIfAbsent はキーが存在しない（または期限切れの）ときだけ、値をTTL付きで保存する。
+	// 判定と保存は不可分に行う。保存したかどうかを返す。
+	SetIfAbsent(ctx context.Context, key string, value any, expiration time.Duration) (bool, error)
 	// Get はキーに対応する値を文字列で返す。キーが存在しない場合はErrNotFoundを
 	// ラップしたエラーを返す。
 	Get(ctx context.Context, key string) (string, error)
