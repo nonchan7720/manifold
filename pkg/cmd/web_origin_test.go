@@ -67,7 +67,7 @@ func TestWebOriginMiddleware(t *testing.T) {
 			}
 			mux := http.NewServeMux()
 			mux.Handle("/mcp/{server_name}", webOriginMiddleware(
-				config.Servers{"svc": tt.server}, gateway, "server_name",
+				config.Servers{"svc": tt.server}, gateway, nil, "server_name",
 			)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
 
 			req := httptest.NewRequestWithContext(
@@ -112,10 +112,14 @@ func TestMCPListWebOriginMiddleware(t *testing.T) {
 	servers := config.Servers{
 		"stdio":  {Transport: config.MCPTransportStdio},
 		"caller": {Spec: "openapi.yaml"},
+		"both": {
+			Spec: "openapi.yaml", ForwardCallerToken: true,
+			ExtraHeaders: map[string]string{"x-api-key": "k"},
+		},
 	}
 	gateway := config.Gateway{AllowedOrigins: []string{"https://portal.example.com"}}
 	handler := mcpListWebOriginMiddleware(
-		servers, gateway, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		servers, gateway, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	)
 	const page = "https://evil.example"
 	for _, tt := range []struct {
@@ -126,6 +130,7 @@ func TestMCPListWebOriginMiddleware(t *testing.T) {
 		{"tools of a server", "?tools=true&server=stdio", page, http.StatusForbidden},
 		{"tools of an unknown server", "?tools=true&server=none", page, http.StatusForbidden},
 		{"tools with the caller token", "?tools=true&server=caller", page, http.StatusOK},
+		{"fixed headers without a token", "?tools=true&server=both", page, http.StatusForbidden},
 		{"allowed origin", "?tools=true", "https://portal.example.com", http.StatusOK},
 		{"no origin", "?tools=true", "", http.StatusOK},
 		{"without tools", "", page, http.StatusOK},
@@ -148,7 +153,10 @@ func TestMCPListWebOriginMiddleware(t *testing.T) {
 func TestMCPListWebOriginMiddleware_DNSRebinding(t *testing.T) {
 	servers := config.Servers{"caller": {Spec: "openapi.yaml"}}
 	srv := httptest.NewServer(mcpListWebOriginMiddleware(
-		servers, config.Gateway{}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		servers,
+		config.Gateway{},
+		nil,
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	))
 	defer srv.Close()
 	for _, tt := range []struct {
@@ -173,5 +181,19 @@ func TestMCPListWebOriginMiddleware_DNSRebinding(t *testing.T) {
 			require.NoError(t, resp.Body.Close())
 			require.Equal(t, tt.want, resp.StatusCode)
 		})
+	}
+}
+
+// source: header の identity は、hash が無ければページが推測して付けられる。
+func TestAcceptsUnverifiedCaller_ReverseIdentity(t *testing.T) {
+	identities := map[string]*config.IdentityProfile{
+		"jwt":     {Source: config.IdentitySourceJWT},
+		"user-id": {Source: config.IdentitySourceHeader, Header: "X-User-Id"},
+		"api-key": {Source: config.IdentitySourceHeader, Header: "X-Api-Key", Hash: true},
+	}
+	for identity, want := range map[string]bool{"jwt": false, "user-id": true, "api-key": false} {
+		srv := &config.Server{Transport: config.MCPTransportReverse, Identity: identity}
+		require.Equal(t, want, acceptsUnverifiedCaller(srv, false, identities), identity)
+		require.True(t, acceptsUnverifiedCaller(srv, true, identities), identity)
 	}
 }
