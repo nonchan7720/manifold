@@ -48,6 +48,7 @@ func TestDecodeArguments(t *testing.T) {
 			map[string]any{"s": "1234567890123456789", "b": true, "z": nil}},
 		{"null", `null`, nil},
 		{"empty object", `{}`, map[string]any{}},
+		{"omitted", ``, map[string]any{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
