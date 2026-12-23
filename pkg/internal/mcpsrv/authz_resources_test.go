@@ -188,7 +188,6 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 		"https://files.example.com/r.csv?X-Amz-Signature=SECRET&sig=SECRET",
 		"https://files.example.com/r.csv#key=SECRET",
 		"https://files.example.com/r.csv%3Ftoken=SECRET",
-		"https://proxy.example/https://user:SECRET@files.example.com/r.csv",
 	} {
 		d := &fakeDecider{allowResult: false}
 		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
@@ -258,6 +257,21 @@ func (d *denyingDecider) Allow(
 ) (bool, error) {
 	_, err := d.fakeDecider.Allow(ctx, p, t)
 	return t.Name != d.denied, err
+}
+
+func TestResourceURIForLog(t *testing.T) {
+	for uri, want := range map[string]string{
+		"file:///reports/q1.csv":                          "file:///reports/q1.csv",
+		"file:///C:/reports/q1.csv":                       "file:///C:/reports/q1.csv",
+		"memo:today":                                      "memo:today",
+		"https://a.example/r?sig=SECRET#x":                "https://a.example/r?REDACTED",
+		"https://a.example/https://SECRET@h/r.csv":        "https://a.example/https:/REDACTED",
+		"https://a.example/https://u:SEC/RET@h/r":         "https://a.example/https:/REDACTED",
+		"https://a.example/https%3A%2F%2Fu%3ASECRET%40h/": "https://a.example/https%3A%2FREDACTED",
+		"mysql:user:SECRET@h/db":                          "mysql:REDACTED@h/db",
+	} {
+		require.Equal(t, want, resourceURIForLog(uri), uri)
+	}
 }
 
 func TestResourceURIForms(t *testing.T) {
