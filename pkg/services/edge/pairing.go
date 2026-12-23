@@ -25,6 +25,7 @@ const (
 	pairingRateLimitTTL  = 30 * time.Second
 	edgeTokenSlidingTTL  = 30 * 24 * time.Hour
 	pairingCodeKeyPrefix = "edge:pairing_code:"
+	pairingUsedKeyPrefix = "edge:pairing_used:"
 	rateLimitKeyPrefix   = "edge:pairing_ratelimit:"
 	edgeTokenKeyPrefix   = "edge:token:"
 
@@ -49,6 +50,7 @@ const (
 // 防げるのはコードが平文のまま残ることだけで、キーを読める相手からコードを守るものではない。
 // そちらは有効期間（pairingCodeTTL）と単回使用で抑える。
 func pairingCodeKey(code string) string { return store.SecretKey(pairingCodeKeyPrefix, code) }
+func pairingUsedKey(code string) string { return store.SecretKey(pairingUsedKeyPrefix, code) }
 func pairFailureKey(code string) string { return store.SecretKey(pairFailureKeyPrefix, code) }
 func edgeTokenKey(token string) string  { return store.SecretKey(edgeTokenKeyPrefix, token) }
 
@@ -214,6 +216,15 @@ func (s *PairingService) ExchangeCode(
 			slog.ErrorContext(ctx, "edge: failed to record pairing code failure",
 				slog.String("error", recErr.Error()))
 		}
+		return "", ErrInvalidCode
+	}
+	// 読み出しと削除の間に同じコードの要求が並ぶと両方が通るので、先に使用済みの印を取った
+	// 要求だけを進める（別レプリカの要求も含めて 1 回だけ使える）。
+	claimed, err := s.store.SetIfAbsent(ctx, pairingUsedKey(code), "1", pairingCodeTTL)
+	if err != nil {
+		return "", fmt.Errorf("edge: claim pairing code: %w", err)
+	}
+	if !claimed {
 		return "", ErrInvalidCode
 	}
 	_ = s.store.Del(ctx, key)
