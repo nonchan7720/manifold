@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
@@ -839,6 +840,58 @@ func TestResultFilterRun_ResultTooLarge(t *testing.T) {
 	require.False(t, ok)
 	require.ErrorContains(t, err, "the result is too large to filter (it has too many JSON values)")
 	require.Zero(t, run.documents)
+}
+
+// 同時に走る絞り込みの合計メモリには上限があり、空きができるまで待つ。
+func TestResultFilterRun_WaitsForMemory(t *testing.T) {
+	query, err := jmespath.Compile("id", jmespath.Features{})
+	require.NoError(t, err)
+	require.NoError(t, resultFilterMemory.Acquire(t.Context(), resultFilterMemoryBudget))
+	held := true
+	defer func() {
+		if held {
+			resultFilterMemory.Release(resultFilterMemoryBudget)
+		}
+	}()
+
+	// 待っている間に呼び出し元が切断したら、待つのをやめる。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	run := &resultFilterRun{ctx: ctx, query: query}
+	_, _, err = run.filter([]byte(`{"id": 1}`))
+	require.ErrorIs(t, err, context.Canceled)
+
+	done := make(chan string, 1)
+	go func() {
+		run := &resultFilterRun{ctx: t.Context(), query: query}
+		out, _, _ := run.filter([]byte(`{"id": 1}`))
+		done <- string(out)
+	}()
+	select {
+	case out := <-done:
+		t.Fatalf("filtered without waiting for memory: %s", out)
+	case <-time.After(50 * time.Millisecond):
+	}
+	resultFilterMemory.Release(resultFilterMemoryBudget)
+	held = false
+	require.Equal(t, "1", <-done)
+
+	// 使い終わった分は返す（失敗した評価の分も）。
+	for _, doc := range []string{`{"id": 1}`, `not JSON`} {
+		_, _, err := (&resultFilterRun{ctx: t.Context(), query: query}).filter([]byte(doc))
+		require.NoError(t, err)
+	}
+	require.True(t, resultFilterMemory.TryAcquire(resultFilterMemoryBudget))
+	resultFilterMemory.Release(resultFilterMemoryBudget)
+}
+
+// 1 回の見積もりが合計の上限を超えても、待ち続けずに単独で走る。
+func TestResultFilterRun_EstimateAboveTheBudget(t *testing.T) {
+	run := &resultFilterRun{ctx: t.Context()}
+	release, err := run.reserveMemory(resultFilterMemoryBudget + 1)
+	require.NoError(t, err)
+	require.False(t, resultFilterMemory.TryAcquire(1))
+	release()
 }
 
 // 上限を超えるテキストは、JSON なら断り、JSON に見える文字で始まるだけの文章ならそのまま返す

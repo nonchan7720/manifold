@@ -56,6 +56,35 @@ const (
 	entryBytes  = 80  // オブジェクトのキー 1 つ（キー、値、途中の結果）
 )
 
+// evaluationMemory は、評価が作る値の大きさの上限（バイト）を返す。size はドキュメントの長さ、
+// nodes は値の個数。
+func evaluationMemory(size, nodes int) int {
+	return min(memoryFactor*(size+nodes*documentBytesPerNode)+baseMemory, maxMemory)
+}
+
+// decodedBytesPerNode は、Decode が値 1 つにつき使うメモリの見積もり（実測の最大は、キーの多い
+// オブジェクトの 124 バイト）。
+const decodedBytesPerNode = 128
+
+// EstimateMemory は、doc を Decode して式を適用するときに使うメモリの上限の見積もり（バイト）を、
+// 読み込まずに返す。同時に走る評価の合計を呼び出し側が抑えるためのもの。
+func EstimateMemory(doc []byte) int {
+	return EstimateDecodeMemory(doc) + evaluationMemory(len(doc), maxNodes(doc))
+}
+
+// EstimateDecodeMemory は、doc を Decode するときに使うメモリの上限の見積もり（バイト）を返す。
+func EstimateDecodeMemory(doc []byte) int {
+	return len(doc) + maxNodes(doc)*decodedBytesPerNode
+}
+
+// maxNodes は、doc の値の個数を超えない範囲で見積もる。どの値も、直前に "[" "," ":" のどれかが
+// ある（最上位の値を除く）。文字列の中の分は多めに数える。
+func maxNodes(doc []byte) int {
+	n := 1 + bytes.Count(doc, []byte("[")) + bytes.Count(doc, []byte(",")) +
+		bytes.Count(doc, []byte(":"))
+	return min(n, maxDocumentValues)
+}
+
 // ErrTooExpensive は式の評価が作業量の上限を超えたことを表す。
 var ErrTooExpensive = errors.New("the expression is too expensive to evaluate on this result")
 
@@ -100,7 +129,7 @@ func (q *Query) Search(ctx context.Context, d *Document) (out []byte, rErr error
 	it := &interp{
 		ctx:      ctx,
 		limit:    min(d.nodes*stepsPerNode+baseSteps, maxSteps),
-		memLimit: min(memoryFactor*(d.size+d.nodes*documentBytesPerNode)+baseMemory, maxMemory),
+		memLimit: evaluationMemory(d.size, d.nodes),
 	}
 	v, err := it.eval(q.root, d.root)
 	if err != nil {

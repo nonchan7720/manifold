@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,6 +208,20 @@ func TestOPADecider_Allow_NonOKStatus_Error(t *testing.T) {
 		ToolRef{Server: "billing-svc", Name: "create_invoice"},
 	)
 	require.Error(t, err)
+}
+
+func TestOPADecider_Allow_ResponseTooLarge_Error(t *testing.T) {
+	s := newOPAStub(t)
+	s.response = `{"padding":"` + strings.Repeat("x", maxOPAResponseSize) + `","result":true}`
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+
+	allowed, err := d.Allow(
+		t.Context(),
+		testPrincipal(),
+		ToolRef{Server: "billing-svc", Name: "create_invoice"},
+	)
+	require.ErrorContains(t, err, "response body exceeds")
+	require.False(t, allowed)
 }
 
 func TestOPADecider_Allow_Timeout_Error(t *testing.T) {

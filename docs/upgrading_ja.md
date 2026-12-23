@@ -113,6 +113,8 @@
 
 - バックエンドの応答（OpenAPI / Swagger の上流、MCP の `http` バックエンド、A2A のエージェント）: 1 つにつき 100 MiB。これより大きなファイルを返す API をツールにしている場合、その呼び出しは失敗します。
 - `http(s)` で取得する spec と、外部 `$ref` の文書: 1 つにつき 50 MiB。
+- `authz` の OPA の応答: 1 つにつき 16 MiB。超えると拒否になります。
+- `tools.resultFilter` で同時に絞り込む結果: 使うメモリの見積もりの合計で 512 MiB。こちらはエラーにならず、超える分は前の絞り込みが終わるまで待ちます。
 - `prompts.url` のドキュメントでは、テンプレートの `range`・`template`・`block` と `printf` などの関数を使えなくなります（[一覧](openapi_ja.md#openapi-バックエンドの-promptsprompts)）。使っていると、そのサーバーの `prompts/list` と `prompts/get` がエラーになります。`prompts.file` は変わりません。
 - `prompts.url` の取得は `callTimeout`（既定 `10s`）で打ち切り、`prompts/get` が返すメッセージは合計 4 MiB までになります。取得に 10 秒以上かかっていた場合は、`callTimeout` を延ばしてください。
 - 設定ファイルと永続データは変わりません。**ロールバック**すると、上限は無くなります。

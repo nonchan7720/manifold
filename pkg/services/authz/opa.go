@@ -23,6 +23,10 @@ type opaAllowedToolsResult struct {
 	Result *[]map[string]any `json:"result"`
 }
 
+// maxOPAResponseSize は OPA の応答の最大バイト数。応答は判定 1 つか、送ったツールの一覧の一部なので、
+// これより大きいのは異常な応答。超えたらエラーになり、判定は拒否になる。
+const maxOPAResponseSize = 16 << 20
+
 // OPADecider is a Decider backed by an OPA sidecar's REST data API.
 type OPADecider struct {
 	opaURL       string
@@ -79,6 +83,7 @@ func (d *OPADecider) post(ctx context.Context, path string, input, out any) (rEr
 		return fmt.Errorf("authz: call OPA: %w", err)
 	}
 	defer resp.Body.Close() //nolint: errcheck
+	client.LimitResponseBody(resp, maxOPAResponseSize)
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("authz: OPA %s returned status %d", path, resp.StatusCode)
