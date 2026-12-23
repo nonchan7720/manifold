@@ -230,6 +230,54 @@ func TestReverseGateway_HandleAppUp_ThenResolveServer_ForwardsToolCall(t *testin
 	require.Equal(t, "dom-snapshot", text.Text)
 }
 
+// 置き換えられるタブが遅いツールを実行していても、新しいタブの app.up は待たされない。
+// 実行中の呼び出しは、最後まで結果を返す。
+func TestReverseGateway_HandleAppUp_DoesNotWaitForDisplacedTabCalls(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey, Origin: "https://app1.example.com",
+		AppSession: "tab-a", ConnID: "conn-a",
+	}
+	page := connectFakeTab(t, gateway, binding)
+	started, release := make(chan struct{}), make(chan struct{})
+	page.AddTool(
+		&mcp.Tool{Name: "read_dom", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(started)
+			<-release
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow"}}}, nil
+		},
+	)
+	srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
+	require.NoError(t, err)
+	session := connectSession(t, srv)
+	called := make(chan string, 1)
+	go func() {
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_dom"})
+		if err != nil || len(res.Content) == 0 {
+			called <- fmt.Sprint(err)
+			return
+		}
+		called <- res.Content[0].(*mcp.TextContent).Text
+	}()
+	<-started
+
+	bound := make(chan struct{})
+	binding.AppSession, binding.ConnID = "tab-b", "conn-b"
+	go func() {
+		defer close(bound)
+		connectFakeTab(t, gateway, binding)
+	}()
+	select {
+	case <-bound:
+	case <-time.After(5 * time.Second):
+		t.Error("app.up waited for the displaced tab's running call")
+	}
+	close(release)
+	require.Equal(t, "slow", <-called)
+	<-bound
+}
+
 func TestReverseGateway_HandleAppDown_ToolCallReturnsFriendlyError(t *testing.T) {
 	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
 	binding := domainedge.Binding{
