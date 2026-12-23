@@ -38,3 +38,26 @@ func TestSendProbeRequest_CrossHostRedirect_DoesNotForwardStaticHeaders(t *testi
 	require.Empty(t, redirected.Get("X-Api-Key"))
 	require.Empty(t, redirected.Get("Authorization"))
 }
+
+// 静的ヘッダーで認証できるバックエンドは probe の initialize でセッションを作るので、閉じる。
+func TestSendProbeRequest_InitializeSucceeds_ClosesSession(t *testing.T) {
+	var deleted []http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleted = append(deleted, r.Header.Clone())
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Mcp-Session-Id", "session-1")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(backend.Close)
+
+	_, err := sendProbeRequest(t.Context(), backend.URL, &http.Client{}, map[string]string{
+		"X-Api-Key": "operator-secret",
+	})
+	require.ErrorContains(t, err, "backend did not return 401")
+	require.Len(t, deleted, 1)
+	require.Equal(t, "session-1", deleted[0].Get("Mcp-Session-Id"))
+	require.Equal(t, "operator-secret", deleted[0].Get("X-Api-Key"))
+}
