@@ -61,6 +61,9 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
   let reconnectAttempt = 0;
   let stopped = false;
   let awaitingPong = false;
+  // Identifies the latest connect(); an older one still reading credentials
+  // must not open a second socket.
+  let generation = 0;
 
   function setStatus(status: EdgeConnectionStatus) {
     deps.onStatusChange?.(status);
@@ -140,8 +143,11 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
   }
 
   async function connect(): Promise<void> {
+    generation += 1;
+    const current = generation;
     const credentials = await deps.getCredentials();
-    if (stopped) return; // stop() ran while the credentials were being read
+    // stop() or start() ran while the credentials were being read
+    if (stopped || current !== generation) return;
     if (!credentials) {
       setStatus("closed");
       return;
@@ -150,8 +156,13 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
     setStatus("connecting");
     const ws = deps.connectSocket(credentials.edgeUrl);
     socket = ws;
-    ws.onopen = () => send(buildAuthFrame(credentials.edgeToken));
-    ws.onmessage = (event) => handleMessage(event.data);
+    // A socket that drop() let go of may still open or deliver a message.
+    ws.onopen = () => {
+      if (socket === ws) send(buildAuthFrame(credentials.edgeToken));
+    };
+    ws.onmessage = (event) => {
+      if (socket === ws) handleMessage(event.data);
+    };
     ws.onclose = (event) => {
       // stop() already let go of this socket; a later start() may own a new one.
       if (socket !== ws) return;
@@ -168,21 +179,27 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
     };
   }
 
+  /** Lets go of the current socket and any pending retry. */
+  function drop() {
+    clearHeartbeat();
+    if (reconnectTimer !== undefined) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    const closing = socket;
+    socket = undefined;
+    closing?.close();
+  }
+
   return {
     async start() {
       stopped = false;
+      drop();
       await connect();
     },
     stop() {
       stopped = true;
-      clearHeartbeat();
-      if (reconnectTimer !== undefined) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = undefined;
-      }
-      const closing = socket;
-      socket = undefined;
-      closing?.close();
+      drop();
       setStatus("closed");
     },
     sendMcpFrame(origin, appSession, payload) {

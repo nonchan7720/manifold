@@ -311,6 +311,36 @@ async function main() {
       `an unpaired identityKey must only see create_pairing_code, got: ${results.userBToolNames}`,
     );
 
+    // --- Step: add user-b's pairing to the already paired extension. Both
+    // identities must then reach the tab through the one edge token. ---
+    await popup.fill("#pairing-code", await issuePairingCode(tokenB));
+    await popup.screenshot({ path: path.join(SHOT_DIR, "05a-popup-add-pairing.png") });
+    const tokenBeforeAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+    await popup.click("button[type=submit]");
+    await popup.waitForTimeout(1000);
+    await popup.screenshot({ path: path.join(SHOT_DIR, "05b-popup-pairing-added.png") });
+    results.addPairingError = await popup.textContent("#error");
+    assertExpected(!results.addPairingError, `adding a pairing failed: ${results.addPairingError}`);
+    const tokenAfterAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+    assertExpected(
+      tokenBeforeAdding.edgeToken && tokenBeforeAdding.edgeToken === tokenAfterAdding.edgeToken,
+      "adding a pairing must keep the stored edge token",
+    );
+    for (const [user, token] of [["user-a", tokenA], ["user-b", tokenB]]) {
+      let text;
+      for (let i = 0; i < 10 && text !== `hello ${user}`; i++) {
+        if (i > 0) await sleep(1000);
+        const c = await newMcpClient(token);
+        const result = await c
+          .callTool({ name: "echo", arguments: { message: `hello ${user}` } })
+          .catch((error) => ({ content: [{ text: String(error) }] }));
+        await c.close();
+        text = result.content?.[0]?.text;
+      }
+      log(`echo as ${user} after adding the pairing:`, text);
+      assertExpected(text === `hello ${user}`, `echo as ${user} after adding a pairing, got: ${text}`);
+    }
+
     // --- Step: a rotated JWT for the SAME sub must still reach user-a's
     // paired tab — proves routing is keyed by identityKey, not by the
     // Bearer string. ---

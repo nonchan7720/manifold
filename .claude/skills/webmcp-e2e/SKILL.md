@@ -89,14 +89,16 @@ cd ../../../.. && node .claude/skills/webmcp-e2e/scripts/e2e-remote.mjs
 3. `sub=e2e-user-a` の JWT で `create_pairing_code` を呼びコード取得 → 拡張でペアリング
 4. デモページのタブ接続後、tools/list・echo・increment_counter を検証
 5. 別 `sub`(`e2e-user-b`、未ペアリング)の JWT で `tools/list` すると `create_pairing_code` のみ返ることを確認(identityKey ごとのルーティング分離)
-6. タブクローズ後の tools/call エラーを確認
-7. Manifold プロセスと JWKS サーバーを終了
+6. ペアリング済みの拡張に user-b のコードを追加し、両方の利用者から同じタブへ届くことを確認
+7. タブクローズ後の tools/call エラーを確認
+8. Manifold プロセスと JWKS サーバーを終了
 
 | 検証項目 | 期待結果 |
 | --- | --- |
 | user-a: タブ接続後の tools/list | `create_pairing_code, echo, get_current_time, increment_counter, decrement_counter` |
 | user-a: `echo("...")` / `increment_counter(by: 3)` | static と同じ |
 | user-b(別 identityKey、未ペアリング)の tools/list | `create_pairing_code` のみ |
+| ペアリング済みの拡張に user-b のコードを追加 | edge token は変わらず、user-a と user-b の両方の `echo` が通る |
 | user-a: タブを閉じて tools/call | static と同じ |
 
 ## 証跡（必須）
