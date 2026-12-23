@@ -67,6 +67,23 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	require.Equal(t, "gzip", got.Header.Get("Accept-Encoding"), "net/http must keep decompressing")
 }
 
+// カンマや空白を含む値を引用符で囲まない。
+func TestCreateToolFunction_CookieParameter_SendsValueAsIs(t *testing.T) {
+	srv, request := newHeaderCaptureServer(t)
+	operation := &openapi3.Operation{Parameters: openapi3.Parameters{
+		param("cookie", "ids"), param("cookie", "name"),
+	}}
+	fn := CreateToolFunction(srv.Client(), "/", "get", operation, srv.URL, nil, false)
+	_, _, err := fn(t.Context(), map[string]any{"ids": []any{1, 2}, "name": "a b"})
+	require.NoError(t, err)
+	require.Equal(t, "ids=1,2; name=a b", request().Header.Get("Cookie"))
+
+	for _, value := range []string{"a\r\nX-Injected: 1", "a;b", `a"b`, "a\x00b"} {
+		_, _, err = fn(t.Context(), map[string]any{"name": value})
+		require.ErrorContains(t, err, `cookie parameter "name"`)
+	}
+}
+
 func TestCreateToolFunction_CookieParameter_RejectsInjection(t *testing.T) {
 	operation := &openapi3.Operation{Parameters: openapi3.Parameters{param("cookie", "lang")}}
 	fn := CreateToolFunction(
