@@ -6,8 +6,12 @@ import (
 	"strings"
 )
 
-// urlInText は、文章（エラー文など）に含まれる絶対 URL に一致する。
-var urlInText = regexp.MustCompile("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s\"'<>`]+")
+// urlInText は、文章（エラー文など）に含まれる絶対 URL に一致する。"'" は URL の中でも使えるので
+// 区切りとみなさない（そこで切ると、後ろの秘匿値を見落とす）。
+var urlInText = regexp.MustCompile("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s\"<>`]+")
+
+// urlTrailingPunctuation は、文章の中の URL の直後に続きやすい、URL の一部ではない記号。
+const urlTrailingPunctuation = "'),.;:"
 
 // maxNestedURLDepth は、クエリの値に入れ子になった URL を調べる深さの上限。超えた値は
 // 中を調べずに丸ごとマスクする（上限が無いと、計算量が入力の長さの 2 乗になる）。
@@ -88,13 +92,14 @@ func redactText(text string, depth int) (_ string, masked bool) {
 	if depth > maxNestedURLDepth {
 		return redactedValue, true
 	}
-	text = urlInText.ReplaceAllStringFunc(text, func(rawURL string) string {
+	text = urlInText.ReplaceAllStringFunc(text, func(match string) string {
+		rawURL := strings.TrimRight(match, urlTrailingPunctuation)
 		redacted, urlMasked := redactURL(rawURL, depth)
 		if !urlMasked {
-			return rawURL
+			return match
 		}
 		masked = true
-		return redacted
+		return redacted + match[len(rawURL):]
 	})
 	return text, masked
 }
