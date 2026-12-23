@@ -214,7 +214,7 @@ var errSpecBaseURLUnresolved = errors.New(
 )
 
 // validateLocalSpecBaseURL checks that a local spec file names an absolute
-// http(s) base URL (OpenAPI 3 servers[0].url, or Swagger 2 host), which is
+// http(s) base URL (the url of OpenAPI 3's first server, or Swagger 2 host), which is
 // what the gateway derives baseURL from when it is omitted. Remote specs
 // (http(s), configmap://) are not fetched during validation and an
 // unreadable or unparsable file is left to surface at startup, so both pass.
@@ -227,17 +227,20 @@ func validateLocalSpecBaseURL(spec string) error {
 	if err != nil {
 		return nil //nolint:nilerr // reported when the gateway loads the spec
 	}
+	type server struct {
+		URL string `yaml:"url"`
+	}
 	var doc struct {
-		Swagger string `yaml:"swagger"`
-		Host    string `yaml:"host"`
-		Servers []struct {
-			URL string `yaml:"url"`
-		} `yaml:"servers"`
+		Swagger string    `yaml:"swagger"`
+		Host    string    `yaml:"host"`
+		Servers []*server `yaml:"servers"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil //nolint:nilerr // reported when the gateway loads the spec
 	}
-	if len(doc.Servers) == 0 {
+	// Null entries are skipped, as oastomcptool.GetBaseUrlFromOpenAPI3 does.
+	i := slices.IndexFunc(doc.Servers, func(s *server) bool { return s != nil })
+	if i < 0 {
 		// host is Swagger 2's base URL; an OpenAPI 3 spec's is servers only
 		// (oastomcptool.GetBaseUrlFromOpenAPI3 ignores host).
 		if doc.Swagger != "" && doc.Host != "" {
@@ -245,11 +248,12 @@ func validateLocalSpecBaseURL(spec string) error {
 		}
 		return errSpecBaseURLUnresolved
 	}
-	if u, err := url.Parse(doc.Servers[0].URL); err == nil &&
+	serverURL := doc.Servers[i].URL
+	if u, err := url.Parse(serverURL); err == nil &&
 		(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (servers[0].url is %q)", errSpecBaseURLUnresolved, doc.Servers[0].URL)
+	return fmt.Errorf("%w (servers[%d].url is %q)", errSpecBaseURLUnresolved, i, serverURL)
 }
 
 // validateDerivableBaseURL checks that an omitted baseURL can be derived from
