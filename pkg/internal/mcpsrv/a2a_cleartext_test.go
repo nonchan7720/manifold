@@ -3,6 +3,8 @@ package mcpsrv
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -83,9 +85,12 @@ func TestA2ABackendClient_PrefersHTTPSEndpoint(t *testing.T) {
 			agent := newStubA2AAgent(t, false)
 			agent.result = a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("ok"))
 			card := agent.card()
-			cards := httptest.NewTLSServer(http.HandlerFunc(
+			cards := httptest.NewUnstartedServer(http.HandlerFunc(
 				func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(card) },
 			))
+			// 証明書のエラーは別のゴルーチンから標準のログに書かれ、下の logs と競合する。
+			cards.Config.ErrorLog = log.New(io.Discard, "", 0)
+			cards.StartTLS()
 			t.Cleanup(cards.Close)
 			card.SupportedInterfaces = append(card.SupportedInterfaces, &a2a.AgentInterface{
 				URL: cards.URL + "/rpc", ProtocolBinding: tt.binding, ProtocolVersion: tt.version,
