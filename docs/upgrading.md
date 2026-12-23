@@ -52,6 +52,10 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - If a reverse proxy exposes `/edge/*` path by path, let `/edge/unpair` through as well.
 - No config file or persisted data format change. **Rolling update**: a connection held by a 1.32.x pod is not dropped when its token is revoked (reconnecting is refused). **Rolling back** returns to the old behavior.
 
+**The limit on pairing attempts now applies per address range for IPv6.** In 1.32.x and earlier, `/edge/pair` accepted 10 requests per minute from one IP address. A single IPv6 host can use a large number of addresses, so changing the address avoided the limit. Manifold now accepts 10 per minute from each IPv6 `/64` and 100 per minute from each `/48`. Requests over the limit still get `429 rate_limited`. The IPv4 limit is unchanged.
+
+- No config change. **Rolling update**: old and new pods count attempts from IPv6 separately. **Rolling back** returns to the old counting.
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.

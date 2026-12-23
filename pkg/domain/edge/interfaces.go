@@ -46,12 +46,13 @@ type Registry interface {
 	// the caller can tear it down.
 	Bind(ctx context.Context, binding Binding, handle any) (previous any, hadPrevious bool)
 
-	// Unbind removes the binding if appSession still matches the currently
-	// bound generation, returning its handle.
+	// Unbind removes the binding if appSession and connID still match the
+	// currently bound generation, returning its handle. The same tab
+	// (appSession) can be bound again through a newer connection.
 	Unbind(
 		ctx context.Context,
 		identityKey IdentityKey,
-		origin, appSession string,
+		origin, appSession, connID string,
 	) (handle any, ok bool)
 
 	// Resolve returns the handle bound to (identityKey, origin), if a tab is

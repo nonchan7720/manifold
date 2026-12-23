@@ -244,6 +244,7 @@ func TestReverseGateway_HandleAppDown_ToolCallReturnsFriendlyError(t *testing.T)
 		[]domainedge.IdentityKey{binding.IdentityKey},
 		binding.Origin,
 		binding.AppSession,
+		binding.ConnID,
 	)
 
 	srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
@@ -399,7 +400,9 @@ func TestReverseGateway_HandleAppDown_MultipleIdentityKeys_UnbindsAllKeys(t *tes
 	identityKeys := []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}
 	connectFakeTabMultiKey(t, gateway, identityKeys, binding)
 
-	gateway.HandleAppDown(t.Context(), identityKeys, binding.Origin, binding.AppSession)
+	gateway.HandleAppDown(
+		t.Context(), identityKeys, binding.Origin, binding.AppSession, binding.ConnID,
+	)
 
 	for _, key := range identityKeys {
 		_, ok := registry.Resolve(t.Context(), key, binding.Origin)
@@ -722,44 +725,29 @@ func TestReverseGateway_ResolveServer_RemotePairing_DifferentIdentityKeys_Distin
 	require.NotSame(t, srvA, srvB, "each identityKey must get its own per-user server")
 }
 
-func TestReverseGateway_ResolveServer_ConcurrentFirstAccess_BuildsOnce(t *testing.T) {
+// identityKey はヘッダーの値のまま（未検証）のことがあるので、タブがつながっていない
+// identityKey のサーバーは残さない。
+func TestReverseGateway_ResolveServer_WithoutTab_KeepsNothing(t *testing.T) {
 	gateway := newTestReverseGateway(
 		t,
 		staticReverseServers(),
 		config.EdgeConfig{Pairing: config.PairingConfig{Type: config.PairingTypeRemote}},
 	)
-	ctx := domainedge.WithIdentityKey(t.Context(), domainedge.IdentityKey("oauth:user-concurrent"))
-
-	const n = 20
-	servers := make([]*mcp.Server, n)
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	wg.Add(n)
-	for i := range n {
-		go func(i int) {
-			defer wg.Done()
-			servers[i], errs[i] = gateway.ResolveServer(ctx, "app1")
-		}(i)
-	}
-	wg.Wait()
-
-	for i := range n {
-		require.NoError(t, errs[i])
-		require.Same(
-			t,
-			servers[0],
-			servers[i],
-			"concurrent first access must not build more than one server",
+	for i := range 20 {
+		ctx := domainedge.WithIdentityKey(
+			t.Context(), domainedge.IdentityKey(fmt.Sprintf("header:%d", i)),
 		)
+		srv, err := gateway.ResolveServer(ctx, "app1")
+		require.NoError(t, err)
+		require.NotNil(t, srv)
 	}
+	require.Empty(t, gateway.userServers)
 }
 
 // TestReverseGateway_ConcurrentResolveServerAndHandleAppUp_SessionToolsSurvive guards
-// against ResolveServer's lazy first-build racing HandleAppUp's rebuild for
-// the same brand-new identityKey: both write to g.userServers under
-// g.mu, so if ResolveServer's base (session=nil) build wins the write after
-// HandleAppUp's session-carrying build already landed, the session's tools
-// would silently disappear behind create_pairing_code-only again.
+// against ResolveServer racing HandleAppUp for the same brand-new identityKey:
+// the base server ResolveServer builds must never replace the session-carrying
+// one, or the session's tools would silently disappear.
 func TestReverseGateway_ConcurrentResolveServerAndHandleAppUp_SessionToolsSurvive(t *testing.T) {
 	gateway := newTestReverseGateway(
 		t,
@@ -1200,4 +1188,56 @@ func TestReverseGateway_HandleAppUp_ReplayAndLaterChange_Serialized(t *testing.T
 	// No stale publish may follow.
 	time.Sleep(300 * time.Millisecond)
 	require.Contains(t, listUserServerTools(t, gateway), "late")
+}
+
+// タブが tools/list_changed を連投しても、処理中の作り直しが終わったあとの 1 回にまとめる。
+func TestReverseGateway_HandleAppUp_ListChangedFlood_IsCoalesced(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	var (
+		calls   atomic.Int32
+		release = make(chan struct{})
+		started = make(chan struct{})
+		pageCh  = make(chan *mcp.Server, 1)
+	)
+	require.NoError(t, appUpWithListHook(
+		t,
+		gateway,
+		binding,
+		func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+			calls.Store(call)
+			switch call {
+			case 1:
+				pageCh <- page
+			case 2:
+				close(started)
+				<-release
+			}
+			return next()
+		},
+	))
+	page := <-pageCh
+	page.AddTool(addedTool())
+	<-started
+	const last = 30
+	for i := range last + 1 {
+		page.AddTool(
+			&mcp.Tool{Name: fmt.Sprintf("t%d", i), InputSchema: map[string]any{"type": "object"}},
+			func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{}, nil
+			},
+		)
+		// SDK は近い変更の通知を 1 つにまとめるので、間を空けて通知を分ける。
+		time.Sleep(15 * time.Millisecond)
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), fmt.Sprintf("t%d", last))
+	}, 5*time.Second, 10*time.Millisecond)
+	require.LessOrEqual(t, calls.Load(), int32(4))
 }

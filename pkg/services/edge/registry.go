@@ -57,7 +57,7 @@ func (r *InMemoryRegistry) Bind(
 func (r *InMemoryRegistry) Unbind(
 	ctx context.Context,
 	identityKey edge.IdentityKey,
-	origin, appSession string,
+	origin, appSession, connID string,
 ) (handle any, ok bool) {
 	ctx = trace.StartSpan(ctx, "edge/InMemoryRegistry/Unbind")
 	defer func() { trace.EndSpan(ctx, nil) }()
@@ -67,7 +67,7 @@ func (r *InMemoryRegistry) Unbind(
 
 	key := bindingKey(identityKey, origin)
 	entry, exists := r.bindings[key]
-	if !exists || entry.binding.AppSession != appSession {
+	if !exists || entry.binding.AppSession != appSession || entry.binding.ConnID != connID {
 		return nil, false
 	}
 	delete(r.bindings, key)

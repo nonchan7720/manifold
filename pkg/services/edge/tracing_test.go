@@ -119,7 +119,13 @@ func TestInMemoryRegistry_Unbind_RecordsSpan(t *testing.T) {
 	exporter := setupTracerProvider(t)
 	r := NewInMemoryRegistry()
 
-	r.Unbind(t.Context(), domainedge.StaticIdentityKey, "https://app1.example.com", "session-1")
+	r.Unbind(
+		t.Context(),
+		domainedge.StaticIdentityKey,
+		"https://app1.example.com",
+		"session-1",
+		"conn-1",
+	)
 
 	require.True(t, hasSpanNamed(exporter, "edge/InMemoryRegistry/Unbind"))
 }

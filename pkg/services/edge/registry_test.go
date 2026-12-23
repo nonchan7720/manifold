@@ -85,7 +85,7 @@ func TestInMemoryRegistry_Unbind_MatchingAppSession(t *testing.T) {
 		ConnID:      "conn-1",
 	}, "handle-1")
 
-	handle, ok := r.Unbind(t.Context(), edge.StaticIdentityKey, origin, "session-1")
+	handle, ok := r.Unbind(t.Context(), edge.StaticIdentityKey, origin, "session-1", "conn-1")
 	require.True(t, ok)
 	require.Equal(t, "handle-1", handle)
 
@@ -110,12 +110,29 @@ func TestInMemoryRegistry_Unbind_StaleAppSession_NoOp(t *testing.T) {
 		ConnID:      "conn-1",
 	}, "handle-2")
 
-	_, ok := r.Unbind(t.Context(), edge.StaticIdentityKey, origin, "session-1")
+	_, ok := r.Unbind(t.Context(), edge.StaticIdentityKey, origin, "session-1", "conn-1")
 	require.False(t, ok)
 
 	handle, ok := r.Resolve(t.Context(), edge.StaticIdentityKey, origin)
 	require.True(t, ok)
 	require.Equal(t, "handle-2", handle)
+}
+
+func TestInMemoryRegistry_Unbind_StaleConnection_NoOp(t *testing.T) {
+	// 同じタブが新しい接続でつながり直したあとに、古い接続の後始末が届いても down させない。
+	r := NewInMemoryRegistry()
+	origin := "https://app1.example.com"
+	r.Bind(t.Context(), edge.Binding{
+		IdentityKey: edge.StaticIdentityKey,
+		Origin:      origin,
+		AppSession:  "session-1",
+		ConnID:      "conn-2",
+	}, "handle-2")
+
+	_, ok := r.Unbind(t.Context(), edge.StaticIdentityKey, origin, "session-1", "conn-1")
+	require.False(t, ok)
+	_, ok = r.Resolve(t.Context(), edge.StaticIdentityKey, origin)
+	require.True(t, ok)
 }
 
 func TestInMemoryRegistry_DropConnection_RemovesAllOwnedBindings(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -33,7 +34,10 @@ const (
 	// 持ち越し判断事項 #4 in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 	pairIPRateLimitWindow = time.Minute
 	pairIPRateLimitMax    = 10
-	ipRateLimitKeyPrefix  = "edge:pair_ratelimit:"
+	// pairIPv6SiteRateLimitMax は、IPv6 の /48 全体での上限。/48 は 1 契約で手に入るので、
+	// /64 ごとの上限だけでは、/64 を変えながら 65,536 倍まで試せる。
+	pairIPv6SiteRateLimitMax = 100
+	ipRateLimitKeyPrefix     = "edge:pair_ratelimit:"
 
 	// pairFailureLimit is how many ErrInvalidCode exchanges against the same
 	// code value block it for the rest of its TTL window.
@@ -138,10 +142,43 @@ func (s *PairingService) IssueCode(
 	return code, nil
 }
 
-// RateLimitPairAttempt increments a fixed one-minute-window counter for ip
+// ipRateLimit は、key で数える試行回数の上限。
+type ipRateLimit struct {
+	key string
+	max int
+}
+
+// nat64Prefix は、IPv4 のアドレスを下位 32 ビットに埋め込む IPv6 の範囲（RFC 6052）。
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// ipRateLimits は、ip からの試行を数える単位を、狭いものから順に返す。
+//
+// IPv6 は 1 台の端末でも /64 の中のアドレスを自由に使えるので、アドレス単位では制限に
+// ならない。/64 と、それを束ねた /48 で数える。
+func ipRateLimits(ip string) []ipRateLimit {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return []ipRateLimit{{key: ip, max: pairIPRateLimitMax}}
+	}
+	addr = addr.Unmap().WithZone("")
+	if nat64Prefix.Contains(addr) {
+		b := addr.As16()
+		addr = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	if addr.Is4() {
+		return []ipRateLimit{{key: addr.String(), max: pairIPRateLimitMax}}
+	}
+	prefix := func(bits int) string { return netip.PrefixFrom(addr, bits).Masked().String() }
+	return []ipRateLimit{
+		{key: prefix(64), max: pairIPRateLimitMax},
+		{key: prefix(48), max: pairIPv6SiteRateLimitMax},
+	}
+}
+
+// RateLimitPairAttempt increments fixed one-minute-window counters for ip
 // (the caller of POST /edge/pair) and returns ErrIPRateLimited once more than
-// pairIPRateLimitMax attempts have been seen within the window. This bounds
-// brute-force volume independently of ExchangeCode's per-code failure
+// the allowed attempts have been seen within the window (see ipRateLimits). This
+// bounds brute-force volume independently of ExchangeCode's per-code failure
 // counter (see 持ち越し判断事項 #4 in
 // docs/design/webmcp-reverse-gateway-phase2_ja.md). An unexpected store
 // failure resolving the current count is propagated rather than silently
@@ -153,7 +190,19 @@ func (s *PairingService) RateLimitPairAttempt(ctx context.Context, ip string) (r
 	s.rateLimitMu.Lock()
 	defer s.rateLimitMu.Unlock()
 
-	key := ipRateLimitKeyPrefix + ip
+	// 狭い単位で断った試行は、広い単位では数えない。数えると、1 つの /64 からの連打で
+	// 同じ /48 の他の利用者まで止まる。
+	for _, limit := range ipRateLimits(ip) {
+		if err := s.countPairAttempt(ctx, limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// countPairAttempt は limit の試行を 1 つ数える。呼び出し側が rateLimitMu を持つこと。
+func (s *PairingService) countPairAttempt(ctx context.Context, limit ipRateLimit) error {
+	key := ipRateLimitKeyPrefix + limit.key
 	data := ipRateLimitData{Count: 1, ExpiresAt: time.Now().Add(pairIPRateLimitWindow)}
 	ttl := pairIPRateLimitWindow
 
@@ -163,7 +212,7 @@ func (s *PairingService) RateLimitPairAttempt(ctx context.Context, ip string) (r
 		if err := json.Unmarshal([]byte(stored), &data); err != nil {
 			return fmt.Errorf("edge: decode ip rate limit data: %w", err)
 		}
-		if data.Count >= pairIPRateLimitMax {
+		if data.Count >= limit.max {
 			return ErrIPRateLimited
 		}
 		data.Count++

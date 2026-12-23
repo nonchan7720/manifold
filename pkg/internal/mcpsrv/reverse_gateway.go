@@ -46,13 +46,12 @@ type ReverseGateway struct {
 	byName   map[string]*config.Server
 	byOrigin map[string]*config.Server
 
-	mu          sync.Mutex
+	mu sync.Mutex
+	// userServers holds the servers Init built and those of identityKeys that
+	// have had a tab connected. ResolveServer does not add to it: identityKey
+	// can come from an unverified request header (identity source: header), so
+	// an unauthenticated caller could grow it without bound.
 	userServers map[string]*mcp.Server
-
-	// lazyBuildMu serializes ResolveServer's lazy first-build path (see
-	// ResolveServer) so concurrent first accesses for a brand-new
-	// identityKey build the base server once, not once per goroutine.
-	lazyBuildMu sync.Mutex
 
 	middlewareFn func(name string) []mcp.Middleware
 }
@@ -105,9 +104,14 @@ func (g *ReverseGateway) Init(ctx context.Context) {
 	if !g.edgeCfg.IsStaticPairing() {
 		return
 	}
-	for name, srv := range g.byName {
-		binding := domainedge.Binding{IdentityKey: domainedge.StaticIdentityKey, Origin: srv.Origin}
-		g.buildBaseUserServer(ctx, name, binding, false)
+	for name, srvCfg := range g.byName {
+		binding := domainedge.Binding{
+			IdentityKey: domainedge.StaticIdentityKey, Origin: srvCfg.Origin,
+		}
+		srv := g.newUserServer(ctx, name, binding)
+		g.mu.Lock()
+		g.userServers[userServerKey(binding.IdentityKey, binding.Origin)] = srv
+		g.mu.Unlock()
 	}
 }
 
@@ -184,62 +188,54 @@ func (g *ReverseGateway) HandleAppUp(
 		})
 	}
 
-	// ToolListChangedHandler runs on the SDK's read goroutine and can fire
-	// before client.Connect below returns (e.g. the page sends
-	// notifications/tools/list_changed right after initialize); guard session
-	// with a mutex instead of relying on happens-before across goroutines.
+	// ToolListChangedHandler can fire before client.Connect below returns (e.g.
+	// the page sends notifications/tools/list_changed right after initialize).
+	// rebuilding starts out true and stays true until every identityKey is bound
+	// to this connection, so a change before that only sets listChanged:
+	// rebuilding then would publish this connection's catalog while the registry
+	// may still point at the previous one (and keep it there if the initial
+	// tools/list below fails). runRebuilds picks it up once binding succeeded.
 	//
-	// session stays nil until every identityKey is bound to this connection.
-	// A list change before that only sets changedBeforeBound: rebuilding then
-	// would publish this connection's catalog while the registry may still
-	// point at the previous one (and keep it there if the initial tools/list
-	// below fails), so the rebuild is replayed once binding has succeeded.
-	//
-	// rebuildMu serializes rebuilds of this connection from tools/list through
-	// publishing: otherwise the replay below (or an earlier notification) could
-	// fetch a list, stall, and then publish it over the newer list a later
-	// notification already published, dropping the tab's latest changes.
+	// At most one runRebuilds is active per connection, so a rebuild never
+	// publishes an older list over a newer one. The handler itself returns
+	// immediately: while it blocks, the SDK queues the tab's further
+	// notifications without a limit. Changes that arrive during a rebuild are
+	// merged into one more rebuild.
 	var (
-		sessionMu          sync.Mutex
-		session            *mcp.ClientSession
-		changedBeforeBound bool
-		rebuildMu          sync.Mutex
+		connected   *mcp.ClientSession
+		rebuildMu   sync.Mutex
+		rebuilding  = true
+		listChanged bool
 	)
-	rebuild := func(ctx context.Context, live *mcp.ClientSession) {
-		rebuildMu.Lock()
-		defer rebuildMu.Unlock()
-		// Runs outside middleware.Recover (on the SDK's read goroutine, or after
-		// binding): a panic here (e.g. from a tab-supplied tool definition the
-		// SDK rejects) would otherwise terminate the whole gateway process.
-		defer func() {
-			if r := recover(); r != nil {
-				slog.ErrorContext(ctx, "reverse tool server rebuild panicked",
-					slog.String("origin", origin), slog.Any("panic", r),
-					slog.String("stack", string(debug.Stack())))
+	runRebuilds := func() {
+		for {
+			rebuildMu.Lock()
+			if !listChanged {
+				rebuilding = false
+				rebuildMu.Unlock()
+				return
 			}
-		}()
-		if err := g.rebuildSessionServers(ctx, srvCfg.Name, bindings, live); err != nil {
-			slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
-				slog.String("origin", origin), slog.Any("error", err))
+			listChanged = false
+			rebuildMu.Unlock()
+			g.rebuildAfterListChange(ctx, srvCfg.Name, bindings, connected)
 		}
 	}
 	client := mcp.NewClient(
 		&mcp.Implementation{Name: "manifold", Version: version.Version},
 		&mcp.ClientOptions{
-			ToolListChangedHandler: func(ctx context.Context, _ *mcp.ToolListChangedRequest) {
-				sessionMu.Lock()
-				live := session
-				if live == nil {
-					changedBeforeBound = true
-				}
-				sessionMu.Unlock()
-				if live != nil {
-					rebuild(ctx, live)
+			ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+				rebuildMu.Lock()
+				defer rebuildMu.Unlock()
+				listChanged = true
+				if !rebuilding {
+					rebuilding = true
+					go runRebuilds()
 				}
 			},
 		},
 	)
-	connected, err := client.Connect(ctx, transport, nil)
+	var err error
+	connected, err = client.Connect(ctx, transport, nil)
 	if err != nil {
 		return fmt.Errorf("connect to app %s: %w", origin, err)
 	}
@@ -278,20 +274,38 @@ func (g *ReverseGateway) HandleAppUp(
 		}
 	}
 
-	sessionMu.Lock()
-	session = connected
-	replay := changedBeforeBound
-	sessionMu.Unlock()
-	if replay {
-		// The tab's list may have changed after the tools/list above was answered.
-		rebuild(ctx, connected)
-	}
+	// The tab's list may have changed after the tools/list above was answered.
+	runRebuilds()
 	return nil
 }
 
+// rebuildAfterListChange rebuilds the per-user servers after the tab changed its
+// tool list, and only logs a failure. It runs outside middleware.Recover: a panic
+// here (e.g. from a tab-supplied tool definition the SDK rejects) would otherwise
+// terminate the whole gateway process.
+func (g *ReverseGateway) rebuildAfterListChange(
+	ctx context.Context,
+	name string,
+	bindings []domainedge.Binding,
+	session *mcp.ClientSession,
+) {
+	origin := bindings[0].Origin
+	defer func() {
+		if r := recover(); r != nil {
+			slog.ErrorContext(ctx, "reverse tool server rebuild panicked",
+				slog.String("origin", origin), slog.Any("panic", r),
+				slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	if err := g.rebuildSessionServers(ctx, name, bindings, session); err != nil {
+		slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
+			slog.String("origin", origin), slog.Any("error", err))
+	}
+}
+
 // HandleAppDown tears down (origin, appSession) for every identityKey in
-// identityKeys, for whichever of them still match the currently bound
-// generation. The per-user servers built from their tools/list are left in
+// identityKeys, for whichever of them are still bound to connID: the same tab
+// may already be bound again through a newer connection. The per-user servers built from their tools/list are left in
 // place so tool calls report tabNotConnectedMessage instead of "tool not
 // found". Every identityKey shares the same underlying session (see
 // HandleAppUp), so it is closed once even though it may be unbound from
@@ -299,11 +313,11 @@ func (g *ReverseGateway) HandleAppUp(
 func (g *ReverseGateway) HandleAppDown(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
-	origin, appSession string,
+	origin, appSession, connID string,
 ) {
 	handles := make([]any, 0, len(identityKeys))
 	for _, identityKey := range identityKeys {
-		if handle, ok := g.registry.Unbind(ctx, identityKey, origin, appSession); ok {
+		if handle, ok := g.registry.Unbind(ctx, identityKey, origin, appSession, connID); ok {
 			handles = append(handles, handle)
 		}
 	}
@@ -341,11 +355,11 @@ func closeUniqueHandles(handles []any, closeHandle func(any)) {
 // domainedge.StaticIdentityKey there; remote pairing sets whatever the
 // server's identity profile derived from the request.
 //
-// remote has no identityKey to build ahead of a request (unlike static,
-// which Init pre-builds), so the first call for a given (identityKey, origin)
-// lazily builds the base server (create_pairing_code only, no tab bound
-// yet) — the same shape Init produces for static — so create_pairing_code
-// is always reachable even for a brand-new user.
+// remote has no identityKey to build ahead of a request (unlike static, which
+// Init pre-builds), so until a tab connects for (identityKey, origin) each call
+// builds a base server (create_pairing_code only) — the same shape Init
+// produces for static — and does not keep it (see userServers). That makes
+// create_pairing_code reachable even for a brand-new user.
 func (g *ReverseGateway) ResolveServer(ctx context.Context, name string) (*mcp.Server, error) {
 	srvCfg, ok := g.byName[name]
 	if !ok {
@@ -356,23 +370,11 @@ func (g *ReverseGateway) ResolveServer(ctx context.Context, name string) (*mcp.S
 		return nil, fmt.Errorf("mcpsrv: no identityKey in request context for server %s", name)
 	}
 
-	key := userServerKey(identityKey, srvCfg.Origin)
-	if srv, ok := g.lookupUserServer(key); ok {
-		return srv, nil
-	}
-
-	g.lazyBuildMu.Lock()
-	defer g.lazyBuildMu.Unlock()
-	if srv, ok := g.lookupUserServer(key); ok {
+	if srv, ok := g.lookupUserServer(userServerKey(identityKey, srvCfg.Origin)); ok {
 		return srv, nil
 	}
 	binding := domainedge.Binding{IdentityKey: identityKey, Origin: srvCfg.Origin}
-	g.buildBaseUserServer(ctx, name, binding, true)
-	srv, ok := g.lookupUserServer(key)
-	if !ok {
-		return nil, fmt.Errorf("not found mcp server: %s", name)
-	}
-	return srv, nil
+	return g.newUserServer(ctx, name, binding), nil
 }
 
 func (g *ReverseGateway) lookupUserServer(key string) (*mcp.Server, bool) {
@@ -380,30 +382,6 @@ func (g *ReverseGateway) lookupUserServer(key string) (*mcp.Server, bool) {
 	defer g.mu.Unlock()
 	srv, ok := g.userServers[key]
 	return srv, ok
-}
-
-// buildBaseUserServer builds and registers the per-user server for binding
-// before any tab has connected (create_pairing_code only). If onlyIfAbsent is
-// true and a server is already registered for binding's key, the newly-built
-// server is discarded and the existing one is kept — used by ResolveServer's
-// lazy first-build (see its doc comment) so it never clobbers a
-// session-carrying server that HandleAppUp raced it into place first.
-func (g *ReverseGateway) buildBaseUserServer(
-	ctx context.Context,
-	name string,
-	binding domainedge.Binding,
-	onlyIfAbsent bool,
-) {
-	srv := g.newUserServer(ctx, name, binding)
-	key := userServerKey(binding.IdentityKey, binding.Origin)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if onlyIfAbsent {
-		if _, exists := g.userServers[key]; exists {
-			return
-		}
-	}
-	g.userServers[key] = srv
 }
 
 // rebuildSessionServers rebuilds the per-user server of every binding (all on
