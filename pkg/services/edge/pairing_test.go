@@ -669,7 +669,7 @@ func TestPairingService_Authenticate_LegacyStoreError_DoesNotLeakToken(t *testin
 	}
 	s := NewPairingService(failing)
 
-	_, err = s.getEdgeToken(t.Context(), token)
+	_, _, err = s.getEdgeToken(t.Context(), token)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), token)
 }
@@ -722,4 +722,43 @@ func TestPairingService_Revoke_DuringConcurrentAuthenticate_StaysRevoked(t *test
 
 	_, err = s.Authenticate(t.Context(), token)
 	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// readOnlyStore は、Set だけが失敗するストア（Redis が maxmemory に達したときなど）。
+type readOnlyStore struct {
+	store.Client
+	readOnly bool
+}
+
+func (s *readOnlyStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if s.readOnly {
+		return errors.New("OOM command not allowed")
+	}
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+// ハッシュ済みキーへ写せなくても、旧形式の token は認証できる。写すのは次の機会に行う。
+func TestPairingService_Authenticate_LegacyTokenKey_MigrationFails_StillAuthenticates(
+	t *testing.T,
+) {
+	memClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = memClient.Close() })
+	st := &readOnlyStore{Client: memClient}
+	s := NewPairingService(st)
+	const token = "legacy-token"
+	raw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{"user-a"}})
+	require.NoError(t, err)
+	require.NoError(t, st.Set(t.Context(), legacyEdgeTokenKey(token), raw, edgeTokenSlidingTTL))
+
+	st.readOnly = true
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+
+	st.readOnly = false
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	_, err = st.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
 }
