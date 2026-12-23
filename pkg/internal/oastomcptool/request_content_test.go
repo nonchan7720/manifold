@@ -186,6 +186,23 @@ func TestGetBaseUrlFromSwagger_BasePathWithoutLeadingSlash_KeepsHost(t *testing.
 	require.Equal(t, "https://api.example.com/v1", GetBaseUrlFromSwagger(t.Context(), spec, ""))
 }
 
+func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
+	for _, tt := range []struct {
+		name, specPath, want string
+		schemes              []string
+	}{
+		{"https only", "http://a.example/s.json", "https://a.example/v2", []string{"https"}},
+		{"both", "http://a.example/s.json", "http://a.example/v2", []string{"https", "http"}},
+		{"explicit port", "http://a.example:8080/s.json", "http://a.example:8080/v2", []string{"https"}},
+		{"no downgrade", "https://a.example/s.json", "https://a.example/v2", []string{"http"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := &openapi2.T{BasePath: "/v2", Schemes: tt.schemes}
+			require.Equal(t, tt.want, GetBaseUrlFromSwagger(t.Context(), spec, tt.specPath))
+		})
+	}
+}
+
 func TestGetBaseUrlFromSwagger_NoHost_UsesBasePath(t *testing.T) {
 	for _, tt := range []struct{ name, basePath, specPath, want string }{
 		{"base path", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/v1"},
