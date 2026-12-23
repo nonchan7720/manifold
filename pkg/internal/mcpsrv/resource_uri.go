@@ -15,11 +15,13 @@ var percentEncoded = regexp.MustCompile(`%(?:25)*[0-9A-Fa-f]{2}`)
 const maxPercentDecodePasses = 4
 
 // canonicalResourceURI は、uri の中の、エンコードしても意味の変わらない文字（RFC 3986 の
-// unreserved）とパスの区切りのパーセントエンコードを戻した URI を返す。
+// unreserved）とパスの区切りのパーセントエンコードを戻し、"\\" を "/" にそろえた URI を返す。
 //
 // authz の判定は URI の文字列をポリシーのパターンと照合する。バックエンドがエンコードを戻して
 // パスを解決すると、照合した文字列とは別のリソースを返し得るので（"*" は "/" をまたがないが
-// "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。
+// "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。"\\" も同じで、WHATWG の
+// URL パーサー（Node.js など）は file: や https: のパスの "\\" を "/" とみなし、Windows では
+// パスの区切りになる。
 //
 // ok が false の URI は、どう解決されるかが決まらないので、判定の前に拒否する。
 //
@@ -48,7 +50,7 @@ func canonicalResourceURI(uri string) (canonical string, ok bool) {
 			return "", false
 		}
 	}
-	return uri, true
+	return strings.ReplaceAll(uri, `\`, "/"), true
 }
 
 // decodePercentEncoded は、percentEncoded に一致した encoded を 1 文字に戻す。戻す対象で

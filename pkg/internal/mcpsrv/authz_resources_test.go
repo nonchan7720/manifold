@@ -181,13 +181,18 @@ func TestAuthzMiddleware_ResourcesRead_RedactsURISecretsInLog(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	const uri = "https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10"
-	d := &fakeDecider{allowResult: false}
-	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
-	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
-	require.Error(t, err)
-	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
-	require.Contains(t, buf.String(), "files.example.com")
+	for _, uri := range []string{
+		"https://user:SECRET@files.example.com/r.csv?token=SECRET&limit=10",
+		"https://files.example.com/r.csv?X-Amz-Signature=SECRET&sig=SECRET",
+		"https://files.example.com/r.csv#key=SECRET",
+	} {
+		d := &fakeDecider{allowResult: false}
+		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+		require.Error(t, err)
+		require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	}
+	require.Contains(t, buf.String(), "files.example.com/r.csv")
 	require.NotContains(t, buf.String(), "SECRET")
 }
 
@@ -209,7 +214,8 @@ func TestCanonicalResourceURI(t *testing.T) {
 		"file:///reports/private%25252fsalary.csv": "file:///reports/private/salary.csv",
 		"file:///%73ecrets/x":                      "file:///secrets/x",
 		"file:///%25%37%33ecrets/x":                "file:///secrets/x",
-		"file:///public/a%5Cb":                     `file:///public/a\b`,
+		"file:///public/a%5Cb":                     "file:///public/a/b",
+		`file:///public/a\b`:                       "file:///public/a/b",
 		"file:///My%20Docs/100%25.csv":             "file:///My%20Docs/100%25.csv",
 		"file:///%E3%81%82?q=a%26b":                "file:///%E3%81%82?q=a%26b",
 		"file:///public/%":                         "file:///public/%",
@@ -223,13 +229,18 @@ func TestCanonicalResourceURI(t *testing.T) {
 
 // エンコードを戻すと許可の外を指す URI は、元の表記が許可されていても読めない。
 func TestAuthzMiddleware_ResourcesRead_PercentEncoded_ChecksCanonicalURI(t *testing.T) {
-	const uri = "file:///invoices/private%2Fsalary"
-	d := &denyingDecider{denied: "resource:file:///invoices/private/salary"}
-	session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
-	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
-	require.ErrorContains(t, err, "tool not allowed by policy")
-	require.Equal(t, 2, d.allowCallCount())
-	require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	for _, uri := range []string{
+		"file:///invoices/private%2Fsalary",
+		"file:///invoices/private%5Csalary",
+		`file:///invoices/private\salary`,
+	} {
+		d := &denyingDecider{denied: "resource:file:///invoices/private/salary"}
+		session := newAuthzTestServer(t, newResourceServer(t), d, authzIdentityHeaders())
+		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+		require.ErrorContains(t, err, "tool not allowed by policy", uri)
+		require.Equal(t, 2, d.allowCallCount(), uri)
+		require.Equal(t, "resource:"+uri, d.allowCalls[0].t.Name)
+	}
 }
 
 // denyingDecider は、denied という名前だけを拒否する。

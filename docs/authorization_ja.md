@@ -101,7 +101,7 @@ MCP バックエンドのリソースも、同じ 2 つの判定に掛けます�
 - 名前には `resource:` を付けて渡します（`file:///reports/q1.csv` は `resource:file:///reports/q1.csv` として判定されます）。
 - ポリシーでは、`<server>/resource:<uri>` のルールで許可します。URI は `/` を含むので、[`examples/opa/`](../examples/opa/) のように `/` を区切りにした glob では、`*` ではなく `**` を使います（例: `petstore` の [MCP Apps](mcp-backends_ja.md#mcp-appsapps) の UI だけなら `petstore/resource:ui://**`、全リソースなら `petstore/resource:**`）。
 - `.` か `..` だけのセグメントを含む URI（`file:///public/../secrets/x` など。パーセントエンコードを含む）の `resources/read` は、ポリシーに問い合わせずに拒否します。`file:///public/**` のようなルールに一致したまま、許可の外を指せるためです。制御文字や前後の空白を含む URI と、エンコードを重ねすぎて戻し切れない URI も同じです。
-- `/`・`\`・`;` か、エンコードの要らない文字（英数字と `-._~`）をパーセントエンコードした URI の `resources/read` は、それらを戻した URI でも問い合わせ、両方が許可された場合だけ通します。`file:///reports/private%2Fq1.csv` は、`resource:file:///reports/private/q1.csv` としても判定されます。`*` が `%2F` に一致したまま、許可していない階層のファイルを読めるためです。`%20` など、ほかの文字のエンコードは戻さないので、拒否のルールを書くときは両方の表記を考慮してください。
+- `/`・`\`・`;` か、エンコードの要らない文字（英数字と `-._~`）をパーセントエンコードした URI の `resources/read` は、それらを戻した URI でも問い合わせ、両方が許可された場合だけ通します。`file:///reports/private%2Fq1.csv` は、`resource:file:///reports/private/q1.csv` としても判定されます。`*` が `%2F` に一致したまま、許可していない階層のファイルを読めるためです。`\` はエンコードの有無によらず `/` に直すので、Windows のパスを含む URI（`file:///C:\reports\q1.csv`）を許可するルールは、`/` で書いた形（`file:///C:/reports/q1.csv`）にも一致させてください。`%20` など、ほかの文字のエンコードは戻さないので、拒否のルールを書くときは両方の表記を考慮してください。
 - `resources/list` と `resources/templates/list` も同じ基準で絞ります。`resources/read` が拒否する URI は一覧に載せません。
 
 以下の例は、既定の `authz.input` のキー名を使っています。各キーは変更できます（[設定](#設定)の表を参照）。
