@@ -17,6 +17,8 @@ var (
 	percentEncodedSpace   = regexp.MustCompile(`%(?:25)*20`)
 	// queryDelimiter は、クエリかフラグメントの始まりに一致する。
 	queryDelimiter = regexp.MustCompile(`[?#]|%(?:25)*(?:3[Ff]|23)`)
+	// queryPairDelimiter は、クエリの "&" と "=" に一致する。
+	queryPairDelimiter = regexp.MustCompile(`[&=]|%(?:25)*(?:26|3[Dd])`)
 )
 
 // maxPercentDecodePasses は、パーセントエンコードを戻す回数の上限。"%25%32%46" のように
@@ -58,7 +60,10 @@ func canonicalResourceURI(uri string) (canonical string, ok bool) {
 	if percentEncodedControl.MatchString(uri) {
 		return "", false
 	}
-	segments := queryDelimiter.ReplaceAllString(percentEncodedSpace.ReplaceAllString(uri, " "), "?")
+	segments := percentEncodedSpace.ReplaceAllString(uri, " ")
+	segments = queryDelimiter.ReplaceAllString(segments, "?")
+	// クエリの値をパスとして解決するバックエンドもある（"fs://read?path=public/..&y=1"）。
+	segments = queryPairDelimiter.ReplaceAllString(segments, "?")
 	for segment := range strings.FieldsFuncSeq(segments, isURISegmentDelimiter) {
 		if segment = strings.TrimSpace(segment); segment == "." || segment == ".." {
 			return "", false
