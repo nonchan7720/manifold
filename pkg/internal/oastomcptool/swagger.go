@@ -106,6 +106,14 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 		}
 		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, spec.BasePath)
 	}
+	if spec.BasePath != "" {
+		// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
+		// （Swagger 2.0 の host と basePath の定義）。
+		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
+			(u.Scheme == "http" || u.Scheme == "https") {
+			return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, spec.BasePath)
+		}
+	}
 	return deriveBaseUrlFromSpecPath(ctx, specPath)
 }
 
@@ -604,6 +612,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	}
 
 	extractParameter := extractParametersSwagger(operation, pathItemParams, spec)
+	jsonBodyType := jsonRequestContentTypeSwagger(operation, spec)
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
@@ -612,7 +621,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 			return nil, "", err
 		}
 
-		_url := base_url + path
+		_url := strings.TrimRight(base_url, "/") + path
 
 		for _, param_name := range extractParameter.pathParams {
 			param_value := input[param_name]
@@ -697,7 +706,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
 					bodyReader = strings.NewReader(formValues.Encode())
-					bodyContentType = "application/x-www-form-urlencoded"
+					bodyContentType = urlencodedContentType
 				}
 			}
 		} else if len(extractParameter.bodyParams) > 0 {
@@ -760,7 +769,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 					return nil, "", fmt.Errorf("error marshaling request body: %w", err)
 				}
 				bodyReader = bytes.NewReader(bodyBytes)
-				bodyContentType = "application/json"
+				bodyContentType = jsonBodyType
 			}
 		}
 

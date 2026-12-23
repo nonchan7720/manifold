@@ -114,7 +114,8 @@ func RegisterOpenAPI(
 //   - 1.25.0 より前は tools.exclude を適用せず、除外対象のツールもファイルに残した（tools/list
 //     から隠すだけだった）。
 //   - 1.32.x までは、OpenAPI 3.x のパスに書かれた parameters を読まず、送らないヘッダー
-//     （Authorization など）のパラメータを input schema に載せた。
+//     （Authorization など）のパラメータを input schema に載せた。"application/vnd.api+json" などの
+//     リクエストボディは載せなかった。
 //
 // どちらの場合も、配信するのは registry のツールで、再生成したファイルを使うときと同じになる。
 // "manifold openapi generate --check" は従来どおり厳密に判定する。
@@ -153,7 +154,8 @@ func verifyGeneratedToolsFile(
 	const (
 		excludeReason    = "tools.exclude was not applied to it (excluded tools are dropped)"
 		parametersReason = "it does not match the parameters now served " +
-			"(path-level ones are added, headers that are never sent are removed)"
+			"(path-level ones and more request bodies are added, " +
+			"headers that are never sent are removed)"
 	)
 	if len(opt.excludeTools) > 0 {
 		if matched, servedErr := matchesUnfiltered(
@@ -366,6 +368,8 @@ func openAPIOperations(
 					operation = oastomcptool.WithoutUnsentHeaders(
 						oastomcptool.WithPathLevelParameters(operation, pathItem.Parameters),
 					)
+				} else {
+					operation = oastomcptool.WithPlainRequestContent(operation)
 				}
 				op := specOperation{method: method, path: path, docs: operationDocs{
 					operationID: operation.OperationID,

@@ -691,6 +691,35 @@ func TestGeneratedToolsFile_GeneratedWithoutPathLevelParameters_StillLoads(t *te
 	})
 }
 
+// 1.32.x までの "openapi generate" は、"+json" などのリクエストボディを読まなかった。その tools.file でも
+// 起動を止めず、ボディのあるツールを配信する。
+func TestGeneratedToolsFile_GeneratedWithoutJSONSuffixBody_StillLoads(t *testing.T) {
+	const spec = `{
+  "openapi": "3.0.3",
+  "info": {"title": "t", "version": "1"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {"/users": {"post": {
+    "operationId": "createUser",
+    "requestBody": {"content": {"application/vnd.api+json": {"schema": {
+      "type": "object", "properties": {"name": {"type": "string"}}
+    }}}},
+    "responses": {"200": {"description": "ok"}}
+  }}}
+}`
+	genPath := writeToolsFileForSpec(t, spec, func(tools []oastomcptool.GeneratedTool) {
+		require.Empty(t, tools[0].InputSchema["properties"])
+	}, withLegacyParameters())
+	loaded, err := RegisterOpenAPI(
+		t.Context(), "", "https://api.example.com", nil, WithGeneratedToolsFile(genPath),
+	)
+	require.NoError(t, err)
+	tool := findTool(t, loaded, "createuser")
+	require.NotNil(t, tool)
+	schema, ok := tool.tool.InputSchema.(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, schema["properties"], "body")
+}
+
 const unsentHeadersOpenAPISpec = `{
   "openapi": "3.0.3",
   "info": {"title": "t", "version": "1"},
