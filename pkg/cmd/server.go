@@ -71,8 +71,11 @@ func storageHostURL(ctx context.Context, rawURL string) *url.URL {
 }
 
 // newHTTPHandler composes the shared middleware chain around mux.
-func newHTTPHandler(mux http.Handler) http.Handler {
-	return middleware.Logging(middleware.Recover(middleware.CorsMiddleware(mux)))
+// publicURL is gateway.publicURL ("" when unset).
+func newHTTPHandler(mux http.Handler, publicURL string) http.Handler {
+	return middleware.Logging(middleware.Recover(
+		middleware.CorsMiddleware(middleware.PublicURL(publicURL, mux)),
+	))
 }
 
 // resolveMCPServer resolves the *mcp.Server to serve pathValue: a reverse
@@ -498,6 +501,13 @@ func runGatewayServer(ctx context.Context) error {
 		return err
 	}
 
+	var publicURL string
+	if globalConfig.Gateway.PublicURL != "" {
+		publicURL, err = config.NormalizeOrigin(globalConfig.Gateway.PublicURL)
+		if err != nil {
+			return fmt.Errorf("gateway.publicURL: %w", err)
+		}
+	}
 	mcpHTTPSrv := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return resolveMCPServer(r.Context(), mcpSrv, reverseGateway, r.PathValue(pathServerName))
 	}, &mcp.StreamableHTTPOptions{
@@ -566,7 +576,7 @@ func runGatewayServer(ctx context.Context) error {
 		Handler: telemetry.ActiveRequests(meterProvider, func(r *http.Request) bool {
 			return middleware.IsProbePath(r.URL.Path) || r.URL.Path == "/metrics"
 		})(otelhttp.NewHandler(
-			newHTTPHandler(mux),
+			newHTTPHandler(mux, publicURL),
 			fmt.Sprintf("%s/%s", trace.OpenTelemetryTracerName, "gateway"),
 			otelhttp.WithFilter(func(r *http.Request) bool {
 				return !middleware.IsProbePath(r.URL.Path)

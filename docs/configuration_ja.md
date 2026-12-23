@@ -118,6 +118,7 @@ allow if {
 | `port`       | int    | リスニングポート（デフォルト: 8081）                                              |
 | `key`        | string | TLS 秘密鍵ファイルパス（オプション）                                              |
 | `cert`       | string | TLS 証明書ファイルパス（オプション）                                              |
+| `publicURL` | string | クライアントから見たゲートウェイの URL（スキームとホスト。例: `https://gateway.example.com`）。OAuth のメタデータと、上流に渡すコールバック URL に使う。未設定なら要求の `Host` と `X-Forwarded-Proto` から組み立てる。信頼できない相手が届くゲートウェイで OAuth を使うなら設定する（[公開 URL](oauth-clients_ja.md#公開-urlgatewaypublicurl)参照） |
 | `encryptKey` | string | トークン暗号化キー。base64 エンコードした 32 バイトの AES-256 キー。`openssl rand -base64 32` で生成。**`redis` / `sqlite` を使う場合は必須**。インメモリストアで未設定なら起動時にランダムなキーを生成する |
 | `specRefresh.interval` | duration | OpenAPI モードの spec を再取得する間隔（例: `5m`）。未設定または `0` でリフレッシュ無効 |
 | `specRefresh.rejectOn` | string | 再取得した spec の変更がこのレベル（`ERR`・`WARN`・`INFO`）以上なら採用せず、現在のツールを提供し続ける。未設定・`""`・`NONE` では拒否しない（デフォルト）。[リフレッシュ時の破壊的変更の検出](openapi_ja.md#リフレッシュ時の破壊的変更の検出) 参照 |

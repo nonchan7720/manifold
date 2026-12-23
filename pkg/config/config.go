@@ -151,6 +151,10 @@ type Gateway struct {
 
 	EncryptKey string `mapstructure:"encryptKey"`
 
+	// PublicURL は、クライアントから見たゲートウェイの URL（スキームとホスト）。OAuth の
+	// メタデータとコールバックの URL に使う。空なら要求の Host から組み立てる。
+	PublicURL string `mapstructure:"publicURL"`
+
 	Edge EdgeConfig `mapstructure:"edge"`
 
 	SpecRefresh SpecRefreshConfig `mapstructure:"specRefresh"`
@@ -195,6 +199,12 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 				}),
 			),
 		),
+		validation.Field(&c.PublicURL, validation.When(c.PublicURL != "",
+			validation.By(func(any) error {
+				_, err := NormalizeOrigin(c.PublicURL)
+				return err
+			}),
+		)),
 		validation.Field(&c.Edge),
 		validation.Field(&c.SpecRefresh),
 		validation.Field(&c.Shutdown),

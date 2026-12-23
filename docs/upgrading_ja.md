@@ -56,6 +56,13 @@
 
 - 設定の変更は要りません。**ローリングアップデート中**は、新旧の Pod が IPv6 からの試行を別々に数えます。**ロールバック**すると従来の数え方に戻ります。
 
+**OAuth で使うゲートウェイの URL を、`gateway.publicURL` で固定できるようになります。** 1.32.x 以前は、メタデータとコールバックの URL を、常に要求の `Host` と `X-Forwarded-Proto` から組み立てていました。未設定なら従来と同じですが、信頼できない相手が届く環境では設定してください（[公開 URL](oauth-clients_ja.md#公開-urlgatewaypublicurl)参照）。
+
+- 設定するときは、上流の認可サーバーに登録したコールバック URL（`<publicURL>/{server_name}/auth/callback`）と一致しているかを確かめてください。
+- `X-Forwarded-Proto` は `http` と `https` だけを受け付け、それ以外の値は無視します。`https, http` のように並んでいれば先頭を使います。
+- 動的クライアント登録の本文の上限を、1 MiB から 64 KiB に下げました。超える登録には `400 invalid_client_metadata` を返します。
+- 永続データは変わりません。**ローリングアップデート中**は、1.32.x の Pod が従来どおり `Host` から組み立てます。**ロールバック**するときは、`publicURL` を残したままで構いません（無視されます）。
+
 **固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
 
 - API がリクエストを別のホスト（別のポート、`https` から `http` を含む。同じホストの `http`（80）から `https`（443）は除く）へリダイレクトし、そこでも同じ資格情報を要求する構成は、リダイレクト先で認証に失敗するようになります。`baseURL` / `url` をリダイレクト先のホストに設定してください。

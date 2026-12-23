@@ -1177,3 +1177,17 @@ func TestGateway_AllowedOrigins(t *testing.T) {
 		),
 	)
 }
+
+func TestGateway_PublicURL(t *testing.T) {
+	for publicURL, ok := range map[string]bool{
+		"":                                true,
+		"https://gateway.example.com":     true,
+		"http://localhost:8081/":          true,
+		"gateway.example.com":             false,
+		"https://gateway.example.com/mcp": false,
+		"https://u:p@gateway.example.com": false,
+	} {
+		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
+		require.Equal(t, ok, err == nil, "%q: %v", publicURL, err)
+	}
+}

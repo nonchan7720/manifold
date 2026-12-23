@@ -25,6 +25,7 @@ import (
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
+	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 	"github.com/nonchan7720/manifold/pkg/util"
@@ -232,9 +233,9 @@ func (h *AuthHandler) OauthProtectedResource(
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/OauthProtectedResource")
 	defer func() { trace.EndSpan(ctx, nil) }()
 
-	// ベース URL は外部から来る X-Forwarded-Proto と Host から組み立てるので、解析できない値も
-	// 来うる。そのまま u.JoinPath を呼ぶと nil で panic するため、400 で打ち切る。
-	u, err := url.Parse(h.getBaseURL(r))
+	// gateway.publicURL が無ければ、ベース URL は外部から来る Host から組み立てるので、解析
+	// できない値も来うる。そのまま u.JoinPath を呼ぶと nil で panic するため、400 で打ち切る。
+	u, err := url.Parse(middleware.BaseURL(r))
 	if err != nil {
 		slog.WarnContext(ctx, "invalid base URL for protected resource metadata",
 			slog.String("server", srv.Name))
@@ -268,7 +269,7 @@ func (h *AuthHandler) MetadataEndpoint(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	metadata := authorizationServerMetadata(h.getBaseURL(r), srv.Name)
+	metadata := authorizationServerMetadata(middleware.BaseURL(r), srv.Name)
 	if h.cimd.Enabled {
 		metadata["client_id_metadata_document_supported"] = true
 	}
@@ -370,10 +371,14 @@ func writeDCRError(w http.ResponseWriter, status int, errCode string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": errCode})
 }
 
-// decodeDCRRequest はボディを 1MB までに制限して DCR リクエストをデコードする。
+// maxDCRBodyBytes は、DCR リクエストの本文の上限。登録は未認証で受け付け、内容を 90 日
+// 保存するので、大きな登録を繰り返してストアを埋められないように小さく抑える。
+const maxDCRBodyBytes = 64 << 10
+
+// decodeDCRRequest はボディを maxDCRBodyBytes までに制限して DCR リクエストをデコードする。
 // 失敗したときは 400 invalid_client_metadata を書き込み、デコードのエラーを返す。
 func decodeDCRRequest(w http.ResponseWriter, r *http.Request) (dcrRequest, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxDCRBodyBytes)
 	var req dcrRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata")
@@ -617,7 +622,7 @@ func (h *AuthHandler) resolveLoginServer(
 			http.Error(w, "oauth2 not configured for this server", http.StatusInternalServerError)
 			return nil
 		}
-		discovered, err := h.discoverOAuth2(ctx, srv, h.getBaseURL(r))
+		discovered, err := h.discoverOAuth2(ctx, srv, middleware.BaseURL(r))
 		if err != nil {
 			slog.ErrorContext(ctx, "oauth2 discovery failed",
 				slog.String("server", srv.Name), slog.String("error", err.Error()))
@@ -677,7 +682,7 @@ func (h *AuthHandler) startUpstreamAuthorization(
 		MCPServerName:        srv.Name,
 	}
 
-	baseURL := h.getBaseURL(r)
+	baseURL := middleware.BaseURL(r)
 	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
 
 	// 上流の client_secret・PKCE の verifier・クライアントの state を含むので暗号化する
@@ -817,7 +822,7 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 
-	baseURL := h.getBaseURL(r)
+	baseURL := middleware.BaseURL(r)
 	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
 
 	// Exchange code with upstream OAuth2 server
@@ -1196,6 +1201,7 @@ func (h *AuthHandler) discoverOAuth2(
 		clientID = srv.CIMDClientID
 	case config.ClientRegistrationDCR:
 		callbackURL := fmt.Sprintf("%s/%s/auth/callback", gatewayBaseURL, srv.Name)
+		warnUntrustedCallback(ctx, srv.Name, callbackURL)
 		regResp, err := oauthex.RegisterClient(ctx, authMeta.RegistrationEndpoint,
 			&oauthex.ClientRegistrationMetadata{
 				RedirectURIs: []string{callbackURL},
@@ -1238,6 +1244,23 @@ func (h *AuthHandler) discoverOAuth2(
 	return oauth2cfg, nil
 }
 
+// warnUntrustedCallback は、上流に登録するコールバック URL が要求の Host から決まるときに
+// 警告する。登録したクライアントはプロセスが終わるまで全員のログインに使うので、最初の要求が
+// 偽の Host を付けていると、他の利用者がログインできなくなり、認可コードも偽のホストに届きうる。
+// ループバックで使うローカルの構成では警告しない。
+func warnUntrustedCallback(ctx context.Context, srvName, callbackURL string) {
+	u, err := url.Parse(callbackURL)
+	if middleware.HasPublicURL(ctx) || (err == nil && config.IsLoopbackHost(u.Hostname())) {
+		return
+	}
+	slog.WarnContext(
+		ctx,
+		"registering an upstream oauth client with a callback URL taken from the request's Host header; set gateway.publicURL",
+		slog.String("server", srvName),
+		slog.String("callback_url", util.SanitizeLog(callbackURL)),
+	)
+}
+
 // selectRegistrationMethod は meta の認可サーバーで manifold が使うクライアント登録方式を返す。
 // clientRegistration 未設定なら、設定済みの cimdClientID を CIMD で使えれば CIMD、
 // 次に registration_endpoint があれば DCR。cimd / dcr 指定時はその方式のみを判定し、
@@ -1270,18 +1293,6 @@ func describeRegistrationUnsupported(srv *config.Server) string {
 		return "has no registration_endpoint and clientRegistration is dcr"
 	}
 	return "supports neither cimd nor dynamic client registration"
-}
-
-func (h *AuthHandler) getBaseURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	// リバプロがいる場合
-	if forwardedProto := r.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
-		scheme = forwardedProto
-	}
-	return fmt.Sprintf("%s://%s", scheme, r.Host)
 }
 
 func generateRandomString(n int) string {

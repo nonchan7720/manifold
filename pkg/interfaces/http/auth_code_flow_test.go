@@ -11,6 +11,7 @@ import (
 
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/memory"
+	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
@@ -55,6 +56,35 @@ func TestAuthSession_IsEncryptedAtRest(t *testing.T) {
 			url.QueryEscape(upstreamAuthQuery(t, login).Get("state")), nil), srv)
 	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
 	require.Equal(t, "downstream-state", upstreamAuthQuery(t, callback).Get("state"))
+}
+
+// gateway.publicURL があれば、Host を偽った要求でも、上流へのコールバック URL は変わらない。
+func TestLoginEndpoint_PublicURL_IgnoresHostHeader(t *testing.T) {
+	srv := &config.Server{Name: "api", OAuth2: &config.OAuth2{
+		ClientID: "upstream-client", AuthURL: "https://idp.example.com/auth",
+		TokenURL: "https://idp.example.com/token",
+	}}
+	regJSON, _ := json.Marshal(ClientRegistration{
+		ClientID: "client1", RedirectURIs: []string{"http://localhost:3000/callback"},
+	})
+	h := NewAuthHandler(
+		newMockStore(map[string]string{"oauth_client:client1": string(regJSON)}),
+		config.Servers{"api": srv},
+	)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/auth/login?client_id=client1&redirect_uri=http://localhost:3000/callback"+
+			"&code_challenge=abc&code_challenge_method=S256", nil)
+	req.Host = "attacker.example"
+	login := httptest.NewRecorder()
+	middleware.PublicURL(
+		"https://gateway.example.com",
+		http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) { h.LoginEndpoint(w, r, srv) },
+		),
+	).ServeHTTP(login, req)
+	require.Equal(t, http.StatusFound, login.Code, login.Body.String())
+	require.Equal(t, "https://gateway.example.com/api/auth/callback",
+		upstreamAuthQuery(t, login).Get("redirect_uri"))
 }
 
 func TestAuthCodeRedirectURL(t *testing.T) {

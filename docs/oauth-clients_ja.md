@@ -21,6 +21,21 @@ flowchart LR
   U -->|不一致かつ unknownClient が reject| E
 ```
 
+## 公開 URL（`gateway.publicURL`）
+
+```yaml
+gateway:
+  publicURL: https://gateway.example.com
+```
+
+OAuth のメタデータと、上流の認可サーバーに渡すコールバック URL（`<publicURL>/{server_name}/auth/callback`）に使う URL です。未設定なら、要求の `Host` と `X-Forwarded-Proto` から組み立てます。
+
+信頼できない相手がゲートウェイに届く環境で OAuth を使うなら、設定してください。`Host` は呼び出し側が自由に付けられます。上流の OAuth を自動検出するサーバーは、最初のログインで受け取った `Host` からコールバック URL を決めて上流にクライアントを登録し、プロセスが終わるまで全員のログインに使います。最初の要求が偽の `Host` を付けていると、他の利用者はログインできず、認可コードが偽のホストへ届くおそれもあります。未設定のままループバック以外の `Host` で登録するときは、警告ログを出します。
+
+## 動的クライアント登録（DCR）
+
+`POST /{server_name}/auth/clients` と `POST /register` は、認証なしで登録を受け付け、90 日保存します。本文の上限は 64 KiB です。回数は制限しないので、信頼できない相手が届く環境では、前段のプロキシでこの 2 つのパスの回数を制限してください。
+
 ## Client ID Metadata Document
 
 ```yaml

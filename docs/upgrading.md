@@ -56,6 +56,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - No config change. **Rolling update**: old and new pods count attempts from IPv6 separately. **Rolling back** returns to the old counting.
 
+**The gateway URL used for OAuth can now be fixed with `gateway.publicURL`.** In 1.32.x and earlier, the metadata and callback URLs were always built from the request's `Host` and `X-Forwarded-Proto`. Without the setting nothing changes, but set it where untrusted parties can reach the gateway (see [Public URL](oauth-clients.md#public-url-gatewaypublicurl)).
+
+- When you set it, check that it matches the callback URL registered with the upstream authorization server (`<publicURL>/{server_name}/auth/callback`).
+- `X-Forwarded-Proto` accepts only `http` and `https`; other values are ignored. For a list such as `https, http`, the first value is used.
+- The body of a dynamic client registration is now limited to 64 KiB instead of 1 MiB. A larger one gets `400 invalid_client_metadata`.
+- No persisted data change. **Rolling update**: 1.32.x pods keep building the URL from `Host`. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
