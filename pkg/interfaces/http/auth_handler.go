@@ -680,11 +680,18 @@ func (h *AuthHandler) startUpstreamAuthorization(
 	baseURL := h.getBaseURL(r)
 	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
 
+	// 上流の client_secret・PKCE の verifier・クライアントの state を含むので暗号化する
 	sessionJSON, _ := json.Marshal(session)
+	encryptedSession, err := h.encryptToken(sessionJSON)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to encrypt auth session", slog.Any("error", err))
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return err
+	}
 	if err = h.store.Set(
 		ctx,
 		secretStoreKey(authSessionKeyPrefix, sessionID),
-		sessionJSON,
+		encryptedSession,
 		10*time.Minute,
 	); err != nil {
 		slog.ErrorContext(ctx, "failed to store auth session", slog.Any("error", err))
@@ -783,9 +790,9 @@ func (h *AuthHandler) CallbackEndpoint(
 		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
-	var session AuthSession
-	if err = json.Unmarshal([]byte(sessionJSON), &session); err != nil {
-		slog.ErrorContext(ctx, "failed to unmarshal auth session", slog.Any("error", err))
+	session, err := h.decodeAuthSession(sessionJSON)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to decode auth session", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
@@ -881,14 +888,19 @@ func (h *AuthHandler) CallbackEndpoint(
 		ctx,
 		secretStoreKey(authCodeKeyPrefix, mcpCode),
 		authCodeJSON,
-		5*time.Minute,
+		authCodeTTL,
 	); err != nil {
 		slog.ErrorContext(ctx, "failed to store auth code", slog.Any("error", err))
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	redirectURI := fmt.Sprintf("%s?code=%s&state=%s", session.RedirectURI, mcpCode, session.State)
+	redirectURI, err := authCodeRedirectURL(session.RedirectURI, mcpCode, session.State)
+	if err != nil {
+		slog.ErrorContext(ctx, "invalid redirect_uri in auth session", slog.Any("error", err))
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
 	http.Redirect(w, r, redirectURI, http.StatusFound)
 }
 
@@ -992,6 +1004,21 @@ func (h *AuthHandler) TokenEndpoint(
 		return
 	}
 
+	// 読み出しと削除の間に同じコードの要求が並ぶと両方が通るので、先に使用済みの印を取った
+	// 要求だけを進める（認可コードは 1 回だけ使える。RFC 6749 4.1.2）
+	claimed, err := h.store.SetIfAbsent(
+		ctx, secretStoreKey(authCodeUsedKeyPrefix, code), "1", authCodeTTL)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to claim auth code", slog.Any("error", err))
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if !claimed {
+		slog.WarnContext(ctx, "auth code already used",
+			slog.String("code_fp", util.Fingerprint(code)))
+		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		return
+	}
 	h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
 
 	encryptedToken, err := h.store.Get(ctx, authCodeData.UpstreamTokenKey)
@@ -1000,6 +1027,8 @@ func (h *AuthHandler) TokenEndpoint(
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
+	// コードは 1 回しか使えないので、上流のトークンもここで不要になる
+	_ = h.store.Del(ctx, authCodeData.UpstreamTokenKey)
 	tokenJSON, err := h.decryptToken(encryptedToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to decrypt upstream token", slog.Any("error", err))
@@ -1576,6 +1605,40 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// decodeAuthSession はストアの値を AuthSession に戻す。1.32.x 以前は平文の JSON で保存して
+// いたので、"{" で始まる値（base64 には現れない）はそのまま読む。アップグレード前と
+// ローリングアップデート中に旧レプリカで始まったログインを、最後まで進められるようにするため。
+func (h *AuthHandler) decodeAuthSession(stored string) (AuthSession, error) {
+	var session AuthSession
+	sessionJSON := []byte(stored)
+	if !strings.HasPrefix(stored, "{") {
+		var err error
+		if sessionJSON, err = h.decryptToken(stored); err != nil {
+			return AuthSession{}, fmt.Errorf("decrypt auth session: %w", err)
+		}
+	}
+	if err := json.Unmarshal(sessionJSON, &session); err != nil {
+		return AuthSession{}, fmt.Errorf("unmarshal auth session: %w", err)
+	}
+	return session, nil
+}
+
+// authCodeRedirectURL は、認可コードと state を付けたクライアントのリダイレクト先を返す。
+// redirectURI のクエリは変えずに残す（RFC 6749 3.1.2）。state はクライアントが送った値なので、
+// 別のパラメータを足せないようにエスケープする。
+func authCodeRedirectURL(redirectURI, code, state string) (string, error) {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return "", errors.New("parse redirect_uri")
+	}
+	query := url.Values{"code": {code}, "state": {state}}.Encode()
+	if u.RawQuery != "" {
+		query = u.RawQuery + "&" + query
+	}
+	u.RawQuery = query
+	return u.String(), nil
+}
+
 // encryptToken は平文バイト列を AES-256-GCM で暗号化し、base64 エンコードした文字列を返す。
 func (h *AuthHandler) encryptToken(plaintext []byte) (string, error) {
 	block, err := aes.NewCipher(h.tokenEncKey)
@@ -1621,8 +1684,12 @@ func (h *AuthHandler) decryptToken(encoded string) ([]byte, error) {
 const (
 	authSessionKeyPrefix    = "auth_session:"
 	authCodeKeyPrefix       = "auth_code:"
+	authCodeUsedKeyPrefix   = "auth_code_used:"
 	refreshSessionKeyPrefix = "refresh_session:"
 )
+
+// authCodeTTL は、クライアントに発行する認可コードの有効期間。
+const authCodeTTL = 5 * time.Minute
 
 // secretStoreKey は秘匿値 secret をそのまま含まないストアキーを返す。実体は
 // store.SecretKey（edge token など、ほかの層の秘匿値と共通）。
