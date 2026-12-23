@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	"golang.org/x/oauth2"
 )
 
@@ -32,6 +33,17 @@ func writeTokenError(w http.ResponseWriter, status int, code, description string
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// writeGrantLookupError は、認可コードやリフレッシュトークンをストアから引けなかったときの応答を
+// 書き出す。無効だと分かったとき（store.ErrNotFound）だけ invalid_grant にする理由は
+// writeRefreshError と同じで、ストアの一時的な障害でログインを捨てさせないため。
+func writeGrantLookupError(w http.ResponseWriter, err error, description string) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, description)
+		return
+	}
+	writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 }
 
 // writeRefreshError は、上流でのリフレッシュの失敗 err をクライアントへ返す。

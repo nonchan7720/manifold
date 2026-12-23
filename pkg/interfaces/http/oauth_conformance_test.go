@@ -2,6 +2,7 @@ package httphandler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +136,34 @@ func TestTokenEndpoint_RefreshErrors(t *testing.T) {
 			require.Contains(t, st.data, key)
 		})
 	}
+}
+
+// ストアの障害は、認可コードやリフレッシュトークンが無効なことと区別する。
+func TestOAuthEndpoints_StoreFailureIsNotInvalidGrant(t *testing.T) {
+	h := NewAuthHandler(&failingStore{
+		mockStore: newMockStore(map[string]string{}),
+		err:       errors.New("redis: connection refused"),
+	}, config.Servers{})
+	for _, form := range []string{
+		"grant_type=refresh_token&refresh_token=rt",
+		"grant_type=authorization_code&code=c&code_verifier=v",
+	} {
+		req := httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/token", strings.NewReader(form),
+		)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rw := httptest.NewRecorder()
+		h.TokenEndpoint(rw, req, nil)
+		require.Equal(t, http.StatusInternalServerError, rw.Code, form)
+		require.JSONEq(t, `{"error":"server_error"}`, rw.Body.String(), form)
+	}
+
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodGet, "/s/auth/callback?state=s&code=c", nil,
+	)
+	rw := httptest.NewRecorder()
+	h.CallbackEndpoint(rw, req, &config.Server{Name: "s"})
+	require.Equal(t, http.StatusInternalServerError, rw.Code)
 }
 
 func TestUpstreamScopes(t *testing.T) {
