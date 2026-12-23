@@ -64,6 +64,7 @@ func TestAuthzMiddleware_ResourcesRead_Allowed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Contents, 1)
 	require.Equal(t, "TOP SECRET", res.Contents[0].Text)
+	require.Equal(t, "private", res.CacheScope, "the result depends on the user")
 }
 
 // 識別ヘッダーの無い要求は、Decider に問い合わせずに拒否する（tools/call と同じ）。
@@ -95,6 +96,7 @@ func TestAuthzMiddleware_ResourcesList_FiltersToAllowed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Resources, 1)
 	require.Equal(t, "ui://billing/invoice.html", res.Resources[0].URI)
+	require.Equal(t, "private", res.CacheScope, "the result depends on the user")
 
 	require.Equal(t, 1, d.allowedToolsCallCount())
 	var names []string
@@ -217,7 +219,10 @@ func TestCanonicalResourceURI(t *testing.T) {
 		"file:///public/a%5Cb":                     "file:///public/a/b",
 		`file:///public/a\b`:                       "file:///public/a/b",
 		"file:///My%20Docs/100%25.csv":             "file:///My%20Docs/100%25.csv",
-		"file:///%E3%81%82?q=a%26b":                "file:///%E3%81%82?q=a%26b",
+		"db://t/%E3%81%82?q=a%26b":                 "db://t/%E3%81%82?q=a%26b",
+		"file:///reports/x.xlsx?.csv":              "file:///reports/x.xlsx",
+		"FILE:///reports/x.xlsx#.csv":              "FILE:///reports/x.xlsx",
+		"file:///reports/x.xlsx%253F.csv":          "file:///reports/x.xlsx",
 		"file:///public/%":                         "file:///public/%",
 		"memo:today":                               "memo:today",
 	} {
@@ -274,6 +279,13 @@ func TestCanonicalResourceURI_Ambiguous(t *testing.T) {
 		"file:///public/.\t./secrets/x",
 		"file:///public/.\n./secrets/x",
 		"file:///public/.. ",
+		"file:///public/.%09./secrets/x",
+		"file:///public/.%250A./secrets/x",
+		"file:///public/.%25%30%39./secrets/x",
+		"file:///public/..%20/secrets/x",
+		"file:///public/.. /secrets/x",
+		"file:///public/..%00/x",
+		"https://a.example/public/..%3Fx",
 		"\x00file:///public/x",
 		"file:///public/%" + strings.Repeat("25", 1<<20) + "2e/x",
 		// エンコードの文字自体をエンコードした多重は、戻し切らずに拒否する。
