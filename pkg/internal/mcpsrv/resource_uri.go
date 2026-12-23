@@ -10,26 +10,39 @@ import (
 // "%25252F" も一致する）。
 var percentEncoded = regexp.MustCompile(`%(?:25)*[0-9A-Fa-f]{2}`)
 
+// 次の 3 つも多重のエンコードを含む。一致するのは、canonicalResourceURI が戻さない文字。
+var (
+	percentEncodedControl = regexp.MustCompile(`%(?:25)*(?:[01][0-9A-Fa-f]|7[Ff])`)
+	percentEncodedSpace   = regexp.MustCompile(`%(?:25)*20`)
+	// queryDelimiter は、クエリかフラグメントの始まりに一致する。
+	queryDelimiter = regexp.MustCompile(`[?#]|%(?:25)*(?:3[Ff]|23)`)
+)
+
 // maxPercentDecodePasses は、パーセントエンコードを戻す回数の上限。"%25%32%46" のように
 // エンコードの文字自体をエンコードした多重は、1 回に 1 段しか戻らない。
 const maxPercentDecodePasses = 4
 
 // canonicalResourceURI は、uri の中の、エンコードしても意味の変わらない文字（RFC 3986 の
-// unreserved）とパスの区切りのパーセントエンコードを戻し、"\\" を "/" にそろえた URI を返す。
+// unreserved）とパスの区切りのパーセントエンコードを戻し、"\" を "/" にそろえた URI を返す。
 //
 // authz の判定は URI の文字列をポリシーのパターンと照合する。バックエンドがエンコードを戻して
 // パスを解決すると、照合した文字列とは別のリソースを返し得るので（"*" は "/" をまたがないが
-// "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。"\\" も同じで、WHATWG の
-// URL パーサー（Node.js など）は file: や https: のパスの "\\" を "/" とみなし、Windows では
+// "%2F" には一致する）、呼び出し側は元の URI とこの URI の両方を判定する。"\" も同じで、WHATWG の
+// URL パーサー（Node.js など）は file: や https: のパスの "\" を "/" とみなし、Windows では
 // パスの区切りになる。
+//
+// file: の URI では、クエリとフラグメントも落とす。ファイルの指定には使われないので、
+// "file:///reports/x.xlsx?.csv" のように付けると、"*.csv" の許可で別のファイルを読める。ほかの
+// スキームでは、クエリがリソースの指定の一部になり得るので残す。
 //
 // ok が false の URI は、どう解決されるかが決まらないので、判定の前に拒否する。
 //
 //   - "." か ".." だけのセグメント（"file:///public/../secrets/x" は "file:///public/**" の
 //     許可に一致する）。";" も区切りとして扱う。"..;" の ";" 以降をパスパラメータとして
-//     捨てる実装がある。
+//     捨てる実装がある。前後に空白があっても同じ。
 //   - 制御文字と、前後の空白。URL のパーサーには、これらを取り除いてからパスを解決するものが
-//     ある（".<TAB>." が ".." になる）。正しい URI には現れない。
+//     ある（".<TAB>." が ".." になる）。エンコードを戻してから解析する実装もあるので、制御文字は
+//     エンコードしたものも拒否する。正しい URI には現れない。
 //   - maxPercentDecodePasses 回で戻し切れない多重のエンコード。
 func canonicalResourceURI(uri string) (canonical string, ok bool) {
 	if strings.TrimSpace(uri) != uri || strings.ContainsFunc(uri, isControl) {
@@ -45,12 +58,22 @@ func canonicalResourceURI(uri string) (canonical string, ok bool) {
 		}
 		uri = decoded
 	}
-	for segment := range strings.FieldsFuncSeq(uri, isURISegmentDelimiter) {
-		if segment == "." || segment == ".." {
+	if percentEncodedControl.MatchString(uri) {
+		return "", false
+	}
+	segments := queryDelimiter.ReplaceAllString(percentEncodedSpace.ReplaceAllString(uri, " "), "?")
+	for segment := range strings.FieldsFuncSeq(segments, isURISegmentDelimiter) {
+		if segment = strings.TrimSpace(segment); segment == "." || segment == ".." {
 			return "", false
 		}
 	}
-	return strings.ReplaceAll(uri, `\`, "/"), true
+	uri = strings.ReplaceAll(uri, `\`, "/")
+	if scheme, _, found := strings.Cut(uri, ":"); found && strings.EqualFold(scheme, "file") {
+		if loc := queryDelimiter.FindStringIndex(uri); loc != nil {
+			uri = uri[:loc[0]]
+		}
+	}
+	return uri, true
 }
 
 // decodePercentEncoded は、percentEncoded に一致した encoded を 1 文字に戻す。戻す対象で
