@@ -72,6 +72,19 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - The body of a dynamic client registration is now limited to 64 KiB instead of 1 MiB. A larger one gets `400 invalid_client_metadata`.
 - No persisted data change. **Rolling update**: 1.32.x pods keep building the URL from `Host`. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
 
+**MCP servers with auto-discovered upstream OAuth now request only the scopes they need.** In 1.32.x and earlier, the gateway requested every scope the authorization server advertised (`scopes_supported`). That list can include scopes for other APIs or for administration, so the gateway held stronger tokens than necessary. It now requests the scopes the backend needs (see [Authentication](authentication.md)).
+
+- If you relied on a scope the backend does not advertise, permissions will be missing after the next login. Configure `oauth2` and list the scopes you need in `scopes`.
+- Clients that are already logged in keep their current scopes until they log in again.
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x request scopes as before. **Rolling back** restores the previous behavior.
+
+**The OAuth endpoints now answer as the specifications require.**
+
+- Errors from the token endpoint are JSON (such as `{"error": "invalid_grant"}`) instead of plain text. An invalid refresh token returns `400` instead of `401`, and a temporary failure of the upstream authorization server returns `502 server_error` instead of `401 invalid_grant`, so clients do not discard their login during an outage. Check any client of your own that looks at the response text or status directly.
+- When the upstream authorization server ends a login with an error (for example, the user declined consent), the gateway returns `error` to the client's `redirect_uri` instead of stopping at a `400` page.
+- An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
+- No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.

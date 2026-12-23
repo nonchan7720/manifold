@@ -111,9 +111,10 @@ func ProtectedResourceMetadataURL(r *http.Request) string {
 // ExtractBearerToken は Authorization ヘッダーから Bearer トークンを取り出す。
 // 無ければ空文字を返す。
 func ExtractBearerToken(r *http.Request) string {
-	value := r.Header.Get("Authorization")
-	if token, ok := strings.CutPrefix(value, "Bearer "); ok {
-		return token
+	// 認証方式の名前は大文字小文字を区別しない（RFC 9110 11.1）。
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(token)
 }
