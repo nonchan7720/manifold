@@ -27,6 +27,9 @@ type registerOpenAPIOption struct {
 	// callTimeout は tools/call 1 回が上流へ送る HTTP リクエストの上限。0 以下なら
 	// config.DefaultOpenAPICallTimeout。
 	callTimeout time.Duration
+	// ignorePathLevelParameters は、OpenAPI 3.x のパスに書かれた parameters を読まない。1.32.x
+	// までの "manifold openapi generate" が書いた tools.file との照合にだけ使う。
+	ignorePathLevelParameters bool
 }
 
 type RegisterOpenAPIOption func(opt *registerOpenAPIOption)
@@ -61,6 +64,13 @@ func WithGoogleServiceAccount(cfg *config.GoogleServiceAccount) RegisterOpenAPIO
 func WithCallTimeout(d time.Duration) RegisterOpenAPIOption {
 	return func(opt *registerOpenAPIOption) {
 		opt.callTimeout = d
+	}
+}
+
+// withoutPathLevelParameters は ignorePathLevelParameters を有効にする。
+func withoutPathLevelParameters() RegisterOpenAPIOption {
+	return func(opt *registerOpenAPIOption) {
+		opt.ignorePathLevelParameters = true
 	}
 }
 

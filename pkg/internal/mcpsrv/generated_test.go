@@ -583,8 +583,19 @@ func writeGoldenToolsFile(
 	opts ...RegisterOpenAPIOption,
 ) string {
 	t.Helper()
+	return writeToolsFileForSpec(t, goldenSpec, mutate, opts...)
+}
+
+// writeToolsFileForSpec は writeGoldenToolsFile と同じことを spec に対して行う。
+func writeToolsFileForSpec(
+	t *testing.T,
+	spec string,
+	mutate func([]oastomcptool.GeneratedTool),
+	opts ...RegisterOpenAPIOption,
+) string {
+	t.Helper()
 	specPath := filepath.Join(t.TempDir(), "openapi.json")
-	require.NoError(t, os.WriteFile(specPath, []byte(goldenSpec), 0o600))
+	require.NoError(t, os.WriteFile(specPath, []byte(spec), 0o600))
 	source, err := oastomcptool.LoadSpecSource(t.Context(), specPath)
 	require.NoError(t, err)
 	registry, err := BuildCatalog(
@@ -620,6 +631,64 @@ func TestGeneratedToolsFile_GeneratedWithoutExclude_StillLoads(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, findTool(t, loaded, "createwidget"))
 	require.NotNil(t, findTool(t, loaded, "getwidget"))
+}
+
+const pathLevelParamsSpec = `{
+  "openapi": "3.0.3",
+  "info": {"title": "t", "version": "1"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {
+    "/users/{id}": {
+      "parameters": [
+        {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+      ],
+      "get": {"operationId": "getUser", "responses": {"200": {"description": "ok"}}},
+      "delete": {"operationId": "deleteUser", "responses": {"200": {"description": "ok"}}}
+    }
+  }
+}`
+
+// 1.32.x までの "openapi generate" は、パスに書かれた parameters を読まなかった。その tools.file でも
+// 起動を止めず、パラメータのあるツールを配信する。
+func TestGeneratedToolsFile_GeneratedWithoutPathLevelParameters_StillLoads(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		generated []RegisterOpenAPIOption
+		exclude   []string
+	}{
+		{name: "same options"},
+		{name: "exclude applied", generated: []RegisterOpenAPIOption{
+			WithExcludeTools([]string{"deleteUser"}),
+		}, exclude: []string{"deleteUser"}},
+		{name: "exclude not applied", exclude: []string{"deleteUser"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			genPath := writeToolsFileForSpec(t, pathLevelParamsSpec, nil,
+				append(tt.generated, withoutPathLevelParameters())...)
+			loaded, err := RegisterOpenAPI(
+				t.Context(), "", "https://api.example.com", nil,
+				WithGeneratedToolsFile(genPath), WithExcludeTools(tt.exclude),
+			)
+			require.NoError(t, err)
+			tool := findTool(t, loaded, "getuser")
+			require.NotNil(t, tool)
+			schema, ok := tool.tool.InputSchema.(map[string]any)
+			require.True(t, ok)
+			require.Contains(t, schema["properties"], "id")
+			require.Equal(t, []string{"id"}, schema["required"])
+			require.Equal(t, len(tt.exclude) == 0, findTool(t, loaded, "deleteuser") != nil)
+		})
+	}
+
+	t.Run("otherwise stale is rejected", func(t *testing.T) {
+		genPath := writeToolsFileForSpec(t, pathLevelParamsSpec,
+			func(tools []oastomcptool.GeneratedTool) { tools[0].Description = "stale" },
+			withoutPathLevelParameters())
+		_, err := RegisterOpenAPI(
+			t.Context(), "", "https://api.example.com", nil, WithGeneratedToolsFile(genPath),
+		)
+		require.ErrorContains(t, err, "generated tools are stale")
+	})
 }
 
 // 許容するのは tools.exclude による差分だけ。それ以外の理由で古いファイルは

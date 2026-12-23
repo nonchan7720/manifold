@@ -171,6 +171,7 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	}
 	state.adopt(register, toolInfos)
 	register.warnTruncatedTools(ctx, name)
+	register.warnToolNameCollisions(ctx, name)
 	s.metrics.recordUnmatchedOperationOverrides(ctx, name, state.cfg, register)
 	return true, nil
 }
