@@ -22,6 +22,10 @@ func TestNormalizeMIME(t *testing.T) {
 	}{
 		{name: "declared", declared: "Application/PDF", data: png, want: "application/pdf"},
 		{name: "parameters are dropped", declared: "text/plain; charset=utf-8", want: "text/plain"},
+		{
+			name: "invalid parameters are ignored", data: []byte("PK\x03\x04"),
+			declared: "application/vnd.ms-excel;name=見積 書.xls", want: "application/vnd.ms-excel",
+		},
 		{name: "empty is sniffed", data: png, want: "image/png"},
 		{name: "octet-stream is sniffed", declared: "application/octet-stream", data: png, want: "image/png"},
 		{name: "malformed is sniffed", declared: ";;", data: []byte("%PDF-1.7"), want: "application/pdf"},
@@ -74,6 +78,14 @@ func TestText(t *testing.T) {
 		{"charset does not match", "text/plain; charset=euc-jp", []byte{0xff, 0xff}, "", false},
 		{"utf-7 is not supported", "text/plain; charset=utf-7", []byte("+eTVbxg-"), "", false},
 		{"unreadable charset", "text/plain; charset", []byte("x"), "", false},
+		{
+			"charset next to an invalid parameter", "text/csv;name=見積.csv;charset=\"Shift_JIS\"",
+			[]byte{0x94, 0xe9, 0x96, 0xa7}, secret, true,
+		},
+		{
+			"two charsets", "text/csv;name=見積.csv;charset=utf-8;charset=utf-7",
+			[]byte("x"), "", false,
+		},
 		{"pdf declared as text", "text/plain", []byte("%PDF-1.7"), "", false},
 		{"text about pdf", "text/plain", []byte("see %PDF-1.7"), "see %PDF-1.7", true},
 		{"text that looks like a bmp", "text/plain", []byte("BMW"), "BMW", true},

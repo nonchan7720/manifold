@@ -111,8 +111,12 @@ func Transcript(output string) (string, error) {
 // NormalizeMIME は送り元が申告した種類 declared を、パラメータを除いた小文字の
 // 種類に揃える。申告が無い・不正・application/octet-stream のときは data の先頭から
 // 推定する。
+//
+// 種類はパラメータを切り離してから読む。日本語のファイル名（name=見積書.docx）のように
+// 書式に合わないパラメータがあっても、申告された種類は使う。
 func NormalizeMIME(declared string, data []byte) string {
-	if mediaType, _, err := mime.ParseMediaType(declared); err == nil {
+	base, _, _ := strings.Cut(declared, ";")
+	if mediaType, _, err := mime.ParseMediaType(base); err == nil {
 		if mediaType != "" && mediaType != "application/octet-stream" {
 			return mediaType
 		}
@@ -216,13 +220,24 @@ const unknownCharset = "unknown"
 
 func charsetOf(contentType string) string {
 	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		if strings.Contains(strings.ToLower(contentType), "charset") {
-			return unknownCharset
-		}
-		return ""
+	if err == nil {
+		return strings.ToLower(strings.TrimSpace(params["charset"]))
 	}
-	return strings.ToLower(strings.TrimSpace(params["charset"]))
+	// 書式に合わないパラメータが他にあっても、charset が 1 つに決まるなら使う。
+	var charsets []string
+	for param := range strings.SplitSeq(contentType, ";") {
+		key, value, _ := strings.Cut(param, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "charset") {
+			charsets = append(charsets, strings.ToLower(strings.Trim(value, " \t\"")))
+		}
+	}
+	switch {
+	case len(charsets) == 1 && charsets[0] != "":
+		return charsets[0]
+	case strings.Contains(strings.ToLower(contentType), "charset"):
+		return unknownCharset
+	}
+	return ""
 }
 
 // Text は、f が LLM を通さずにそのままテキストとして検査できるなら、検査するテキストを返す。
