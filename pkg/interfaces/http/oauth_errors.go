@@ -59,7 +59,13 @@ func writeRefreshError(w http.ResponseWriter, err error) {
 }
 
 // refreshRejected は、err が一時的な障害ではなく、上流の認可サーバーによる拒否かを返す。
-// 200 でエラーを返す認可サーバーもあるので、ステータスだけでなくエラーコードも見る。
+//
+// 独自のコードを返す（GitHub の bad_refresh_token など）、200 でエラーを返す、コードを付けない認可
+// サーバーもあるので、invalid_grant だけを拒否とはみなさない。それ以外のステータスは、上流の手前に
+// いるプロキシや WAF も返すので、認可サーバーのコードがあるときだけ拒否とみなす。
+//
+// invalid_client も拒否に含める。リフレッシュはログイン時に保存したクライアントの資格情報で行うので、
+// 資格情報が変わったあとは、ログインし直すまで成功しない。
 func refreshRejected(err error) bool {
 	retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err)
 	if !ok || retrieveErr.Response == nil {
@@ -68,10 +74,14 @@ func refreshRejected(err error) bool {
 	switch retrieveErr.ErrorCode {
 	case oauthErrServerError, oauthErrTemporarilyUnavailable:
 		return false
+	case oauthErrInvalidGrant, oauthErrInvalidClient:
+		return true
 	}
-	status := retrieveErr.Response.StatusCode
-	return status < http.StatusInternalServerError &&
-		status != http.StatusTooManyRequests && status != http.StatusRequestTimeout
+	switch retrieveErr.Response.StatusCode {
+	case http.StatusOK, http.StatusBadRequest, http.StatusUnauthorized:
+		return true
+	}
+	return false
 }
 
 // authErrorCode は、上流の認可サーバーがコールバックに付けた error を、クライアントへ返す
