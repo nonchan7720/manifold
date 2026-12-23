@@ -330,40 +330,60 @@ func (c *A2ABackendClient) resolveCard(
 	if len(card.SupportedInterfaces) == 0 {
 		return nil, nil, fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
 	}
-	// SDK は先に書かれたエンドポイントから選ぶ。資格情報を送れる https のものを先にする。
-	slices.SortStableFunc(card.SupportedInterfaces, func(a, b *a2a.AgentInterface) int {
-		switch downA, downB := c.downgradesToCleartext(a), c.downgradesToCleartext(b); {
-		case downA == downB:
-			return 0
-		case downA:
-			return 1
-		default:
-			return -1
-		}
-	})
-	if c.downgradesToCleartext(card.SupportedInterfaces[0]) && c.sendsCredentials() {
-		slog.WarnContext(ctx, "agent card declares only http:// endpoints for an https:// url; "+
-			"credentials are not sent to them. Fix the agent card, or set url to http:// to allow it",
-			slog.String("agent", c.name))
-	}
-	messageHTTPClient := c.newMessageHTTPClient(card)
-	var client *a2aclient.Client
-	err = recoverToError(ctx, "a2a client from agent card", func() (err error) {
-		client, err = a2aclient.NewFromCard(
-			resolveCtx,
-			card,
-			a2aclient.WithDefaultsDisabled(),
-			a2aclient.WithJSONRPCTransport(messageHTTPClient),
-			a2av0.WithJSONRPCTransport(
-				a2av0.JSONRPCTransportConfig{Client: messageHTTPClient},
-			),
-		)
-		return err
-	})
+	client, err := c.connectCard(resolveCtx, card)
 	if err != nil {
 		return nil, nil, fmt.Errorf("agent %s: connect: %w", c.name, err)
 	}
 	return card, client, nil
+}
+
+// connectCard は、card のエンドポイントへ接続する SDK クライアントを組み立てる。
+//
+// どのエンドポイントを使うかは SDK が決める（対応するバインディングのうち、プロトコルの新しいもの。
+// 並び順では決まらない）。資格情報を送れるエンドポイントを優先するため、まずそれだけを渡し、
+// 使えるものが無いときに限り、平文のものも渡す。
+func (c *A2ABackendClient) connectCard(
+	ctx context.Context, card *a2a.AgentCard,
+) (*a2aclient.Client, error) {
+	messageHTTPClient := c.newMessageHTTPClient(card)
+	connect := func(endpoints []*a2a.AgentInterface) (client *a2aclient.Client, _ error) {
+		candidate := *card
+		candidate.SupportedInterfaces = endpoints
+		err := recoverToError(ctx, "a2a client from agent card", func() (err error) {
+			client, err = a2aclient.NewFromCard(
+				ctx,
+				&candidate,
+				a2aclient.WithDefaultsDisabled(),
+				a2aclient.WithJSONRPCTransport(messageHTTPClient),
+				a2av0.WithJSONRPCTransport(
+					a2av0.JSONRPCTransportConfig{Client: messageHTTPClient},
+				),
+			)
+			return err
+		})
+		return client, err
+	}
+
+	secure := slices.DeleteFunc(slices.Clone(card.SupportedInterfaces), c.downgradesToCleartext)
+	if len(secure) == len(card.SupportedInterfaces) {
+		return connect(secure)
+	}
+	if len(secure) > 0 {
+		if client, err := connect(secure); err == nil {
+			return client, nil
+		}
+	}
+	client, err := connect(card.SupportedInterfaces)
+	if err == nil && c.sendsCredentials() {
+		slog.WarnContext(
+			ctx,
+			"agent card declares no usable https:// endpoint for an https:// url; "+
+				"credentials are not sent to http:// endpoints. "+
+				"Fix the agent card, or set url to http:// to allow it",
+			slog.String("agent", c.name),
+		)
+	}
+	return client, err
 }
 
 // Close はキャッシュした Card/クライアントを破棄し、以降の利用を拒否する。
