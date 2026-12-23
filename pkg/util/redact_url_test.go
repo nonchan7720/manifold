@@ -159,3 +159,12 @@ func TestRedactURL_DeeplyNested_MasksRemainder(t *testing.T) {
 	require.NotContains(t, got, "SECRET")
 	require.Less(t, len(got), 1024)
 }
+
+func TestRedactQuery_APIKeySpellings(t *testing.T) {
+	for _, name := range []string{"key", "Key", "api_key", "apikey", "api-key", "X-Api-Key", "apiKey"} {
+		require.Equal(t, name+"=REDACTED", RedactQuery(name+"=SECRET"))
+	}
+	for _, name := range []string{"keyword", "sort_key", "monkey"} {
+		require.Equal(t, name+"=v", RedactQuery(name+"=v"))
+	}
+}
