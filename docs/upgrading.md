@@ -6,6 +6,15 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.32.x or earlier
+
+**OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.x and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
+
+- The array items of Swagger 2.x `in: formData` also change: large integers are sent as `1234567` instead of in exponent notation. Arrays with `collectionFormat: multi` are unchanged.
+- If you interpret the broken form upstream (in a proxy or in the API) to compensate, make it accept both the old and the new form before upgrading. Remove the handling of the old form only after every pod is upgraded and you no longer plan to roll back.
+- When a query name built from an object's properties (`status` for a `form` object with `explode: true`, `filter[status]` for `deepObject`) collides with a query written in the spec's path or with another query parameter of the same operation, the call now fails without sending the request.
+- No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep sending the old form. **Rolling back** returns to the old form.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.
