@@ -98,6 +98,16 @@ func TestRedactText(t *testing.T) {
 			`Post "https://mcp.example.com/mcp?api_key=REDACTED": dial tcp: refused`,
 		},
 		{
+			"apostrophe before the secret",
+			"timeout: https://h/f?rscd=filename%3D'a.pdf'&token=SECRET: EOF",
+			"timeout: https://h/f?rscd=filename%3D%27a.pdf%27&token=REDACTED: EOF",
+		},
+		{
+			"single-quoted URL",
+			"open 'https://h/x?token=SECRET', retrying",
+			"open 'https://h/x?token=REDACTED', retrying",
+		},
+		{
 			"secret containing the marker",
 			"failed: https://h/x?token=aREDACTEDb",
 			"failed: https://h/x?token=REDACTED",
