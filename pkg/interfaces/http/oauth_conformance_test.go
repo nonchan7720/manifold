@@ -97,6 +97,7 @@ func TestTokenEndpoint_RefreshErrors(t *testing.T) {
 		{"rejected with 200", 200, `{"error":"bad_refresh_token"}`, 400, "invalid_grant"},
 		{"rejected without a code", 401, `no`, 400, "invalid_grant"},
 		{"rejected with another status", 403, `{"error":"invalid_grant"}`, 400, "invalid_grant"},
+		{"rejected with a custom code", 403, `{"error":"token_expired"}`, 400, "invalid_grant"},
 		{"client credentials changed", 401, `{"error":"invalid_client"}`, 400, "invalid_grant"},
 		{"blocked by a proxy", 403, `<html>upstream-detail</html>`, 502, "server_error"},
 		{"misrouted", 404, `{"error":"Not Found"}`, 502, "server_error"},
