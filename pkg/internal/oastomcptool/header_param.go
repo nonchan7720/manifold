@@ -10,10 +10,12 @@ import (
 )
 
 // ignoredHeaderParams は、in: header のパラメータに書かれていても送らないヘッダー。OpenAPI は
-// Accept・Content-Type・Authorization の定義を無視すると決めている。残りは HTTP の接続そのものを
-// 制御するヘッダーで、呼び出し側に決めさせない。
+// Accept・Content-Type・Authorization の定義を無視すると決めている。Accept-Encoding を自分で付けると、
+// net/http が応答を展開しなくなり、圧縮されたままのバイト列がツールの結果になる。残りは HTTP の
+// 接続そのものを制御するヘッダーで、呼び出し側に決めさせない。
 var ignoredHeaderParams = map[string]bool{
 	"Accept":              true,
+	"Accept-Encoding":     true,
 	"Content-Type":        true,
 	"Authorization":       true,
 	"Proxy-Authorization": true,

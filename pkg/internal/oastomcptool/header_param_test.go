@@ -33,6 +33,7 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	operation := &openapi3.Operation{Parameters: openapi3.Parameters{
 		param("header", "X-Tenant"), param("header", "X-Api-Key"), param("header", "x-forwarded"),
 		param("header", "Authorization"), param("header", "Accept"), param("header", "Host"),
+		param("header", "accept-encoding"),
 		param("header", "X-Ids"), param("header", "X-Object"), exploded, param("header", "X-Empty"),
 		param("cookie", "session"), param("cookie", "lang"),
 	}}
@@ -43,7 +44,8 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	_, _, err := fn(ctx, map[string]any{
 		"X-Tenant": float64(1234567), "X-Api-Key": "from-caller", "x-forwarded": "from-caller",
 		"Authorization": "Bearer from-caller", "Accept": "from/caller", "Host": "from.caller",
-		"X-Ids": []any{"a", float64(2)}, "X-Object": map[string]any{"b": "2", "a": "1"},
+		"accept-encoding": "br",
+		"X-Ids":           []any{"a", float64(2)}, "X-Object": map[string]any{"b": "2", "a": "1"},
 		"X-Exploded": map[string]any{"b": "2", "a": "1"}, "X-Empty": "",
 		"session": "from-caller", "lang": "ja",
 	})
@@ -62,6 +64,7 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	require.Empty(t, got.Header.Get("Authorization"))
 	require.NotEqual(t, "from/caller", got.Header.Get("Accept"))
 	require.NotEqual(t, "from.caller", got.Host)
+	require.Equal(t, "gzip", got.Header.Get("Accept-Encoding"), "net/http must keep decompressing")
 }
 
 func TestCreateToolFunction_CookieParameter_RejectsInjection(t *testing.T) {
