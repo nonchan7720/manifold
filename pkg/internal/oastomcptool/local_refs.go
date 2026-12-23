@@ -20,8 +20,9 @@ import (
 // 調べる方法は、kin-openapi と解釈がずれると見落とすので採らない。
 type localRefReader struct {
 	readHTTP openapi3.ReadFromURIFunc
-	// files と origins は、これまでに読んだローカルの文書が参照しているローカルファイルの
-	// パスと、http(s) の URL（オリジンごとに 1 つ）。
+	// files と origins は、ローカルの文書が参照しているローカルファイルのパスと、http(s) の
+	// URL（オリジンごとに 1 つ）。ローカルの文書からローカルの文書への参照は、解決を始める前に
+	// すべてたどっておく。解決しながら記録すると、参照の解決順で許可の範囲が変わる。
 	files   map[string]struct{}
 	origins []*url.URL
 	// remoteRead は、http(s) の文書を 1 つでも読んだかどうか。読むまでは、参照元はすべて
@@ -70,7 +71,8 @@ func (r *localRefReader) addReferences(location *url.URL, raw []byte) {
 	walkRefs(doc, func(ref string) { r.addReference(location, ref) })
 }
 
-// addReference は、location にあるローカルの文書が持つ参照 ref の参照先を記録する。
+// addReference は、location にあるローカルの文書が持つ参照 ref の参照先を記録する。参照先が
+// ローカルの文書なら、その先の参照も記録する。
 // パスの解決の仕方は kin-openapi（Loader.resolvePath）に合わせる。
 func (r *localRefReader) addReference(location *url.URL, ref string) {
 	target, err := url.Parse(ref)
@@ -90,7 +92,17 @@ func (r *localRefReader) addReference(location *url.URL, ref string) {
 	if !path.IsAbs(p) {
 		p = path.Join(path.Dir(location.Path), p)
 	}
-	r.files[path.Clean(p)] = struct{}{}
+	p = path.Clean(p)
+	if _, seen := r.files[p]; seen {
+		return
+	}
+	r.files[p] = struct{}{}
+	file := &url.URL{Path: p}
+	raw, err := openapi3.ReadFromFile(nil, file)
+	if err != nil {
+		return // 実際に参照されるファイルなら、ローダーが読むときにエラーになる
+	}
+	r.addReferences(file, raw)
 }
 
 // walkRefs は、doc の中の参照（$ref と discriminator.mapping の値）ごとに fn を呼ぶ。
