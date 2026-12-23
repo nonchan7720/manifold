@@ -8,6 +8,7 @@ var percentDecoder = strings.NewReplacer(
 	"%2e", ".", "%2E", ".",
 	"%2f", "/", "%2F", "/",
 	"%5c", `\`, "%5C", `\`,
+	"%3b", ";", "%3B", ";",
 )
 
 // maxPercentDecodePasses は、多重のパーセントエンコードを戻す回数の上限。"%252525..." は
@@ -22,6 +23,7 @@ const maxPercentDecodePasses = 4
 // 解釈と一致する保証がないため。次のものを対象にする。
 //
 //   - "." か ".." だけのセグメント（パーセントエンコードされたもの、多重にエンコードされたものを含む）。
+//     ";" も区切りとして扱う。"..;" の ";" 以降をパスパラメータとして捨てる実装がある。
 //   - 制御文字と、前後の空白。URL のパーサーには、これらを取り除いてからパスを解決するものが
 //     ある（".<TAB>." が ".." になる）。正しい URI には現れない。
 //   - maxPercentDecodePasses 回で戻し切れない多重のエンコード。
@@ -50,5 +52,5 @@ func isAmbiguousResourceURI(uri string) bool {
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 func isURISegmentDelimiter(r rune) bool {
-	return r == '/' || r == '\\' || r == '?' || r == '#' || r == ':'
+	return r == '/' || r == '\\' || r == '?' || r == '#' || r == ':' || r == ';'
 }
