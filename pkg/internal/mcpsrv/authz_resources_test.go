@@ -109,6 +109,38 @@ func TestAuthzMiddleware_ResourcesList_FiltersToAllowed(t *testing.T) {
 	}, names)
 }
 
+// 一覧は resources/read と同じ基準で絞る。読めないリソースの名前や説明を見せない。
+func TestAuthzMiddleware_ResourcesList_DecidesLikeRead(t *testing.T) {
+	const encoded = "file:///reports/private%2Fsalary.csv"
+	read := func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{}, nil
+	}
+	list := func(t *testing.T, allowed ...string) ([]*mcp.Resource, *fakeDecider) {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "files", Version: "0.0.1"}, nil)
+		for _, uri := range []string{encoded, "file:///reports/../secrets/x"} {
+			srv.AddResource(&mcp.Resource{URI: uri, Name: uri}, read)
+		}
+		d := &fakeDecider{}
+		for _, uri := range allowed {
+			d.allowedToolsResult = append(d.allowedToolsResult, authz.ToolRef{
+				Server: "billing-svc", Name: "resource:" + uri,
+			})
+		}
+		session := newAuthzTestServer(t, srv, d, authzIdentityHeaders())
+		res, err := session.ListResources(t.Context(), nil)
+		require.NoError(t, err)
+		return res.Resources, d
+	}
+
+	got, d := list(t, encoded, "file:///reports/../secrets/x")
+	require.Empty(t, got)
+	require.Len(t, d.allowedToolsCalls[0], 2) // 元の表記と戻した表記。".." の URI は問い合わせない。
+
+	got, _ = list(t, encoded, "file:///reports/private/salary.csv")
+	require.Len(t, got, 1)
+	require.Equal(t, encoded, got[0].URI)
+}
+
 // resources/templates/list は、URI テンプレートに "resource:" を付けた名前で絞る。
 func TestAuthzMiddleware_ResourceTemplatesList_FiltersToAllowed(t *testing.T) {
 	d := &fakeDecider{}
