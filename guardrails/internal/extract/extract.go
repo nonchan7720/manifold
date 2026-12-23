@@ -179,11 +179,12 @@ func NewSourceFile(uri, declared string, data []byte) SourceFile {
 		return f
 	}
 	f.textual = true
+	f.Charset = charsetOf(declared)
 	if actual := binaryType(data); actual != "" {
+		// 申告された文字コードは残す。MustBeReadable が、テキストとして開ける申告だったかを見る。
 		f.MIMEType = actual
 		return f
 	}
-	f.Charset = charsetOf(declared)
 	if bom := bomCharset(data); bom != "" {
 		// BOM は申告より優先する（ブラウザなどの読み手と同じ）。
 		f.Charset = bom
