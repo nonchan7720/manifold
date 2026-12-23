@@ -345,7 +345,11 @@ func (s *PairingService) Authenticate(
 
 	raw, key, err := s.getEdgeToken(ctx, token)
 	if err != nil {
-		return nil, ErrInvalidToken
+		// ストアの障害を「無効な token」にすると、拡張が再接続をやめてしまう。
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, fmt.Errorf("edge: get edge token: %w", err)
 	}
 	var data edgeTokenData
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
@@ -361,6 +365,9 @@ func (s *PairingService) Authenticate(
 	// read here, which would silently drop a binding appendBinding wrote
 	// concurrently.
 	if err := s.store.Expire(ctx, key, edgeTokenSlidingTTL); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidToken // 読んだ直後に失効した
+		}
 		if key == legacyEdgeTokenKey(token) {
 			// 旧形式のキーは token そのものを含むので、エラーの文言は使わない。
 			return nil, errors.New("edge: slide legacy edge token ttl")

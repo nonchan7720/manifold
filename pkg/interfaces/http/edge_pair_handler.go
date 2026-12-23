@@ -3,6 +3,7 @@ package httphandler
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 
@@ -127,4 +128,36 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
+}
+
+// Unpair は POST /edge/unpair {"token": "<edge token>"} を処理し、token を失効させる。
+// token を持っていること自体が失効させる権限になる（RFC 7009 と同じ）。知らない token でも
+// 204 を返し、有効かどうかを教えない。
+func (h *EdgePairHandler) Unpair(w http.ResponseWriter, r *http.Request) {
+	ctx := trace.StartSpan(r.Context(), "httphandler/EdgePairHandler/Unpair")
+	var err error
+	defer func() { trace.EndSpan(ctx, err) }()
+
+	writeError := func(status int, code string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	}
+	if middleware.RejectWebPageOrigin(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err = json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" {
+		writeError(http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err = h.pairing.Revoke(ctx, req.Token); err != nil {
+		slog.ErrorContext(ctx, "edge: could not revoke the edge token", slog.Any("error", err))
+		writeError(http.StatusInternalServerError, "internal_error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

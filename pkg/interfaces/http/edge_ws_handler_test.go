@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -496,4 +497,83 @@ func TestEdgeWSHandler_ExtensionOrigin_Accepted(t *testing.T) {
 	var ready mcpsrv.EdgeEnvelope
 	require.NoError(t, wsjson.Read(ctx, conn, &ready))
 	require.Equal(t, mcpsrv.EdgeFrameReady, ready.Type)
+}
+
+// ストアの障害を 4401 で返すと、拡張は token が無効だと判断して再接続をやめる。
+func TestEdgeWSHandler_StoreOutage_ClosesWithRetryableStatus(t *testing.T) {
+	storeClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storeClient.Close() })
+	pairing := edgeservices.NewPairingService(&failingGetStore{
+		Client: storeClient, keyPrefix: "sha256/edge:token:", err: errors.New("store down"),
+	})
+	edgeCfg := staticEdgeConfigForWS().WithDefaults()
+	gateway := mcpsrv.NewReverseGateway(
+		edgeservices.NewInMemoryRegistry(), pairing, edgeCfg, staticReverseServersForWS(),
+	)
+	server := httptest.NewServer(NewEdgeWSHandler(edgeCfg, pairing, gateway))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAuth, Token: "some-token",
+	}))
+
+	_, _, err = conn.Read(ctx)
+	require.Equal(t, websocket.StatusTryAgainLater, websocket.CloseStatus(err))
+}
+
+// 接続中に token が失効したら接続を閉じる。ストアの障害では切らない。
+func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		authErr   error
+		elapsed   time.Duration
+		wantClose bool
+	}{
+		{"revoked", edgeservices.ErrInvalidToken, edgeReauthInterval, true},
+		{"unpaired", edgeservices.ErrNotPaired, edgeReauthInterval, true},
+		{"store outage", errors.New("store down"), edgeReauthInterval, false},
+		{"still valid", nil, edgeReauthInterval, false},
+		{"checked recently", edgeservices.ErrInvalidToken, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, _ := newTestEdgeWSHandler(t, staticEdgeConfigForWS())
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer conn.CloseNow() //nolint: errcheck
+					session := newEdgeConnSession("conn", conn, nil, handler.gateway)
+					session.reauthenticate = func(context.Context) error { return tt.authErr }
+					session.authenticatedAt = time.Now().Add(-tt.elapsed)
+					session.run(r.Context())
+				}),
+			)
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+			require.NoError(t, err)
+			defer conn.CloseNow()
+
+			require.NoError(t, wsjson.Write(
+				ctx, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing},
+			))
+			var frame mcpsrv.EdgeEnvelope
+			err = wsjson.Read(ctx, conn, &frame)
+			if tt.wantClose {
+				require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, mcpsrv.EdgeFramePong, frame.Type)
+		})
+	}
 }

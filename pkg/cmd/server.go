@@ -523,6 +523,7 @@ func runGatewayServer(ctx context.Context) error {
 	mux.Handle("/readyz", http.HandlerFunc(healthHandler.Readyz))
 	mux.Handle("GET /edge/ws", edgeWSHandler)
 	mux.HandleFunc("POST /edge/pair", edgePairHandler.Pair)
+	mux.HandleFunc("POST /edge/unpair", edgePairHandler.Unpair)
 	if metricsHandler != nil {
 		mux.Handle("/metrics", metricsHandler)
 	}

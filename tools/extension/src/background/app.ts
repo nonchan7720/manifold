@@ -133,6 +133,12 @@ export function createBackgroundApp(deps: BackgroundAppDeps): BackgroundApp {
   deps.storageOnChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     if (!(EDGE_URL_KEY in changes) && !(EDGE_TOKEN_KEY in changes)) return;
+    // Logging out removes the token. The live connection was authenticated with
+    // it and would otherwise keep the tabs reachable.
+    if (EDGE_TOKEN_KEY in changes && !changes[EDGE_TOKEN_KEY]?.newValue) {
+      connection.stop();
+      return;
+    }
     if (status !== "closed") return;
     void connection.start();
   });

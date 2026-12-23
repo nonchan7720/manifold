@@ -28,7 +28,7 @@ Web ページが登録する [WebMCP](https://webmachinelearning.github.io/webmc
   ください。
 - **popup/** では edge URL の設定、ペアリングコード→edge token の交換
   （`POST {edge origin}/edge/pair`）、接続状態と接続中タブの origin 一覧の表示、ログアウト
-  （保存済み edge token の破棄）ができます。
+  （保存済み edge token の破棄と、`POST {edge origin}/edge/unpair` による失効）ができます。
 
 ## ビルド
 
@@ -57,7 +57,9 @@ pnpm dev         # vite の watch ビルド（自動リロードはしないの�
    リングコードを入力して送信します。ポップアップがコードを edge token に交換し、
    `chrome.storage.local` に保存します。
 4. ペアリング後、サーバーが許可した origin のタブを開いたままにしておけば、拡張が自動的に
-   ブリッジします。ポップアップの「Log out」で保存済みトークンを破棄できます。
+   ブリッジします。ポップアップの「Log out」で接続を切り、保存済みトークンを破棄し、
+   ゲートウェイ側でも失効させます。ゲートウェイに届かなかった場合はその旨を表示します（トークンは
+   30 日使われなければ失効します）。
 
 ## ネイティブ WebMCP ページ対応
 

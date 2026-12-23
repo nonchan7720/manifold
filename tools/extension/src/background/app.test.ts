@@ -274,6 +274,23 @@ describe("createBackgroundApp", () => {
     expect(FakeWebSocket.instances.length).toBe(before + 1);
   });
 
+  it("closes the connection when the popup logs out, and connects again after pairing", async () => {
+    const { app, changeStorage } = setup();
+    await app.start();
+    const socket = FakeWebSocket.instances.at(-1);
+    const before = FakeWebSocket.instances.length;
+    const close = vi.spyOn(socket as FakeWebSocket, "close");
+
+    changeStorage({ edgeToken: { oldValue: "edge-token" } });
+
+    expect(close).toHaveBeenCalled();
+    expect(app.getStatus().status).toBe("closed");
+    expect(FakeWebSocket.instances.length).toBe(before);
+
+    changeStorage({ edgeToken: { newValue: "edge-token-2" } });
+    await vi.waitUntil(() => FakeWebSocket.instances.length === before + 1);
+  });
+
   it("ignores storage changes in areas other than local", async () => {
     const { app, changeStorage } = setup({ storedSettings: {} });
     const before = FakeWebSocket.instances.length;

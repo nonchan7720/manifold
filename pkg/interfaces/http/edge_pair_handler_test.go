@@ -543,3 +543,33 @@ func TestEdgePairHandler_Pair_WebPageOrigin_Forbidden(t *testing.T) {
 	handler.Pair(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 }
+
+func TestEdgePairHandler_Unpair(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	code, err := pairing.IssueCode(t.Context(), domainedge.StaticIdentityKey)
+	require.NoError(t, err)
+	token, err := pairing.ExchangeCode(t.Context(), code, "")
+	require.NoError(t, err)
+	unpair := func(body, origin string) int {
+		req := httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/edge/unpair", strings.NewReader(body),
+		)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		handler.Unpair(rec, req)
+		return rec.Code
+	}
+	valid := `{"token":"` + token + `"}`
+
+	require.Equal(t, http.StatusForbidden, unpair(valid, "https://evil.example"))
+	require.Equal(t, http.StatusBadRequest, unpair(`{}`, ""))
+	_, err = pairing.Authenticate(t.Context(), token)
+	require.NoError(t, err, "rejected requests must not revoke the token")
+
+	require.Equal(t, http.StatusNoContent, unpair(valid, "chrome-extension://abc"))
+	_, err = pairing.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, edgeservices.ErrInvalidToken)
+	require.Equal(t, http.StatusNoContent, unpair(valid, ""), "unknown token")
+}

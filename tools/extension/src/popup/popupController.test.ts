@@ -95,6 +95,35 @@ describe("createPopupController", () => {
     });
   });
 
+  it("revokes the token on the gateway when logging out", async () => {
+    await storageArea.set({ edgeUrl: "ws://localhost:8081/edge/ws", edgeToken: "edge-token-1" });
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 204 })) as unknown as typeof fetch;
+    const controller = createPopupController({ storageArea, fetchImpl, sendRuntimeMessage: vi.fn() });
+
+    const state = await controller.logout();
+
+    expect(state.error).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://localhost:8081/edge/unpair",
+      expect.objectContaining({ body: JSON.stringify({ token: "edge-token-1" }) }),
+    );
+  });
+
+  it("still logs out, with a notice, when the gateway cannot be reached", async () => {
+    await storageArea.set({ edgeUrl: "ws://localhost:8081/edge/ws", edgeToken: "edge-token-1" });
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const controller = createPopupController({ storageArea, fetchImpl, sendRuntimeMessage: vi.fn() });
+
+    const state = await controller.logout();
+
+    expect(state.paired).toBe(false);
+    expect(state.error).toContain("offline");
+    expect(state.error).not.toContain("edge-token-1");
+    expect((await controller.loadState()).paired).toBe(false);
+  });
+
   it("reconnects by asking the background to reconnect and reloading state", async () => {
     const fetchImpl = vi.fn(async () => ({
       ok: true,

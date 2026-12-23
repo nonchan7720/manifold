@@ -35,3 +35,27 @@ export async function exchangePairingCode(
   }
   return data.token;
 }
+
+const REVOKE_TIMEOUT_MS = 5000;
+
+/**
+ * Revokes an edge token on the gateway via POST {edgeURL origin}/edge/unpair,
+ * so that a leaked copy of it stops working too.
+ */
+export async function revokeEdgeToken(
+  edgeUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const response = await fetchImpl(`${edgeHttpOrigin(edgeUrl)}/edge/unpair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+    // The popup may be closed right after the click; let the request finish.
+    keepalive: true,
+    signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`revocation failed with status ${response.status}`);
+  }
+}
