@@ -58,7 +58,7 @@ func newPullMeterProvider(
 		}
 	}
 	otel.SetMeterProvider(meterProvider)
-	if err := runtime.Start(runtime.WithMinimumReadMemStatsInterval(time.Second)); err != nil {
+	if err := runtime.Start(runtime.WithMinimumRefreshInterval(time.Second)); err != nil {
 		return meterProvider, nil, cleanup, err
 	}
 	return meterProvider, promhttp.Handler(), cleanup, nil
@@ -100,7 +100,7 @@ func newPushMeterProvider(
 		}
 	}
 	otel.SetMeterProvider(meterProvider)
-	if err := runtime.Start(runtime.WithMinimumReadMemStatsInterval(time.Second)); err != nil {
+	if err := runtime.Start(runtime.WithMinimumRefreshInterval(time.Second)); err != nil {
 		return meterProvider, nil, cleanup, err
 	}
 	return meterProvider, nil, cleanup, nil
