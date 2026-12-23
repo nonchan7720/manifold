@@ -146,7 +146,8 @@ func (c *cookieHeader) add(name, value string) error {
 		)
 	}
 	c.names[name] = true
-	c.pairs = append(c.pairs, cookie.String())
+	// cookie.String() は、カンマや空白を含む値を引用符で囲む。配列（"1,2"）の値が変わってしまう。
+	c.pairs = append(c.pairs, name+"="+value)
 	c.added = true
 	return nil
 }
