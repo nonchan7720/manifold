@@ -78,11 +78,15 @@ func redactURL(rawURL string, depth int) (_ string, masked bool) {
 	if !hasFragment {
 		return base, masked
 	}
-	if redacted, fragmentMasked := redactQuery(fragment, depth); fragmentMasked {
-		fragment = SanitizeLog(redacted)
-		masked = true
+	// "#/cb?code=..." のように、フラグメントの中にパスとクエリを持つ URL もある。
+	parts := strings.SplitN(fragment, "?", 2)
+	for i, part := range parts {
+		if redacted, partMasked := redactQuery(part, depth); partMasked {
+			parts[i] = SanitizeLog(redacted)
+			masked = true
+		}
 	}
-	return base + "#" + fragment, masked
+	return base + "#" + strings.Join(parts, "?"), masked
 }
 
 func redactText(text string, depth int) (_ string, masked bool) {
