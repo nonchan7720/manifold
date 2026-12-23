@@ -241,7 +241,7 @@ func (h *AuthHandler) OauthProtectedResource(
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	mcpServerURL := u.JoinPath("/mcp", srv.Name).String()
+	mcpServerURL := u.JoinPath("/mcp", url.PathEscape(srv.Name)).String()
 	metadata := map[string]any{
 		"bearer_methods_supported": []string{"header"},
 		"resource":                 mcpServerURL,
@@ -1013,20 +1013,25 @@ func (h *AuthHandler) TokenEndpoint(
 		return
 	}
 
+	writeTokenResponse(w, &upstreamToken)
+}
+
+// writeTokenResponse は、上流のトークンをトークンエンドポイントの応答として書き込む。
+func writeTokenResponse(w http.ResponseWriter, token *oauth2.Token) {
 	var expiresIn int64
-	if !upstreamToken.Expiry.IsZero() {
-		if secs := int64(time.Until(upstreamToken.Expiry).Seconds()); secs > 0 {
+	if !token.Expiry.IsZero() {
+		if secs := int64(time.Until(token.Expiry).Seconds()); secs > 0 {
 			expiresIn = secs
 		}
 	}
 
 	resp := map[string]any{
-		"access_token": upstreamToken.AccessToken,
-		"token_type":   upstreamToken.TokenType,
+		"access_token": token.AccessToken,
+		"token_type":   token.TokenType,
 		"expires_in":   expiresIn,
 	}
-	if upstreamToken.RefreshToken != "" {
-		resp["refresh_token"] = upstreamToken.RefreshToken
+	if token.RefreshToken != "" {
+		resp["refresh_token"] = token.RefreshToken
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1562,23 +1567,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		}
 	}
 
-	var expiresIn int64
-	if !newToken.Expiry.IsZero() {
-		if secs := int64(time.Until(newToken.Expiry).Seconds()); secs > 0 {
-			expiresIn = secs
-		}
-	}
-
-	resp := map[string]any{
-		"access_token": newToken.AccessToken,
-		"token_type":   newToken.TokenType,
-		"expires_in":   expiresIn,
-	}
-	if newToken.RefreshToken != "" {
-		resp["refresh_token"] = newToken.RefreshToken
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	writeTokenResponse(w, newToken)
 }
 
 // encryptToken は平文バイト列を AES-256-GCM で暗号化し、base64 エンコードした文字列を返す。
