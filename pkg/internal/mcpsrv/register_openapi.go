@@ -112,7 +112,8 @@ func RegisterOpenAPI(
 //
 //   - 1.25.0 より前は tools.exclude を適用せず、除外対象のツールもファイルに残した（tools/list
 //     から隠すだけだった）。
-//   - 1.32.x までは、OpenAPI 3.x のパスに書かれた parameters を読まなかった。
+//   - 1.32.x までは、OpenAPI 3.x のパスに書かれた parameters を読まず、送らないヘッダー
+//     （Authorization など）のパラメータを input schema に載せた。
 //
 // どちらの場合も、配信するのは registry のツールで、再生成したファイルを使うときと同じになる。
 // "manifold openapi generate --check" は従来どおり厳密に判定する。
@@ -150,7 +151,8 @@ func verifyGeneratedToolsFile(
 
 	const (
 		excludeReason    = "tools.exclude was not applied to it (excluded tools are dropped)"
-		parametersReason = "it lacks the path-level parameters of the spec (they are served)"
+		parametersReason = "it does not match the parameters now served " +
+			"(path-level ones are added, headers that are never sent are removed)"
 	)
 	if len(opt.excludeTools) > 0 {
 		if matched, servedErr := matchesUnfiltered(
@@ -162,7 +164,7 @@ func verifyGeneratedToolsFile(
 			return accept(excludeReason)
 		}
 	}
-	legacy := build(withoutPathLevelParameters())
+	legacy := build(withLegacyParameters())
 	if legacy == nil {
 		return err
 	}
@@ -171,7 +173,7 @@ func verifyGeneratedToolsFile(
 	}
 	if len(opt.excludeTools) > 0 {
 		if matched, servedErr := matchesUnfiltered(
-			legacy, build(withoutPathLevelParameters(), WithExcludeTools(nil)), catalog,
+			legacy, build(withLegacyParameters(), WithExcludeTools(nil)), catalog,
 		); matched && servedErr == nil {
 			return accept(excludeReason + " and " + parametersReason)
 		}
@@ -253,11 +255,13 @@ func BuildCatalog(
 	var operations iter.Seq[specOperation]
 	switch source.Format {
 	case oastomcptool.SpecFormatSwagger2:
-		operations = swaggerOperations(client, source.Swagger, baseUrl, headers)
+		operations = swaggerOperations(
+			client, source.Swagger, baseUrl, headers, opt.legacyParameters,
+		)
 	case oastomcptool.SpecFormatOpenAPI3:
 		register.setOpenAPISpec(source.OpenAPI)
 		operations = openAPIOperations(
-			client, source.OpenAPI, baseUrl, headers, opt.ignorePathLevelParameters,
+			client, source.OpenAPI, baseUrl, headers, opt.legacyParameters,
 		)
 	default:
 		return nil, fmt.Errorf("unsupported spec format: %q", source.Format)
@@ -281,8 +285,11 @@ type operationBuilder struct {
 
 // swaggerOperations は Swagger 2.x の spec の operation を、パスとメソッドの順に列挙する
 // （順序の理由は operationBuilder.register を参照）。
+//
+// legacyParameters は registerOpenAPIOption の同名のフィールドを参照。
 func swaggerOperations(
 	client *http.Client, spec *openapi2.T, baseUrl string, headers map[string]string,
+	legacyParameters bool,
 ) iter.Seq[specOperation] {
 	return func(yield func(specOperation) bool) {
 		for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
@@ -293,15 +300,21 @@ func swaggerOperations(
 			}
 			operations := pathItem.Operations()
 			for _, method := range slices.Sorted(maps.Keys(operations)) {
-				operation := operations[method]
+				operation, pathParams := operations[method], pathItem.Parameters
+				if !legacyParameters {
+					operation = oastomcptool.WithoutUnsentHeadersSwagger(
+						operation, pathParams, spec,
+					)
+					pathParams = nil
+				}
 				build := func() builtOperation {
 					isBinary := oastomcptool.ResponseIsBinarySwagger(operation, spec)
 					fn := oastomcptool.CreateToolFunctionSwagger(
-						client, path, strings.ToLower(method), operation, pathItem.Parameters,
+						client, path, strings.ToLower(method), operation, pathParams,
 						spec, baseUrl, headers, isBinary,
 					)
 					inputSchema, inputTruncated := oastomcptool.BuildInputSchemaSwaggerLimited(
-						operation, pathItem.Parameters, spec,
+						operation, pathParams, spec,
 					)
 					binaryFields, binaryTruncated := oastomcptool.ResponseBinaryFieldsSwaggerLimited(
 						operation,
@@ -336,10 +349,10 @@ func swaggerOperations(
 // openAPIOperations は OpenAPI 3.x の spec の operation を、パスとメソッドの順に列挙する
 // （順序の理由は operationBuilder.register を参照）。
 //
-// ignorePathLevelParameters は registerOpenAPIOption の同名のフィールドを参照。
+// legacyParameters は registerOpenAPIOption の同名のフィールドを参照。
 func openAPIOperations(
 	client *http.Client, spec *openapi3.T, baseUrl string, headers map[string]string,
-	ignorePathLevelParameters bool,
+	legacyParameters bool,
 ) iter.Seq[specOperation] {
 	return func(yield func(specOperation) bool) {
 		paths := spec.Paths.Map()
@@ -348,9 +361,9 @@ func openAPIOperations(
 			operations := pathItem.Operations()
 			for _, method := range slices.Sorted(maps.Keys(operations)) {
 				operation := operations[method]
-				if !ignorePathLevelParameters {
-					operation = oastomcptool.WithPathLevelParameters(
-						operation, pathItem.Parameters,
+				if !legacyParameters {
+					operation = oastomcptool.WithoutUnsentHeaders(
+						oastomcptool.WithPathLevelParameters(operation, pathItem.Parameters),
 					)
 				}
 				op := specOperation{method: method, path: path, docs: operationDocs{

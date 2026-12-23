@@ -664,7 +664,7 @@ func TestGeneratedToolsFile_GeneratedWithoutPathLevelParameters_StillLoads(t *te
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			genPath := writeToolsFileForSpec(t, pathLevelParamsSpec, nil,
-				append(tt.generated, withoutPathLevelParameters())...)
+				append(tt.generated, withLegacyParameters())...)
 			loaded, err := RegisterOpenAPI(
 				t.Context(), "", "https://api.example.com", nil,
 				WithGeneratedToolsFile(genPath), WithExcludeTools(tt.exclude),
@@ -683,12 +683,85 @@ func TestGeneratedToolsFile_GeneratedWithoutPathLevelParameters_StillLoads(t *te
 	t.Run("otherwise stale is rejected", func(t *testing.T) {
 		genPath := writeToolsFileForSpec(t, pathLevelParamsSpec,
 			func(tools []oastomcptool.GeneratedTool) { tools[0].Description = "stale" },
-			withoutPathLevelParameters())
+			withLegacyParameters())
 		_, err := RegisterOpenAPI(
 			t.Context(), "", "https://api.example.com", nil, WithGeneratedToolsFile(genPath),
 		)
 		require.ErrorContains(t, err, "generated tools are stale")
 	})
+}
+
+const unsentHeadersOpenAPISpec = `{
+  "openapi": "3.0.3",
+  "info": {"title": "t", "version": "1"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {"/users": {
+    "parameters": [
+      {"name": "authorization", "in": "header", "required": true, "schema": {"type": "string"}}
+    ],
+    "get": {
+      "operationId": "listUsers",
+      "parameters": [
+        {"name": "Accept", "in": "header", "required": true, "schema": {"type": "string"}},
+        {"name": "X-Tenant", "in": "header", "required": true, "schema": {"type": "string"}}
+      ],
+      "responses": {"200": {"description": "ok"}}
+    }
+  }}
+}`
+
+const unsentHeadersSwaggerSpec = `{
+  "swagger": "2.0",
+  "info": {"title": "t", "version": "1"},
+  "host": "api.example.com",
+  "schemes": ["https"],
+  "parameters": {
+    "auth": {"name": "authorization", "in": "header", "required": true, "type": "string"}
+  },
+  "paths": {"/users": {
+    "parameters": [{"$ref": "#/parameters/auth"}],
+    "get": {
+      "operationId": "listUsers",
+      "parameters": [
+        {"name": "Accept", "in": "header", "required": true, "type": "string"},
+        {"name": "X-Tenant", "in": "header", "required": true, "type": "string"}
+      ],
+      "responses": {"200": {"description": "ok"}}
+    }
+  }}
+}`
+
+// 送らないヘッダーは引数として公開しない。1.32.x までは公開していたので、そのときに生成した
+// tools.file も読める。
+func TestUnsentHeaderParameters_AreNotInInputSchema(t *testing.T) {
+	for name, spec := range map[string]string{
+		"openapi 3": unsentHeadersOpenAPISpec, "swagger 2": unsentHeadersSwaggerSpec,
+	} {
+		for source, opts := range map[string][]RegisterOpenAPIOption{
+			"current tools.file": nil,
+			"older tools.file":   {withLegacyParameters()},
+		} {
+			t.Run(name+"/"+source, func(t *testing.T) {
+				genPath := writeToolsFileForSpec(t, spec, nil, opts...)
+				raw, err := os.ReadFile(genPath)
+				require.NoError(t, err)
+				generated, err := oastomcptool.ReadGeneratedCatalog(bytes.NewReader(raw))
+				require.NoError(t, err)
+				_, listed := generated.Tools[0].InputSchema["properties"].(map[string]any)["Accept"]
+				require.Equal(t, opts != nil, listed)
+
+				loaded, err := RegisterOpenAPI(
+					t.Context(), "", "https://api.example.com", nil,
+					WithGeneratedToolsFile(genPath),
+				)
+				require.NoError(t, err)
+				schema, ok := findTool(t, loaded, "listusers").tool.InputSchema.(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, []string{"X-Tenant"}, schema["required"])
+				require.Len(t, schema["properties"], 1)
+			})
+		}
+	}
 }
 
 // 許容するのは tools.exclude による差分だけ。それ以外の理由で古いファイルは
