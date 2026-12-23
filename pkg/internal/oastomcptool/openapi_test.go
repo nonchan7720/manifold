@@ -794,7 +794,7 @@ func TestBuildInputSchema_JSONBody_AllOfRoot(t *testing.T) {
 	ageProp := bodyProps["age"].(map[string]any)
 	require.Equal(t, "integer", ageProp["type"])
 
-	// build_body_description_openapi (describe_schema_fields_openapi 経由) の description にも
+	// buildBodyDescriptionOpenapiLimit (describe_schema_fields_openapi 経由) の description にも
 	// マージ後のフィールドが反映される
 	require.Contains(t, bodyProp["description"], "name")
 	require.Contains(t, bodyProp["description"], "age")
