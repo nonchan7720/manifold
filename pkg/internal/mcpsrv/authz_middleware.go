@@ -3,7 +3,9 @@ package mcpsrv
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -89,9 +91,9 @@ func authzHandleToolCall(
 	req mcp.Request,
 ) (mcp.Result, error) {
 	var name, logName string
-	// canonicalName は、name と表記だけが違う同じリソースの名前。空でなければ、name と両方が
+	// alternateNames は、name と表記だけが違い、同じリソースを指し得る名前。name とすべてが
 	// 許可された場合だけ通す。
-	var canonicalName string
+	var alternateNames []string
 	switch params := req.GetParams().(type) {
 	case *mcp.CallToolParamsRaw:
 		name = params.Name
@@ -101,16 +103,16 @@ func authzHandleToolCall(
 		name = authzResourcePrefix + params.URI
 		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
 		// （判定には元の値を渡す）。
-		logName = authzResourcePrefix + util.RedactURL(params.URI)
-		canonical, ok := canonicalResourceURI(params.URI)
+		logName = authzResourcePrefix + resourceURIForLog(params.URI)
+		forms, ok := resourceURIForms(params.URI)
 		if !ok {
 			slog.WarnContext(ctx, "authz: ambiguous resource URI",
 				slog.String("server", serverName), slog.String("tool", logName),
 				slog.String("reason", "ambiguous_uri"))
 			return nil, errToolNotAllowedByPolicy
 		}
-		if canonical != params.URI {
-			canonicalName = authzResourcePrefix + canonical
+		for _, form := range forms[1:] {
+			alternateNames = append(alternateNames, authzResourcePrefix+form)
 		}
 	default:
 		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
@@ -123,8 +125,11 @@ func authzHandleToolCall(
 	tool := authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
 
 	allowed, err := d.Allow(ctx, p, tool)
-	if err == nil && allowed && canonicalName != "" {
-		tool.Name = canonicalName
+	for _, alternate := range alternateNames {
+		if err != nil || !allowed {
+			break
+		}
+		tool.Name = alternate
 		allowed, err = d.Allow(ctx, p, tool)
 	}
 	if err != nil {
@@ -148,6 +153,30 @@ func authzHandleToolCall(
 		return nil, errToolNotAllowedByPolicy
 	}
 	return next(ctx, method, req)
+}
+
+var (
+	// opaqueUserinfo は、"mysql:user:pass@host/db" のような、"//" の無い URI の userinfo に一致する。
+	opaqueUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*:)[^/].*@`)
+	// nestedURL は、"https://proxy/https://token@host/" のように、パスの中で始まる URL の
+	// 「スキームと ":/"」に、エンコードしたものを含めて一致する。"/C:/" のようなドライブ名には一致しない。
+	nestedURL = regexp.MustCompile(`(?i)[a-z0-9+.-]{2}(?::|%(?:25)*3A)(?:/|%(?:25)*2F)`)
+)
+
+// resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体、パスの中の別の URL を伏せた
+// 文字列を返す。
+// リソースの URI はバックエンドが決めるので、署名付き URL の署名や API キーが、どの名前の
+// パラメータに入るかを列挙できない。
+func resourceURIForLog(uri string) string {
+	redacted := opaqueUserinfo.ReplaceAllString(util.RedactURL(uri), "${1}REDACTED@")
+	if loc := queryDelimiter.FindStringIndex(redacted); loc != nil {
+		redacted = redacted[:loc[1]] + "REDACTED"
+	}
+	_, rest, _ := strings.Cut(redacted, "://")
+	if loc := nestedURL.FindStringIndex(rest); loc != nil {
+		return redacted[:len(redacted)-len(rest)+loc[1]] + "REDACTED"
+	}
+	return redacted
 }
 
 // privateCacheScope は、利用者ごとに判定した結果 res の cacheScope（SEP-2549）を "private" に
@@ -228,17 +257,29 @@ var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
 }
 
 // authzResourceNames は、uri のリソースを一覧に載せてよいかの判定に使う名前を返す。
-// resources/read と同じく、パーセントエンコードを戻した URI でも判定し、どう解決されるかが
-// 決まらない URI は載せない（canonicalResourceURI）。
+// resources/read と同じ形で判定し、どう解決されるかが決まらない URI は載せない（resourceURIForms）。
 func authzResourceNames(uri string) []string {
-	canonical, ok := canonicalResourceURI(uri)
-	switch {
-	case !ok:
+	forms, _ := resourceURIForms(uri)
+	return prefixAll(authzResourcePrefix, forms)
+}
+
+// authzResourceTemplateNames は、一覧に載せてよいかの判定に使う URI テンプレートの名前を返す。
+// "{?q}" の "?" はクエリの始まりではないので、クエリを除いた形では判定しない。テンプレートから
+// 作った URI の読み取りは、resources/read で改めて判定する。
+func authzResourceTemplateNames(template string) []string {
+	canonical, ok := canonicalResourceURI(template)
+	if !ok {
 		return nil
-	case canonical == uri:
-		return []string{authzResourcePrefix + uri}
 	}
-	return []string{authzResourcePrefix + uri, authzResourcePrefix + canonical}
+	return prefixAll(authzResourcePrefix, slices.Compact([]string{template, canonical}))
+}
+
+func prefixAll(prefix string, names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = prefix + name
+	}
+	return out
 }
 
 // authzResourcesListSpec は resources/list の結果を、URI に authzResourcePrefix を
@@ -275,7 +316,7 @@ var authzResourceTemplatesListSpec = authzListSpec[
 		if template == nil {
 			return nil
 		}
-		return authzResourceNames(template.URITemplate)
+		return authzResourceTemplateNames(template.URITemplate)
 	},
 	withItems: func(
 		r *mcp.ListResourceTemplatesResult, filtered []*mcp.ResourceTemplate,
