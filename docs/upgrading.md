@@ -10,7 +10,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.x and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
 
-- The array items of Swagger 2.x `in: formData` also change: large integers are sent as `1234567` instead of in exponent notation. Arrays with `collectionFormat: multi` are unchanged.
+- Large integers in path parameters and in forms (`multipart/form-data` and `application/x-www-form-urlencoded` in OpenAPI 3.x, `in: formData` in Swagger 2.x, including the items of a `collectionFormat: multi` array) are also sent as `1234567` instead of in exponent notation.
+- Integers beyond 2^53 were rounded before (`1234567890123456789` arrived as `1234567890123456800`). They are now sent as written in query, path, forms and JSON bodies.
 - If you interpret the broken form upstream (in a proxy or in the API) to compensate, make it accept both the old and the new form before upgrading. Remove the handling of the old form only after every pod is upgraded and you no longer plan to roll back.
 - When a query name built from an object's properties (`status` for a `form` object with `explode: true`, `filter[status]` for `deepObject`) collides with a query written in the spec's path or with another query parameter of the same operation, the call now fails without sending the request.
 - No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep sending the old form. **Rolling back** returns to the old form.
