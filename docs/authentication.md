@@ -216,7 +216,7 @@ By default `/mcp/<name>` only checks that a Bearer token is present. On a server
 - Servers with an A2A agent attached under `agents` that has neither `oauth2` nor `tokenExchange`
 - `reverse` servers with static pairing
 
-`GET /mcp/list?tools=true` is rejected in the same way, because it queries the backends with the operator's credentials (unless `server` names a server not listed above).
+`GET /mcp/list?tools=true` is rejected in the same way, because it queries the backends with the operator's credentials (unless `server` names a server not listed above). A `GET` from a page that uses DNS rebinding carries no `Origin`, so a request received on a loopback address also gets `403` unless its `Host` is `localhost` or a loopback address. On a gateway listening on an internal network address, this does not stop such a page from reading the list (names and descriptions). Restrict `Host` at a reverse proxy in front of the gateway, or enable `authz`.
 
 A server that verifies the token with `auth.jwt` is not affected. Neither are clients that send no `Origin` (MCP clients such as Claude Code, CLIs) and browser extensions.
 

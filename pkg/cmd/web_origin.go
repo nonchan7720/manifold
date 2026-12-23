@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/nonchan7720/manifold/pkg/config"
@@ -42,6 +44,9 @@ func webOriginMiddleware(
 // mcpListWebOriginMiddleware は、/mcp/list?tools=true への Web ページからの要求を拒否する。
 // ツールの一覧は、運用者の資格情報でバックエンドへ問い合わせて返す。server で指定した
 // サーバーが呼び出し元のトークンを使う場合は、webOriginMiddleware と同じ理由で通す。
+//
+// DNS rebinding で同じオリジンになったページの GET には Origin が付かないので、ループバックで
+// 受けた要求は Host も確かめる（/mcp/{name} では go-sdk が同じ検査をしている）。
 func mcpListWebOriginMiddleware(
 	servers config.Servers,
 	gateway config.Gateway,
@@ -52,13 +57,36 @@ func mcpListWebOriginMiddleware(
 		query := r.URL.Query()
 		srv, exists := servers[query.Get("server")]
 		usesCallerToken := exists && !acceptsUnverifiedCaller(srv, staticPairing)
-		if query.Get("tools") == "true" && !usesCallerToken &&
-			!gateway.AllowsOrigin(r.Header.Get("Origin")) &&
-			middleware.RejectWebPageOrigin(w, r) {
-			return
+		if query.Get("tools") == "true" && !usesCallerToken {
+			if !gateway.AllowsOrigin(r.Header.Get("Origin")) &&
+				middleware.RejectWebPageOrigin(w, r) {
+				return
+			}
+			if isRebindingToLoopback(r) {
+				slog.WarnContext(r.Context(),
+					"rejected a request to a loopback address with a non-loopback Host",
+					slog.String("host", r.Host))
+				http.Error(w, "forbidden: invalid Host header", http.StatusForbidden)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isRebindingToLoopback は、ループバックで受けた要求の Host がループバックでないかを返す。
+func isRebindingToLoopback(r *http.Request) bool {
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	return ok && addr != nil &&
+		config.IsLoopbackHost(hostWithoutPort(addr.String())) &&
+		!config.IsLoopbackHost(hostWithoutPort(r.Host))
+}
+
+func hostWithoutPort(hostport string) string {
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		return host
+	}
+	return hostport
 }
 
 // acceptsUnverifiedCaller は config.Server.AcceptsUnverifiedCaller に、ペアリングの方式で

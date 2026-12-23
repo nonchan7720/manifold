@@ -23,6 +23,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - If a browser-based client (your own chat UI, a page that shows the tool list, MCP Inspector's direct connection, and so on) calls such a server or `/mcp/list?tools=true`, add the page's origin to `gateway.allowedOrigins`. 1.32.x ignores the unknown key, so you can add it **before upgrading**. Servers that verify the token with `auth.jwt`, or that use the caller's token (`oauth2` and so on), are not affected. An MCP `http` backend that relies on OAuth 2.1 auto-discovery is covered on pods where discovery has not run yet, so add the origin for it too.
 - Clients that send no `Origin` are not affected.
+- If a reverse proxy on the same host forwards to loopback while keeping the public `Host`, `/mcp/list?tools=true` answers `403`. Rewrite `Host` to `localhost` when forwarding (`/mcp/{name}` already had this restriction).
 - No persisted data change. **Rolling update**: pods still on 1.32.x keep accepting those requests. **Rolling back** returns to the old behavior.
 
 **Edge tokens and pairing codes are now stored under keys that do not contain the value.** In 1.32.x and earlier, the WebMCP reverse gateway stored edge tokens (`edge:token:<token>`) and pairing codes (`edge:pairing_code:<code>`, `edge:pair_fail:<code>`) under keys containing the value itself. Keys appear in plain text in store-layer spans, Redis commands, and persisted data. They now use SHA-256 keys (such as `sha256/edge:token:<hex>`), like the OAuth `state` and authorization codes.
