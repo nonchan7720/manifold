@@ -821,3 +821,35 @@ func TestPairingService_Authenticate_LegacyTokenKey_KeepsBindingFromOtherReplica
 	require.NoError(t, err)
 	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
 }
+
+// 別のレプリカは appendMu を共有しないので、失効と同時に、消す前の値を書き戻すことがある。
+func TestPairingService_Revoke_StaysRevokedWhenAnotherReplicaWritesBack(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	s := NewPairingService(client)
+	const raw = `{"identityKeys":["static"]}`
+	require.NoError(t, client.Set(t.Context(), edgeTokenKey("tok"), raw, edgeTokenSlidingTTL))
+
+	require.NoError(t, s.Revoke(t.Context(), "tok"))
+	require.NoError(t, client.Set(t.Context(), edgeTokenKey("tok"), raw, edgeTokenSlidingTTL))
+
+	_, err = s.Authenticate(t.Context(), "tok")
+	require.ErrorIs(t, err, ErrInvalidToken)
+	code, err := s.IssueCode(t.Context(), "static")
+	require.NoError(t, err)
+	token, err := s.ExchangeCode(t.Context(), code, "tok")
+	require.NoError(t, err)
+	require.NotEqual(t, "tok", token, "pairing must not revive a revoked token")
+}
+
+func TestPairingService_Revoke_UnknownToken_StoresNothing(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	require.NoError(t, NewPairingService(client).Revoke(t.Context(), "unknown"))
+
+	_, err = client.Get(t.Context(), revokedTokenKey("unknown"))
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
