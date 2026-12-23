@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // maxPlainSegmentLen は、秘匿値とみなさないパスの要素の長さの上限（"mcp"、"api"、"v1" など）。
@@ -86,7 +87,20 @@ func (r *URLRedactor) add(u *url.URL) {
 }
 
 func hostWithoutPort(u *url.URL) string {
-	return strings.ToLower(strings.TrimSuffix(u.Host, ":"+u.Port()))
+	return foldCase(strings.TrimSuffix(u.Host, ":"+u.Port()))
+}
+
+// foldCase は、大文字小文字の違いを正規表現の (?i) と同じ規則でそろえる。strings.ToLower では、
+// (?i) が "s" と同じとみなす "ſ"（U+017F）などが残り、pattern に一致したホストが hosts に
+// 見つからない。記録する文字列には、呼び出し元が決めるもの（User-Agent など）も含まれる。
+func foldCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		smallest := r
+		for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+			smallest = min(smallest, other)
+		}
+		return smallest
+	}, s)
 }
 
 func unescapeSegment(segment string) string {
@@ -122,7 +136,7 @@ func (r *URLRedactor) hideConfigured(text string) string {
 	return r.pattern.ReplaceAllStringFunc(text, func(match string) string {
 		groups := r.pattern.FindStringSubmatch(match)
 		host, port, path, query := groups[1], groups[2], groups[3], groups[4]
-		secrets := r.hosts[strings.ToLower(host)]
+		secrets := r.hosts[foldCase(host)]
 		for _, configured := range secrets.queries {
 			query = strings.ReplaceAll(query, configured, redactedValue)
 		}

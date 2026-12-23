@@ -81,6 +81,21 @@ func TestURLRedactor(t *testing.T) {
 	}
 }
 
+// 正規表現の (?i) は "ſ"（U+017F）と "K"（U+212A）を "s"・"k" と同じとみなすが、strings.ToLower は
+// "ſ" を変えない。どちらも IDNA では同じホストになる。
+func TestURLRedactor_HostCaseFolding(t *testing.T) {
+	r := NewURLRedactor("https://mcp.sentry.dev/SECRETKEY", "https://ſk.example/SECRETSUB?q=1")
+	for in, want := range map[string]string{
+		"mcp.ſentry.dev":            "mcp.ſentry.dev",
+		"mcp.ſentry.dev/SECRETKEY":  "mcp.ſentry.dev/REDACTED",
+		"MCP.SENTRY.DEV/SECRETKEY":  "MCP.SENTRY.DEV/REDACTED",
+		"SK.example/SECRETSUB?q=1":  "SK.example/REDACTED?REDACTED",
+		"s\u212a.example/SECRETSUB": "s\u212a.example/REDACTED",
+	} {
+		require.Equal(t, want, r.Text(in))
+	}
+}
+
 func TestURLRedactor_Nil(t *testing.T) {
 	var r *URLRedactor
 	require.Equal(t, "https://h/longpath?token=REDACTED", r.URL("https://h/longpath?token=abc"))
