@@ -8,6 +8,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 ## Upgrading from 1.32.x or earlier
 
+**OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.x and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
+
+- The array items of Swagger 2.x `in: formData` also change: large integers are sent as `1234567` instead of in exponent notation. Arrays with `collectionFormat: multi` are unchanged.
+- If you interpret the broken form upstream (in a proxy or in the API) to compensate, make it accept both the old and the new form before upgrading. Remove the handling of the old form only after every pod is upgraded and you no longer plan to roll back.
+- When a query name built from an object's properties (`status` for a `form` object with `explode: true`, `filter[status]` for `deepObject`) collides with a query written in the spec's path or with another query parameter of the same operation, the call now fails without sending the request.
+- No config change and no persisted data change. **Rolling update**: pods still on 1.32.x keep sending the old form. **Rolling back** returns to the old form.
+
 **An MCP `http` backend with `Authorization` under `headers` is no longer auto-discovered for OAuth 2.1.** In 1.32.x and earlier, a server that authenticates to its upstream through `headers` could still be auto-discovered by anyone calling the unauthenticated `/register` and `/authorize`. Once discovery succeeded, the caller's token replaced the `Authorization` from `headers` until that process restarted, so the configured authentication was no longer used. Such a server is now excluded from discovery, like one with `authValue`, and a login request gets `500 oauth2 not configured for this server`. The discovery probe is also sent with `headers`, so a backend that a header such as `X-Api-Key` already authenticates no longer answers `401` and is not detected as requiring OAuth.
 
 - A setup that relied on both `Authorization` under `headers` and auto-discovery (the `headers` value until the first login, per-user OAuth afterwards) can no longer log in. Remove `Authorization` from `headers` to use OAuth, or keep it to use the static authentication.
