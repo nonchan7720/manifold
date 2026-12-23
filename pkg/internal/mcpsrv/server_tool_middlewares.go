@@ -8,8 +8,14 @@ import (
 // ServerToolMiddlewares returns the tool middlewares every server gets, in
 // the order AddReceivingMiddleware expects within one call (outermost first):
 //
-//	metrics → audit → authz (from authzMiddlewares) → inner → tool filter → result filter
+//	recover → metrics → audit → recover → authz (from authzMiddlewares) → inner → tool filter → result filter
 //
+// recover turns a panic into a JSON-RPC internal error (see
+// newRecoverMiddleware). It appears twice: once outermost, so nothing a
+// request reaches can take the process down, and once inside metrics and
+// audit, so a call that panicked further in is still counted and recorded
+// as a failed call. The tool call event middleware (toolMetrics, the
+// outermost of authzMiddlewares) recovers on its own for the same reason.
 // Each of audit, tool filter and result filter is left out when its
 // configuration doesn't turn it on (no audit logger, no include / exclude /
 // overrides, no tools.resultFilter).
@@ -37,11 +43,12 @@ func ServerToolMiddlewares(
 	if server != nil {
 		tools, service = server.Tools, server.ServiceCode()
 	}
-	// メトリクスは最も外側に置き、拒否された呼び出しも含めて計測する。
-	out := []mcp.Middleware{newToolMetricsMiddleware(name)}
+	// メトリクスは（recover を除いて）最も外側に置き、拒否された呼び出しも含めて計測する。
+	out := []mcp.Middleware{newRecoverMiddleware(name), newToolMetricsMiddleware(name)}
 	if m := newAuditMiddleware(name, service, audit); m != nil {
 		out = append(out, m)
 	}
+	out = append(out, newRecoverMiddleware(name))
 	out = append(out, authzMiddlewares...)
 	out = append(out, inner...)
 	var builtin []string

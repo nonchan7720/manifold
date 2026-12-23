@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -49,6 +50,7 @@ func newBackendPromptsMiddleware(bc backendPrompts) mcp.Middleware {
 				if err != nil {
 					return nil, err
 				}
+				res = withoutNilPrompts(res)
 				normalizeCacheable(&res.Cacheable)
 				return res, nil
 			case methodPromptsGet:
@@ -69,4 +71,19 @@ func newBackendPromptsMiddleware(bc backendPrompts) mcp.Middleware {
 			}
 		}
 	}
+}
+
+// withoutNilPrompts は res から nil の要素（`{"prompts":[null]}` のような応答）を取り除く。
+// 外側の authz は要素の名前を読むので、残すと nil 参照になる。結果はバックエンドの
+// クライアントと共有している可能性があるため、取り除くときは複製する。
+func withoutNilPrompts(res *mcp.ListPromptsResult) *mcp.ListPromptsResult {
+	if !slices.Contains(res.Prompts, nil) {
+		return res
+	}
+	copied := *res
+	copied.Prompts = slices.DeleteFunc(
+		slices.Clone(res.Prompts),
+		func(p *mcp.Prompt) bool { return p == nil },
+	)
+	return &copied
 }
