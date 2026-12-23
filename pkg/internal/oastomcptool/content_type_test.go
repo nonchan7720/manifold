@@ -2,7 +2,6 @@ package oastomcptool
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -36,36 +35,24 @@ func TestIsTextContentType(t *testing.T) {
 	}
 }
 
-func TestShouldBase64EncodeResponse(t *testing.T) {
-	require.True(t, shouldBase64EncodeResponse(true, 200, "image/png"))
-	require.True(t, shouldBase64EncodeResponse(true, 200, ""))
-	require.False(t, shouldBase64EncodeResponse(false, 200, "image/png"))
-	require.False(t, shouldBase64EncodeResponse(true, 404, "image/png"))
-	require.False(t, shouldBase64EncodeResponse(true, 304, ""))
-	require.False(t, shouldBase64EncodeResponse(true, 302, "image/png"))
-	require.False(t, shouldBase64EncodeResponse(true, 202, "application/json"))
-	require.True(t, shouldBase64EncodeResponse(true, 200, "image/svg+xml"))
-}
+// --- CreateToolFunction（バイナリ応答） ---
 
-// --- CreateToolFunction（バイナリ応答の base64 化） ---
-
-func TestCreateToolFunction_BinaryResponse_Encoding(t *testing.T) {
+func TestCreateToolFunction_BinaryResponse_IsRaw(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 0x00, 0xff}
 	tests := []struct {
 		name        string
 		status      int
 		contentType string
 		body        []byte
-		wantBase64  bool
 	}{
-		{"404 JSON error is raw", 404, "application/json", []byte(`{"error":"not found"}`), false},
-		{"500 text/plain is raw", 500, "text/plain; charset=utf-8", []byte("boom"), false},
-		{"200 image/png is base64", 200, "image/png", png, true},
+		{"404 JSON error", 404, "application/json", []byte(`{"error":"not found"}`)},
+		{"500 text/plain", 500, "text/plain; charset=utf-8", []byte("boom")},
+		{"200 image/png", 200, "image/png", png},
 		{
-			"202 JSON status is raw", 202, "application/json",
-			[]byte(`{"status":"processing"}`), false,
+			"202 JSON status", 202, "application/json",
+			[]byte(`{"status":"processing"}`),
 		},
-		{"200 empty content type is base64", 200, "", png, true},
+		{"200 empty content type", 200, "", png},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -83,10 +70,10 @@ func TestCreateToolFunction_BinaryResponse_Encoding(t *testing.T) {
 			defer srv.Close()
 
 			op := &openapi3.Operation{}
-			fn := CreateToolFunction(http.DefaultClient, "/file", "get", op, srv.URL, nil, true)
+			fn := CreateToolFunction(http.DefaultClient, "/file", "get", op, srv.URL, nil)
 			body, ct, err := fn(context.Background(), map[string]any{})
 			if tt.status >= 400 {
-				// 4xx/5xx は UpstreamHTTPError で返り、ボディは base64 化されない
+				// 4xx/5xx は UpstreamHTTPError で返る
 				upstreamErr, ok := errors.AsType[*UpstreamHTTPError](err)
 				require.True(t, ok)
 				require.Equal(t, tt.status, upstreamErr.StatusCode)
@@ -96,11 +83,7 @@ func TestCreateToolFunction_BinaryResponse_Encoding(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.contentType, ct)
-			if tt.wantBase64 {
-				require.Equal(t, base64.URLEncoding.EncodeToString(tt.body), string(body))
-			} else {
-				require.Equal(t, tt.body, body)
-			}
+			require.Equal(t, tt.body, body)
 		})
 	}
 }

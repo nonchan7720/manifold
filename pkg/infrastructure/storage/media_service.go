@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"net/url"
 )
@@ -36,7 +35,6 @@ func (u *ContentManagementService) SaveContent(
 	data []byte,
 	contentType string,
 ) (id string, mediaURL string, _ error) {
-	data = decodeBase64(data)
 	id, mediaURL, err := u.MediaService.SaveContent(ctx, data, contentType)
 	if err != nil {
 		return "", "", err
@@ -46,16 +44,4 @@ func (u *ContentManagementService) SaveContent(
 	}
 	respURL := u.hostURL.JoinPath(url.PathEscape(id))
 	return id, respURL.String(), nil
-}
-
-// StoredContent は、SaveContent に data を渡したときに実際に保存される内容を返す。
-func StoredContent(data []byte) []byte { return decodeBase64(data) }
-
-func decodeBase64(v []byte) (raw []byte) {
-	dst := make([]byte, base64.URLEncoding.DecodedLen(len(v)))
-	n, err := base64.URLEncoding.Decode(dst, v)
-	if err == nil {
-		return dst[:n]
-	}
-	return v
 }

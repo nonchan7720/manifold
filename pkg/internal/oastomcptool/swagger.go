@@ -3,7 +3,6 @@ package oastomcptool
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -599,7 +598,6 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	spec *openapi2.T,
 	base_url string,
 	headers map[string]string,
-	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
@@ -789,13 +787,9 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		// ボディと Content-Type は上流のものをそのまま持たせる。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
-		}
-		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
-		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return []byte(base64.URLEncoding.EncodeToString(respBody)), contentType, nil
 		}
 		return respBody, contentType, nil
 	}

@@ -3,7 +3,6 @@ package mcpsrv
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,14 +49,12 @@ func (f *fakeMediaService) DownloadContent(
 
 func TestGenerateContent_BinaryImage_NoopUploader(t *testing.T) {
 	raw := []byte("raw-image-bytes")
-	encoded := []byte(base64.URLEncoding.EncodeToString(raw))
 
-	// mediaUploader が無効の場合、デコードはバックエンドサービス側の責務ではないため
-	// base64 のまま ImageContent.Data に格納される。
+	// ImageContent.Data は JSON にするときに base64 になるので、生のバイト列を入れる。
 	contents, err := generateContent(
 		context.Background(),
 		"image/png",
-		encoded,
+		raw,
 		storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
@@ -65,12 +62,28 @@ func TestGenerateContent_BinaryImage_NoopUploader(t *testing.T) {
 
 	img, ok := contents[0].(*mcp.ImageContent)
 	require.True(t, ok)
-	require.Equal(t, encoded, img.Data)
+	require.Equal(t, raw, img.Data)
+}
+
+// 画像でも音声でもないバイナリは、storage が無ければ base64 の text にする。
+func TestGenerateContent_OtherBinary_NoopUploader_IsText(t *testing.T) {
+	for _, tt := range []struct{ name, data, want string }{
+		{"binary", "\xff\xfe\x00", "__4A"},
+		{"readable text", "hello", "hello"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			contents, err := generateContent(
+				context.Background(), "application/x-custom", []byte(tt.data),
+				storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: tt.want}}, contents)
+		})
+	}
 }
 
 func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 	raw := []byte("raw-image-bytes")
-	encoded := []byte(base64.URLEncoding.EncodeToString(raw))
 
 	var gotData []byte
 	mediaService := &fakeMediaService{
@@ -81,16 +94,14 @@ func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 		},
 	}
 
-	// generateContent 自体はデコードを行わず、そのまま MediaUploadService.Do に渡す。
-	// デコード（と失敗時のフォールバック）は storage.MediaUpload.Do が担う。
-	contents, err := generateContent(context.Background(), "image/png", encoded, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
 	link, ok := contents[0].(*mcp.ResourceLink)
 	require.True(t, ok)
 	require.Equal(t, "media-id", link.Name)
-	require.Equal(t, encoded, gotData)
+	require.Equal(t, raw, gotData)
 }
 
 // 上流 API が application/octet-stream しか返さない場合でも、実体から型を判定して
@@ -98,7 +109,6 @@ func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 // 画像なのか文書なのかを判別できない。
 func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n0000000000000000")
-	encoded := []byte(base64.URLEncoding.EncodeToString(png))
 
 	var gotContentType string
 	mediaService := &fakeMediaService{
@@ -112,7 +122,7 @@ func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 	contents, err := generateContent(
 		context.Background(),
 		"application/octet-stream",
-		encoded,
+		png,
 		mediaService,
 	)
 	require.NoError(t, err)
@@ -127,7 +137,7 @@ func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 // mimeType フィールドは受け手がテキストへ変換する過程で落ちるため、説明文にも
 // Content-Type を書いておく。説明文は変換後も残る。
 func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T) {
-	encoded := []byte(base64.URLEncoding.EncodeToString([]byte("raw-image-bytes")))
+	raw := []byte("raw-image-bytes")
 
 	mediaService := &fakeMediaService{
 		enabled: true,
@@ -136,7 +146,7 @@ func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T)
 		},
 	}
 
-	contents, err := generateContent(context.Background(), "image/png", encoded, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
@@ -149,12 +159,11 @@ func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T)
 // （octet-stream のままだと default 分岐に落ちて TextContent になってしまう）。
 func TestGenerateContent_OctetStream_NoopUploader_RoutesByDetectedType(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n0000000000000000")
-	encoded := []byte(base64.URLEncoding.EncodeToString(png))
 
 	contents, err := generateContent(
 		context.Background(),
 		"application/octet-stream",
-		encoded,
+		png,
 		storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)

@@ -119,7 +119,7 @@ func TestCreateToolFunction_JSONBody_ArrayOfMixedFileItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: array}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
@@ -153,7 +153,7 @@ func TestCreateToolFunction_JSONBody_MixedFileValue_ObjectIsNotFile(t *testing.T
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"item": {Value: elem}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"item": map[string]any{"kind": "x"}},
 	})
@@ -195,7 +195,7 @@ func TestCreateToolFunction_Multipart_ArrayOfMixedFileItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: array}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"list": []any{
 			map[string]any{"kind": "x"},
@@ -223,7 +223,7 @@ func TestCreateToolFunction_FormURLEncoded_ArrayOfMixedFileItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: array}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"list": []any{
 			map[string]any{"kind": "x"},
@@ -265,7 +265,7 @@ func TestCreateToolFunction_JSONBody_ArrayOfFileOrFileArrayItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: fileOrFileArrayItems()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
@@ -305,7 +305,7 @@ func TestCreateToolFunction_Multipart_ArrayOfFileOrFileArrayItems(t *testing.T) 
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: fileOrFileArrayItems()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"list": []any{
 			[]any{map[string]any{"text": "inner"}},
@@ -351,7 +351,7 @@ func TestCreateToolFunction_JSONBody_NestedFileOrFileArrayItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
@@ -388,7 +388,7 @@ func TestCreateToolFunction_Multipart_NestedFileOrFileArrayItems(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"list": []any{
 			[]any{[]any{map[string]any{"text": "deep"}}, map[string]any{"text": "middle"}},
@@ -417,7 +417,7 @@ func TestCreateToolFunction_FormURLEncoded_NestedFileOrFileArrayItems(t *testing
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"list": {Value: nestedFileOrFileArrayItems()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"list": []any{
 			[]any{[]any{map[string]any{"text": "deep"}}, map[string]any{"text": "middle"}},
@@ -461,7 +461,7 @@ func TestCreateToolFunction_JSONBody_RecursiveFileOrArrayBranch(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"value": {Value: value}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
@@ -516,7 +516,7 @@ func TestCreateToolFunction_JSONBody_MultipleArrayBranches(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"value": {Value: multiArrayBranchSchema()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	hello := base64.StdEncoding.EncodeToString([]byte("hello"))
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
@@ -556,7 +556,7 @@ func TestCreateToolFunction_Multipart_MultipleArrayBranches(t *testing.T) {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"value": {Value: multiArrayBranchSchema()}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"value": []any{
 			map[string]any{"b": map[string]any{"text": "bee"}},
@@ -644,7 +644,7 @@ func TestCreateToolFunction_JSONBody_IndirectAndMultipleArrayBranches(t *testing
 				Type:       &openapi3.Types{"object"},
 				Properties: openapi3.Schemas{"value": {Value: tc.schema}},
 			})
-			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 			_, _, err := fn(context.Background(), map[string]any{
 				"body": map[string]any{"value": tc.value},
 			})
@@ -691,7 +691,7 @@ func TestCreateToolFunction_FormURLEncoded_IndirectAndMultipleArrayBranches(t *t
 				Type:       &openapi3.Types{"object"},
 				Properties: openapi3.Schemas{"value": {Value: tc.schema}},
 			})
-			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+			fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 			_, _, err := fn(context.Background(), map[string]any{"value": tc.value})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, captured)
@@ -714,7 +714,7 @@ func postJSONValue(t *testing.T, schema *openapi3.Schema, value any) any {
 		Type:       &openapi3.Types{"object"},
 		Properties: openapi3.Schemas{"value": {Value: schema}},
 	})
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"value": value},
 	})

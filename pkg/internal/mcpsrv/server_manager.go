@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -640,7 +641,7 @@ func newResourceLink(
 	}
 	// URI には、検査に必要な ID だけを使う（url は署名付き URL のことがある）。
 	recordUploadedFile(ctx, guardrail.File{
-		URI: id, MIMEType: contentType, Data: storage.StoredContent(data),
+		URI: id, MIMEType: contentType, Data: data,
 	})
 	return &mcp.ResourceLink{
 		URI:         url,
@@ -650,6 +651,8 @@ func newResourceLink(
 	}, nil
 }
 
+// generateContent は、バイナリを含む応答のボディ data を content にする。画像・音声の Data は、JSON に
+// するときに base64 になるので、生のバイト列のまま渡す。
 func generateContent(
 	ctx context.Context,
 	contentType string,
@@ -690,7 +693,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			return []mcp.Content{&mcp.TextContent{Text: string(data)}}, nil
+			return []mcp.Content{&mcp.TextContent{Text: binaryText(data)}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -698,6 +701,15 @@ func generateContent(
 		}
 		return []mcp.Content{content}, nil
 	}
+}
+
+// binaryText は、画像でも音声でもないボディを text の content に入れる文字列にする。UTF-8 として読め
+// ないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
+func binaryText(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	return base64.URLEncoding.EncodeToString(data)
 }
 
 // warnAuthValueProblem は、認証に使えない authValue を警告する。警告が無いと、バックエンドの 401 や

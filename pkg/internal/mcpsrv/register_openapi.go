@@ -312,8 +312,8 @@ func swaggerOperations(
 					isBinary := oastomcptool.ResponseIsBinarySwagger(operation, spec)
 					fn := oastomcptool.CreateToolFunctionSwagger(
 						client, path, strings.ToLower(method), operation, pathParams,
-						spec, baseUrl, headers, isBinary,
-					)
+						spec, baseUrl, headers)
+
 					inputSchema, inputTruncated := oastomcptool.BuildInputSchemaSwaggerLimited(
 						operation, pathParams, spec,
 					)
@@ -382,8 +382,7 @@ func openAPIOperations(
 					return builtOperation{
 						toolFunc: ToolFunc(oastomcptool.CreateToolFunction(
 							client, path, strings.ToLower(method), operation,
-							baseUrl, headers, isBinary,
-						)),
+							baseUrl, headers)),
 						inputSchema:           inputSchema,
 						inputSchemaTruncated:  inputTruncated,
 						isBinaryResponse:      isBinary,

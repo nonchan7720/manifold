@@ -2575,7 +2575,7 @@ func methodAlwaysSendsBody(method string) bool {
 // CreateToolFunction creates a tool function for an OpenAPI 3.x operation.
 //
 // リクエストボディは、spec が定義していて呼び出し側が値を渡していれば、メソッドに関係なく
-// 送る（GET / DELETE にボディを取る API があるため）。
+// 送る（GET / DELETE にボディを取る API があるため）。応答のボディは、バイナリでも加工せずに返す。
 func CreateToolFunction( //nolint: gocyclo
 	client *http.Client,
 	path string,
@@ -2583,7 +2583,6 @@ func CreateToolFunction( //nolint: gocyclo
 	operation *openapi3.Operation,
 	base_url string,
 	headers map[string]string,
-	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
@@ -2775,13 +2774,9 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		// ボディと Content-Type は上流のものをそのまま持たせる。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
-		}
-		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
-		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return []byte(base64.URLEncoding.EncodeToString(respBody)), contentType, nil
 		}
 		return respBody, contentType, nil
 	}

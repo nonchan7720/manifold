@@ -108,15 +108,12 @@ func rewriteValue(
 		if !ok {
 			return v, nil
 		}
-		// SaveContent は URL セーフ base64（パディング有り）を渡されたときだけデコードするため、
-		// 正規化して渡す。生バイトを渡すと、偶然 base64 に見える場合に二重デコードされ得る。
-		encoded := []byte(base64.URLEncoding.EncodeToString(raw))
 		declared := f.MediaType
 		if declared == "" {
 			declared = "application/octet-stream"
 		}
-		contentType := storage.ResolveContentType(declared, encoded)
-		link, err := newResourceLink(ctx, encoded, contentType, media)
+		contentType := storage.ResolveContentType(declared, raw)
+		link, err := newResourceLink(ctx, raw, contentType, media)
 		if err != nil {
 			return nil, err
 		}

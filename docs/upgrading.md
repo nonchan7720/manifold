@@ -85,6 +85,14 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
 
+**Without `storage`, images and audio from OpenAPI / Swagger tools now arrive intact.** In 1.32.x and earlier, a binary response was encoded in base64 twice, so clients could not display it as an image.
+
+- If a client decodes base64 twice, change it to decode once.
+- With `guardrail.files.enabled: true`, the guardrail also received the doubly encoded data and could not inspect the content of images and audio. It now inspects the actual content, so a result that used to pass may be blocked.
+- Binary data other than images and audio is returned as `text` as is, not in base64, when it is readable as UTF-8.
+- A file saved to `storage` used to be decoded first if its content happened to be valid base64. It is now saved exactly as received.
+- The format of persistent data is unchanged. **During a rolling update**, pods still on 1.32.x respond as before. **Rolling back** restores the previous behavior.
+
 **The names in a `stdio` server's `env` are now passed with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
 
 - If you worked around this, for example with a shell in `args` that reads the lower-case name, change it to the name written in `env`.

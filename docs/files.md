@@ -25,6 +25,8 @@ An operation whose success response is binary (e.g. `image/png`, `application/oc
 
 Only a successful (2xx) response whose actual `Content-Type` is not textual is treated as binary. Error responses, 3xx responses and text/JSON/XML/YAML bodies (including `+json` / `+xml` types) are returned as-is even for a `binaryResponse: true` tool.
 
+Without `storage`, images and audio are returned as MCP `image` / `audio` content. Anything else is returned as `text`: as is when it is readable as UTF-8, and in URL-safe base64 otherwise.
+
 ### Binary fields inside a JSON response
 
 A `format: binary` field inside a 2xx JSON response is uploaded to [`storage`](#storing-binary-responses-storage) when it is configured: the base64 value in the JSON is replaced with its download URL, and a resource link is added to the result for each uploaded field.
