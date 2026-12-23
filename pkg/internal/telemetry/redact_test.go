@@ -124,6 +124,15 @@ func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 	require.Equal(t, "code=abc", withSecret[0].Value.AsString())
 }
 
+// MCP のリソースの URI は "://" を含まないことがある。
+func TestRedactURLAttributes_ResourceURI_RedactsOpaqueURI(t *testing.T) {
+	got, changed := redactURLAttributes([]attribute.KeyValue{
+		attribute.String("resource-uri", "memo:x?token=SECRET"),
+	})
+	require.True(t, changed)
+	require.Equal(t, "memo:x?token=REDACTED", got[0].Value.AsString())
+}
+
 // 接続に失敗したバックエンドの URL は、エラー文としてステータスと exception イベントにも
 // 載る。URL 属性だけを伏せても、そこから秘匿値が漏れる。
 func TestURLRedactingExporter_ErrorStatusAndEvent_RedactURL(t *testing.T) {

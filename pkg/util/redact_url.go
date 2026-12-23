@@ -9,70 +9,133 @@ import (
 // urlInText は、文章（エラー文など）に含まれる絶対 URL に一致する。
 var urlInText = regexp.MustCompile("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s\"'<>`]+")
 
+// maxNestedURLDepth は、クエリの値に入れ子になった URL を調べる深さの上限。超えた値は
+// 中を調べずに丸ごとマスクする（上限が無いと、計算量が入力の長さの 2 乗になる）。
+const maxNestedURLDepth = 3
+
 // RedactQuery は、クエリ文字列（先頭の "?" なし）の機密パラメータの値をマスクする。
 func RedactQuery(rawQuery string) string {
-	if rawQuery == "" {
-		return rawQuery
-	}
-	return strings.TrimPrefix(RedactRequestURI("?"+rawQuery), "?")
+	redacted, _ := redactQuery(rawQuery, 0)
+	return SanitizeLog(redacted)
 }
 
 // RedactURL は、URL（絶対 URL、またはパスとクエリ）の機密パラメータの値と userinfo を
 // マスクする。
 func RedactURL(rawURL string) string {
-	rawURL = redactUserinfo(rawURL)
-	// フラグメントはクエリの一部ではないので、分けてからマスクする。OAuth の implicit flow の
-	// ようにフラグメントにトークンが載る場合だけ、クエリと同じ規則で置き換える。
-	base, fragment, hasFragment := strings.Cut(rawURL, "#")
-	if strings.Contains(base, "?") {
-		base = RedactRequestURI(base)
-	}
-	if !hasFragment {
-		return base
-	}
-	if redacted := RedactQuery(fragment); addsRedaction(fragment, redacted) {
-		fragment = redacted
-	}
-	return base + "#" + fragment
-}
-
-// redactUserinfo は、URL の userinfo をまとめてマスクする。ユーザー名だけを残さないのは、
-// "https://TOKEN@host" や "https://TOKEN:x-oauth-basic@host" のように、ユーザー名の側が
-// トークンの形式があるため。
-func redactUserinfo(rawURL string) string {
-	scheme, rest, ok := strings.Cut(rawURL, "://")
-	if !ok {
-		return rawURL
-	}
-	// 解析できない URL では userinfo の範囲を決められないので、最後の "@" までをマスクする。
-	authority := rest
-	if _, err := url.Parse(rawURL); err == nil {
-		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-			authority = rest[:end]
-		}
-	}
-	at := strings.LastIndex(authority, "@")
-	if at <= 0 {
-		return rawURL
-	}
-	return scheme + "://" + redactedValue + rest[at:]
+	redacted, _ := redactURL(rawURL, 0)
+	return redacted
 }
 
 // RedactText は、文章に含まれる絶対 URL の秘匿値をマスクする。秘匿値の無い URL は、
 // 前後の記号を巻き込んで書き換えないようにそのまま残す。
 func RedactText(text string) string {
-	if !strings.Contains(text, "://") {
-		return text
-	}
-	return urlInText.ReplaceAllStringFunc(text, func(rawURL string) string {
-		if redacted := RedactURL(rawURL); addsRedaction(rawURL, redacted) {
-			return redacted
-		}
-		return rawURL
-	})
+	redacted, _ := redactText(text, 0)
+	return redacted
 }
 
-// addsRedaction は、after でマスクした値が before より増えたかを返す。
-func addsRedaction(before, after string) bool {
-	return strings.Count(after, redactedValue) > strings.Count(before, redactedValue)
+// 以下の関数の masked は、値を 1 つでもマスクしたかどうか。結果の文字列の比較では判定
+// しない。クエリの並べ替えだけでも変わり、秘匿値そのものが "REDACTED" を含むこともある。
+
+func redactQuery(rawQuery string, depth int) (_ string, masked bool) {
+	if rawQuery == "" {
+		return "", false
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return redactedValue, true
+	}
+	for k, vs := range values {
+		if _, ok := sensitiveQueryParams[strings.ToLower(k)]; ok {
+			values[k] = []string{redactedValue}
+			masked = true
+			continue
+		}
+		for i, v := range vs {
+			nested, nestedMasked := redactText(v, depth+1)
+			if nestedMasked {
+				vs[i] = nested
+				masked = true
+			}
+		}
+	}
+	return values.Encode(), masked
+}
+
+func redactURL(rawURL string, depth int) (_ string, masked bool) {
+	rawURL, masked = redactUserinfo(rawURL)
+	// フラグメントはクエリの一部ではないので、分けてからマスクする。OAuth の implicit flow の
+	// ようにフラグメントにトークンが載る場合だけ、クエリと同じ規則で置き換える。
+	base, fragment, hasFragment := strings.Cut(rawURL, "#")
+	if path, rawQuery, ok := strings.Cut(base, "?"); ok {
+		query, queryMasked := redactQuery(rawQuery, depth)
+		base = SanitizeLog(path + "?" + query)
+		masked = masked || queryMasked
+	}
+	if !hasFragment {
+		return base, masked
+	}
+	if redacted, fragmentMasked := redactQuery(fragment, depth); fragmentMasked {
+		fragment = SanitizeLog(redacted)
+		masked = true
+	}
+	return base + "#" + fragment, masked
+}
+
+func redactText(text string, depth int) (_ string, masked bool) {
+	if !strings.Contains(text, "://") {
+		return text, false
+	}
+	if depth > maxNestedURLDepth {
+		return redactedValue, true
+	}
+	text = urlInText.ReplaceAllStringFunc(text, func(rawURL string) string {
+		redacted, urlMasked := redactURL(rawURL, depth)
+		if !urlMasked {
+			return rawURL
+		}
+		masked = true
+		return redacted
+	})
+	return text, masked
+}
+
+// redactUserinfo は、URL の userinfo をまとめてマスクする。ユーザー名だけを残さないのは、
+// "https://TOKEN@host" や "https://TOKEN:x-oauth-basic@host" のように、ユーザー名の側が
+// トークンの形式があるため。
+func redactUserinfo(rawURL string) (_ string, masked bool) {
+	scheme, rest, ok := strings.Cut(rawURL, "://")
+	if !ok {
+		return rawURL, false
+	}
+	at := strings.LastIndex(rest[:userinfoSearchEnd(rawURL, rest)], "@")
+	if at <= 0 {
+		return rawURL, false
+	}
+	return scheme + "://" + redactedValue + rest[at:], true
+}
+
+// userinfoSearchEnd は、userinfo の終わりの "@" を rest（"://" の後ろ）のどこまで探すかを返す。
+//
+// 正しい URL なら、最初の "/"、"?"、"#" までの authority の中だけでよい。パスワードの "/" などを
+// エスケープしていない URL では、"@" がその後ろに来る。そのままでは秘匿値が残るので、
+// 資格情報を含むと見られる場合は後ろまで探す。ホストやパスまでマスクし過ぎることがあるが、
+// 漏らすよりよい。
+func userinfoSearchEnd(rawURL, rest string) int {
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		return len(rest)
+	}
+	authority := rest[:end]
+	if _, err := url.Parse(rawURL); err != nil || strings.Contains(authority, "@") {
+		return len(rest)
+	}
+	// "user:12/34@host" は、ホスト user・ポート 12 の URL としても解析できる。ポートの付いた
+	// URL のクエリに "@" があるのは普通なので、パスまでを探す。
+	if strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[") {
+		if pathEnd := strings.IndexAny(rest, "?#"); pathEnd >= 0 {
+			return pathEnd
+		}
+		return len(rest)
+	}
+	return end
 }
