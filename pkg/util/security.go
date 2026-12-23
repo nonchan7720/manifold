@@ -3,7 +3,6 @@ package util
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net/url"
 	"strings"
 )
 
@@ -47,23 +46,15 @@ var sensitiveQueryParams = map[string]struct{}{
 }
 
 // RedactRequestURI は RequestURI のクエリ文字列のうち機密パラメータの値を
-// マスクした文字列を返す。パスやその他のパラメータはそのまま残す。
-// クエリが解析できない場合はクエリ全体をマスクする。
+// マスクした文字列を返す。パスやその他のパラメータはそのまま残す（値が絶対 URL なら、
+// その中の機密値もマスクする）。クエリが解析できない場合はクエリ全体をマスクする。
 func RedactRequestURI(requestURI string) string {
 	path, rawQuery, found := strings.Cut(requestURI, "?")
 	if !found || rawQuery == "" {
 		return SanitizeLog(requestURI)
 	}
-	values, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return SanitizeLog(path) + "?" + redactedValue
-	}
-	for k := range values {
-		if _, ok := sensitiveQueryParams[strings.ToLower(k)]; ok {
-			values[k] = []string{redactedValue}
-		}
-	}
-	return SanitizeLog(path + "?" + values.Encode())
+	redacted, _ := redactQuery(rawQuery, 0)
+	return SanitizeLog(path + "?" + redacted)
 }
 
 // Fingerprint は機密値そのものを記録せずにログ上で相関を取るための識別子を返す。

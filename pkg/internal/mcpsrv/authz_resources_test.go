@@ -183,6 +183,8 @@ func TestIsAmbiguousResourceURI(t *testing.T) {
 		"file:///public/..",
 		"file:///public/..?q=1",
 		"memo:../x",
+		"file:///public/..;/secrets/x",
+		"file:///public/..%3Bv=1/secrets/x",
 		"file:///public/.\t./secrets/x",
 		"file:///public/.\n./secrets/x",
 		"file:///public/.. ",

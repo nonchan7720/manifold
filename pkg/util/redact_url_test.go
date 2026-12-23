@@ -1,6 +1,7 @@
 package util
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,6 +47,34 @@ func TestRedactURL(t *testing.T) {
 			"https://example.com/@scope/pkg?q=a%40b",
 		},
 		{"unparsable", "https://user:p%zz/x@example.com/", "https://REDACTED@example.com/"},
+		{"unescaped slash in password", "https://user:12/34@host/x", "https://REDACTED@host/x"},
+		{
+			"unescaped at sign and slash in password",
+			"https://user:p@ss/word@host/x",
+			"https://REDACTED@host/x",
+		},
+		{
+			"port with an at sign in the query",
+			"http://svc:8080/x?email=a@b",
+			"http://svc:8080/x?email=a%40b",
+		},
+		{"IPv6 host", "http://[::1]:8080/@scope", "http://[::1]:8080/@scope"},
+		{
+			"URL nested in a query value",
+			"https://h/x?next=https://u:S@h2/&a=1",
+			"https://h/x?a=1&next=https%3A%2F%2FREDACTED%40h2%2F",
+		},
+		{
+			"secret query of a nested URL",
+			"https://h/x?next=https%3A%2F%2Fh2%2F%3Ftoken%3DS",
+			"https://h/x?next=https%3A%2F%2Fh2%2F%3Ftoken%3DREDACTED",
+		},
+		{
+			"secret containing the marker",
+			"https://h/x?token=aREDACTEDb",
+			"https://h/x?token=REDACTED",
+		},
+		{"opaque URI", "urn:doc:1?token=S", "urn:doc:1?token=REDACTED"},
 		{"no scheme", "memo:today", "memo:today"},
 		{"path and query", "/cb?code=S", "/cb?code=REDACTED"},
 		{"unparsable query", "/x?a=%zz", "/x?REDACTED"},
@@ -82,6 +111,11 @@ func TestRedactText(t *testing.T) {
 			`Post "https://mcp.example.com/mcp?api_key=REDACTED": dial tcp: refused`,
 		},
 		{
+			"secret containing the marker",
+			"failed: https://h/x?token=aREDACTEDb",
+			"failed: https://h/x?token=REDACTED",
+		},
+		{
 			"token as username",
 			`Get "https://ghp_TOKEN@git.example.com/spec.yaml": dial tcp: refused`,
 			`Get "https://REDACTED@git.example.com/spec.yaml": dial tcp: refused`,
@@ -107,4 +141,11 @@ func TestRedactText(t *testing.T) {
 			require.Equal(t, tt.want, RedactText(tt.in))
 		})
 	}
+}
+
+// 深く入れ子になった URL は途中で打ち切り、残りを丸ごとマスクする。
+func TestRedactURL_DeeplyNested_MasksRemainder(t *testing.T) {
+	got := RedactURL(strings.Repeat("https://h/?a=", 1<<17) + "https://u:SECRET@h/")
+	require.NotContains(t, got, "SECRET")
+	require.Less(t, len(got), 1024)
 }
