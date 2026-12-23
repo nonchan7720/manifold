@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -101,7 +102,7 @@ func authzHandleToolCall(
 		name = authzResourcePrefix + params.URI
 		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
 		// （判定には元の値を渡す）。
-		logName = authzResourcePrefix + util.RedactURL(params.URI)
+		logName = authzResourcePrefix + resourceURIForLog(params.URI)
 		canonical, ok := canonicalResourceURI(params.URI)
 		if !ok {
 			slog.WarnContext(ctx, "authz: ambiguous resource URI",
@@ -148,6 +149,17 @@ func authzHandleToolCall(
 		return nil, errToolNotAllowedByPolicy
 	}
 	return next(ctx, method, req)
+}
+
+// resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体を伏せた文字列を返す。
+// リソースの URI はバックエンドが決めるので、署名付き URL の署名や API キーが、どの名前の
+// パラメータに入るかを列挙できない。
+func resourceURIForLog(uri string) string {
+	redacted := util.RedactURL(uri)
+	if i := strings.IndexAny(redacted, "?#"); i >= 0 {
+		return redacted[:i+1] + "REDACTED"
+	}
+	return redacted
 }
 
 // authzListSpec は authzHandleList が一覧系メソッドの結果を絞り込むための、
