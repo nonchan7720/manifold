@@ -56,7 +56,7 @@ telemetry:
 
 HTTP spans carry the request URL as an attribute (`url.query` for requests the gateway receives, `url.full` for requests to backends and authorization servers). Before export, Manifold replaces the value of these query parameters with `REDACTED`, following the same rule as the access log:
 
-`code`, `state`, `code_challenge`, `code_verifier`, `client_secret`, `client_assertion`, `access_token`, `refresh_token`, `id_token`, `id_token_hint`, `token`, `device_code`, `user_code`, `password`, `api_key`, `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `Signature`, `sig`
+`code`, `state`, `code_challenge`, `code_verifier`, `client_secret`, `client_assertion`, `access_token`, `refresh_token`, `id_token`, `id_token_hint`, `token`, `device_code`, `user_code`, `password`, `key`, names ending in `api_key` (`apikey`, `X-Api-Key`, and so on), `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `Signature`, `sig`
 
 The URL's userinfo (`user:password@`) is replaced too, user name included. URLs inside error messages (the span status and exception events) follow the same rule. Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
 
