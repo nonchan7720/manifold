@@ -1309,6 +1309,7 @@ func sendProbeRequest(
 		return nil, fmt.Errorf("probe request failed: %w", err)
 	}
 	defer probeResp.Body.Close()
+	closeProbeSession(ctx, &guarded, probeReq, probeResp)
 
 	if probeResp.StatusCode != http.StatusUnauthorized {
 		return nil, fmt.Errorf(
@@ -1317,6 +1318,42 @@ func sendProbeRequest(
 		)
 	}
 	return probeResp.Header["Www-Authenticate"], nil
+}
+
+// probeSessionCloseTimeout は、probe で作られたセッションを閉じる要求の上限。
+const probeSessionCloseTimeout = 5 * time.Second
+
+// closeProbeSession は、probe の initialize が成功してバックエンドが MCP セッションを作った
+// 場合に、それを閉じる。静的ヘッダーで認証できるバックエンドでは毎回成功し、probe は未認証の
+// 要求からも走るので、閉じないと運用者の資格情報で作ったセッションが溜まる。
+// DELETE に対応しないバックエンドもあるので、失敗は無視する。
+func closeProbeSession(
+	ctx context.Context,
+	c *http.Client,
+	probeReq *http.Request,
+	probeResp *http.Response,
+) {
+	const sessionHeader = "Mcp-Session-Id"
+	sessionID := probeResp.Header.Get(sessionHeader)
+	if sessionID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeSessionCloseTimeout)
+	defer cancel()
+	// リダイレクトされた場合、セッションはリダイレクト先にある。
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodDelete, probeResp.Request.URL.String(), nil,
+	)
+	if err != nil {
+		return
+	}
+	req.Header = probeReq.Header.Clone()
+	req.Header.Set(sessionHeader, sessionID)
+	resp, err := c.Do(req)
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
 }
 
 // discoverAuthorizationServers は Protected Resource Metadata を取得し、認可サーバー一覧を返す。
