@@ -21,10 +21,10 @@ type queryParamValues struct {
 	freeKeys bool
 }
 
-// stringifyQueryValue は、query に載せるスカラーの文字列化。float64 は JSON から来る整数でも
-// 指数表記にならないようにする。object / 配列は入れ子を表せない位置に来たときの退避で、Go の %v
-// ではなく JSON にする。
-func stringifyQueryValue(v any) string {
+// stringifyParamValue は、query・path・フォームに載せるスカラーの文字列化。float64 は JSON から
+// 来る整数でも指数表記にならないようにする。json.Number は既定の分岐で元の数字のまま出る。
+// object / 配列は入れ子を表せない位置に来たときの退避で、Go の %v ではなく JSON にする。
+func stringifyParamValue(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
@@ -75,7 +75,7 @@ func nonEmptyItems(items []any) []any {
 func joinQueryItems(items []any, sep string) string {
 	parts := make([]string, len(items))
 	for i, item := range items {
-		parts[i] = stringifyQueryValue(item)
+		parts[i] = stringifyParamValue(item)
 	}
 	return strings.Join(parts, sep)
 }
@@ -108,7 +108,7 @@ func serializeOpenAPIQueryParam(
 			out.freeKeys = true
 			for _, k := range sortedKeys(v) {
 				if !isEmptyFormValue(v[k]) {
-					out.values.Add(k, stringifyQueryValue(v[k]))
+					out.values.Add(k, stringifyParamValue(v[k]))
 				}
 			}
 		default:
@@ -128,13 +128,13 @@ func serializeOpenAPIQueryParam(
 		case len(items) == 0:
 		case method.Style == openapi3.SerializationDeepObject || method.Explode:
 			for _, item := range items {
-				out.values.Add(name, stringifyQueryValue(item))
+				out.values.Add(name, stringifyParamValue(item))
 			}
 		default:
 			out.values.Set(name, joinQueryItems(items, queryDelimiter(method.Style)))
 		}
 	default:
-		out.values.Set(name, stringifyQueryValue(value))
+		out.values.Set(name, stringifyParamValue(value))
 	}
 	if len(out.values) == 0 {
 		return nil
@@ -165,11 +165,11 @@ func addDeepObjectValues(out url.Values, key string, value any) {
 			if indexed {
 				addDeepObjectValues(out, key+"["+strconv.Itoa(i)+"]", item)
 			} else {
-				out.Add(key, stringifyQueryValue(item))
+				out.Add(key, stringifyParamValue(item))
 			}
 		}
 	default:
-		out.Add(key, stringifyQueryValue(value))
+		out.Add(key, stringifyParamValue(value))
 	}
 }
 
@@ -185,7 +185,7 @@ func serializeSwaggerQueryParam(name string, value any, collectionFormat string)
 	}
 	out := &queryParamValues{name: name, values: url.Values{}}
 	for _, v := range swaggerCollectionValues(value, collectionFormat) {
-		out.values.Add(name, stringifyQueryValue(v))
+		out.values.Add(name, stringifyParamValue(v))
 	}
 	return out
 }
