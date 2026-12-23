@@ -91,7 +91,7 @@ How fetching behaves:
 - A message part of a type other than `file` / `input_file` that is not known to carry no file (audio, video, documents and images in the shape of other APIs) cannot be read. It counts as a file whose content cannot be checked, like the ones below. `image_url` parts are not read here: the caller sends those images in `images`.
 - URLs of other hosts and files given by `file_id` are not fetched. They count as files whose content cannot be checked and are `BLOCKED` by default (`--allow-unsupported-files` lets them through).
 - A redirect is followed only when its target is an allowed host too.
-- A file larger than `--fetch-max-bytes` (default 20MiB) is `BLOCKED`; a failed fetch (timeout, a status other than 200) answers `502`. `--fetch-timeout` defaults to 30s.
+- A file larger than `--fetch-max-bytes` (default 20MiB) is `BLOCKED`, and so is a failure caused by the URL (a redirect to a host that is not allowed, or a 4xx other than 408 and 429). An outage of the source (a timeout, a failed connection, a 5xx, and so on) answers `502`. `--fetch-timeout` defaults to 30s.
 - What address an allowed host resolves to is not checked (so that hosts such as in-cluster storage can be allowed). Allow only hosts you trust, name resolution included.
 - URLs are never logged or put in error messages (they may carry signed tokens). Only the host name is.
 - **What was checked is not necessarily what the model reads later.** A server that can answer each fetch differently can get past the check. Allow only trusted hosts whose content cannot be swapped.
@@ -121,7 +121,7 @@ Point the `api_base` of LiteLLM's `generic_guardrail_api` at it. How LiteLLM beh
 ## How a request is handled
 
 1. The original request is sent downstream as it came (without `images` / `files`) and the decision is returned as is. What the downstream guardrail rewrites (masked `texts`, and `tools`, `tool_calls`, `structured_messages`, ...) goes back to the caller unchanged. A request without text is still sent when it has tool calls (`tool_calls`) or messages (`structured_messages`). When a request has no `texts`, the text inside its messages is taken out and checked like the text of a file (pass or block only), so that it does not go unchecked through a downstream guardrail that looks at `texts` alone.
-2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. A PDF declared as text is transcribed as a PDF. Everything else goes through `--extractor`.
+2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. A file declared as text whose content is recognizably an image, a PDF, and so on is transcribed as that type. Everything else goes through `--extractor`.
 3. The transcribed text is sent downstream in a call of its own. Its `input_type` is `request` by default: the content of a file is untrusted input from outside, and prompt-injection filters often apply to the input side only (change it with `--extracted-input-type`).
 4. A downstream rejection returns `BLOCKED`. When the downstream guardrail would rewrite the transcribed text (mask PII, ...), the file itself cannot be rewritten, so that is `BLOCKED` by default too (`--allow-intervened` lets it through).
 

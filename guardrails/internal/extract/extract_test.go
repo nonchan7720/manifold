@@ -43,6 +43,13 @@ func TestText(t *testing.T) {
 		}
 		return out
 	}
+	utf16be := func(s string) []byte {
+		out := utf16le(s)
+		for i := 0; i < len(out); i += 2 {
+			out[i], out[i+1] = out[i+1], out[i]
+		}
+		return out
+	}
 	for _, tc := range []struct {
 		name, declared string
 		data           []byte
@@ -68,6 +75,31 @@ func TestText(t *testing.T) {
 		{"utf-7 is not supported", "text/plain; charset=utf-7", []byte("+eTVbxg-"), "", false},
 		{"unreadable charset", "text/plain; charset", []byte("x"), "", false},
 		{"pdf declared as text", "text/plain", []byte("%PDF-1.7"), "", false},
+		{"text about pdf", "text/plain", []byte("see %PDF-1.7"), "see %PDF-1.7", true},
+		{"text that looks like a bmp", "text/plain", []byte("BMW"), "BMW", true},
+		{"utf-8 with a replacement character", "text/plain", []byte("a\ufffd"), "a\ufffd", true},
+
+		// BOM は申告より優先する
+		{
+			"big-endian mark with charset utf-16", "text/plain; charset=utf-16",
+			append([]byte{0xfe, 0xff}, utf16be("secret")...), "secret", true,
+		},
+		{
+			"big-endian mark with charset utf-16le", "text/plain; charset=utf-16le",
+			append([]byte{0xfe, 0xff}, utf16be("secret")...), "secret", true,
+		},
+		// どんなバイト列もデコードできる文字コード
+		{
+			"png", "text/plain; charset=koi8-r",
+			[]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "", false,
+		},
+		{"zip", "text/plain; charset=koi8-r", []byte("PK\x03\x04\x14\x00\xff"), "", false},
+		{"unknown binary", "text/plain; charset=koi8-r", []byte("abc\x01\xff"), "", false},
+		{"utf-16 as koi8-r", "text/plain; charset=koi8-r", utf16le("secret"), "", false},
+		{
+			"pdf after a newline", "text/plain; charset=koi8-r",
+			[]byte("\n%PDF-1.7\n1 0 obj\n\xff\nendobj"), "", false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := Text(NewSourceFile("", tc.declared, tc.data))
@@ -80,6 +112,14 @@ func TestText(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, got, secret)
 
+	// バイト順の分からない UTF-16 は、両方の順で読む。
+	got, ok = Text(NewSourceFile("", "text/plain; charset=utf-16", utf16be(secret)))
+	require.True(t, ok)
+	require.Contains(t, got, secret)
+
+	// 種類の分かる中身は、その種類の Extractor に渡す。
+	require.Equal(t, "image/png", NewSourceFile("", "text/plain; charset=koi8-r",
+		[]byte("\x89PNG\r\n\x1a\n\x00\xff")).MIMEType)
 	require.Equal(t, "application/pdf",
 		NewSourceFile("", "text/plain", []byte("%PDF-1.7")).MIMEType)
 }

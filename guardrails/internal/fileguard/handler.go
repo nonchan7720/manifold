@@ -343,6 +343,9 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 		switch {
 		case errors.Is(err, errFetchTooLarge):
 			return extracted{blocked: "a file exceeds the size limit of the guardrail check"}, nil
+		case errors.Is(err, errFetchRefused):
+			slog.WarnContext(ctx, "file guardrail could not fetch a file", slog.Any("error", err))
+			return extracted{blocked: "the guardrail could not fetch a file given by URL"}, nil
 		case err != nil:
 			return extracted{}, err
 		case allowed:
