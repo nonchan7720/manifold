@@ -255,7 +255,7 @@ func swaggerCollectionValues(value any, collectionFormat string) []any {
 		if isEmptyFormValue(item) {
 			continue
 		}
-		parts = append(parts, stringifyQueryValue(item))
+		parts = append(parts, stringifyParamValue(item))
 	}
 	return []any{strings.Join(parts, sep)}
 }
@@ -681,7 +681,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 						if isEmptyFormValue(fv) {
 							continue
 						}
-						formValues.Add(param.originalName, fmt.Sprintf("%v", fv))
+						formValues.Add(param.originalName, stringifyParamValue(fv))
 					}
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
