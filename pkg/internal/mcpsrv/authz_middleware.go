@@ -88,6 +88,9 @@ func authzHandleToolCall(
 	req mcp.Request,
 ) (mcp.Result, error) {
 	var name, logName string
+	// canonicalName は、name と表記だけが違う同じリソースの名前。空でなければ、name と両方が
+	// 許可された場合だけ通す。
+	var canonicalName string
 	switch params := req.GetParams().(type) {
 	case *mcp.CallToolParamsRaw:
 		name = params.Name
@@ -98,11 +101,15 @@ func authzHandleToolCall(
 		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
 		// （判定には元の値を渡す）。
 		logName = authzResourcePrefix + util.RedactURL(params.URI)
-		if isAmbiguousResourceURI(params.URI) {
+		canonical, ok := canonicalResourceURI(params.URI)
+		if !ok {
 			slog.WarnContext(ctx, "authz: ambiguous resource URI",
 				slog.String("server", serverName), slog.String("tool", logName),
 				slog.String("reason", "ambiguous_uri"))
 			return nil, errToolNotAllowedByPolicy
+		}
+		if canonical != params.URI {
+			canonicalName = authzResourcePrefix + canonical
 		}
 	default:
 		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
@@ -115,6 +122,10 @@ func authzHandleToolCall(
 	tool := authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
 
 	allowed, err := d.Allow(ctx, p, tool)
+	if err == nil && allowed && canonicalName != "" {
+		tool.Name = canonicalName
+		allowed, err = d.Allow(ctx, p, tool)
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: decider error on "+method,
 			slog.String("server", serverName), slog.String("tool", logName),
