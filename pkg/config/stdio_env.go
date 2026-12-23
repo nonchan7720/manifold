@@ -49,6 +49,11 @@ func (r rawServerEnv) restore(servers Servers) error {
 			}
 		}
 		for key, rawValue := range raw {
+			if rawValue == nil {
+				// 値を書かずに名前だけを書いたもの。空で渡すと、ゲートウェイから引き継ぐ同じ名前の
+				// 環境変数を消してしまう。
+				continue
+			}
 			lower := strings.ToLower(key)
 			if value, ok := srv.Env[lower]; ok && spellings[lower] == 1 {
 				restored[key] = value
