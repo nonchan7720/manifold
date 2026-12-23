@@ -30,7 +30,7 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 `headers` に書いたヘッダーは設定値であり、呼び出し元のトークンではありません。優先順位は最も低く、上記の転送や、バックエンドへの認証の設定がリクエストに `Authorization` ヘッダーを付けるときは、`headers` に書いた値はバックエンドに届きません。`headers` に書いた `Authorization` がそのまま届くのは、ほかに `Authorization` を付けるものが無い場合だけです。
 
-- OAuth を使わない（検出もされず、`oauth2` も `forwardCallerToken` も設定していない）MCP の `http` バックエンド。`forwardCallerToken` を設定した場合も、呼び出し元のトークンが空のときは `headers` の値が届きます。`headers` に `Authorization` を書いた `http` バックエンドでは、OAuth 2.1 の自動検出を行いません（`authValue` と同じ扱いです）。検出されると、呼び出し元のトークンが `headers` の `Authorization` を上書きしてしまうためです。自動検出の probe は `headers` を付けて送るので、`X-Api-Key` のようなヘッダーで認証できるバックエンドも、OAuth が必要だとは検出されません
+- OAuth を使わない（検出もされず、`oauth2` も `forwardCallerToken` も設定していない）MCP の `http` バックエンド。`forwardCallerToken` を設定した場合も、呼び出し元のトークンが空のときは `headers` の値が届きます。`headers` に `Authorization` を書いた `http` バックエンドでは、OAuth 2.1 の自動検出を行いません（`authValue` と同じ扱いです）。値に資格情報が無い場合（空、または環境変数が未設定で `Bearer` だけ）は、これまでどおり検出の対象です。検出されると、呼び出し元のトークンが `headers` の `Authorization` を上書きしてしまうためです。自動検出の probe は `headers` を付けて送るので、`X-Api-Key` のようなヘッダーで認証できるバックエンドも、OAuth が必要だとは検出されません
 - `oauth2` を設定していない A2A エージェント
 - A2A エージェントの Agent Card の取得（`authValue` が `Authorization` を付ける場合を除く）。このリクエストに適用されるのは `authValue` と `headers` だけです。そのため `oauth2` を設定したエージェントには、Agent Card の取得時は `headers` の値が、`message/send` では呼び出し元のトークンが届きます
 
