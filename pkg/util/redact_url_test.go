@@ -168,3 +168,13 @@ func TestRedactQuery_APIKeySpellings(t *testing.T) {
 		require.Equal(t, name+"=v", RedactQuery(name+"=v"))
 	}
 }
+
+func TestRedactURL_QueryInFragment(t *testing.T) {
+	require.Equal(t, "https://app.example/#/cb?code=REDACTED",
+		RedactURL("https://app.example/#/cb?code=SECRET"))
+	require.Equal(
+		t,
+		"https://app.example/#/docs?tab=1",
+		RedactURL("https://app.example/#/docs?tab=1"),
+	)
+}
