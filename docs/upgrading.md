@@ -69,6 +69,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **The destinations of file input URLs, CIMD `client_id`s, OAuth upstreams, and cross-origin `$ref`s are now checked behind a proxy too.** In 1.32.x and earlier, when `HTTP_PROXY` / `HTTPS_PROXY` applied to the destination, only the proxy's address was checked, so a URL such as the metadata endpoint (`169.254.169.254`) was handed to the proxy. The destination is now checked first.
 
 - URLs that point at internal addresses and were fetched through the proxy are now refused, by the same rules as without a proxy (see [Downloading files](files.md#downloading-files-from-urls-filefetch)).
+- This includes URLs the operator configures: an `http(s)` `spec`, JWKS (`jwksURL` of `auth.jwt` and of an identity), and token introspection. If these are on an internal host and are fetched through the proxy without `SKIP_SECURE_CLIENT`, **the gateway no longer starts** in the case of JWKS, and the server starts with no tools in the case of `spec`. Set the environment variable `SKIP_SECURE_CLIENT=true` **before upgrading** (the official Docker image already sets it).
 - A proxy at a private or loopback address now works without `SKIP_SECURE_CLIENT`. Connecting to such a proxy used to be refused.
 - Deployments without a proxy are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
 
