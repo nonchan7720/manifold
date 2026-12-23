@@ -60,7 +60,7 @@ HTTP spans carry the request URL as an attribute (`url.query` for requests the g
 
 The URL's userinfo (`user:password@`) is replaced too, user name included. URLs inside error messages (the span status and exception events) follow the same rule. So do URLs in log messages and logged errors.
 
-Some backends take an API key in the path, so for the URLs written in the configuration (`url`, `baseURL`, `spec`, `prompts.url`, and `tokenExchange.url` of `mcpServers`, and `url` and `tokenExchange.url` of `agents`), every path segment of five or more characters and the whole query are replaced as well: `https://host.example.com/s/<key>/mcp` becomes `https://host.example.com/s/REDACTED/mcp`. The part of a path that follows the configured URL, such as an OpenAPI operation's path, is recorded as is.
+Some backends take an API key in the path, so for the URLs written in the configuration (`url`, `baseURL`, `spec`, `prompts.url`, and `tokenExchange.url` of `mcpServers`, and `url` and `tokenExchange.url` of `agents`), every path segment of five or more characters and the whole query are replaced as well: `https://host.example.com/s/<key>/mcp` becomes `https://host.example.com/s/REDACTED/mcp`. The same segments are also replaced in other URLs on the same host, such as the `/.well-known/...` URLs the gateway builds. Anything that is not in the configured URL, such as an OpenAPI operation's path, is recorded as is.
 
 Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
 

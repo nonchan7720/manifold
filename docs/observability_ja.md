@@ -60,7 +60,7 @@ HTTP のスパンには、リクエストの URL が属性として付きます�
 
 URL の userinfo（`user:password@`）は、ユーザー名も含めて置き換えます。スパンのステータスや例外イベントのエラー文に含まれる URL も、同じ規則で置き換えます。ログのメッセージとエラーに含まれる URL も同じです。
 
-パスに API キーを含むバックエンドもあるので、設定に書いた URL（`mcpServers` の `url`・`baseURL`・`spec`・`prompts.url`・`tokenExchange.url` と、`agents` の `url`・`tokenExchange.url`）は、パスの要素のうち 5 文字以上のものと、クエリ全体も置き換えます。`https://host.example.com/s/<キー>/mcp` は `https://host.example.com/s/REDACTED/mcp` になります。OpenAPI の operation のように、設定した URL より後ろに続くパスは、そのまま記録します。
+パスに API キーを含むバックエンドもあるので、設定に書いた URL（`mcpServers` の `url`・`baseURL`・`spec`・`prompts.url`・`tokenExchange.url` と、`agents` の `url`・`tokenExchange.url`）は、パスの要素のうち 5 文字以上のものと、クエリ全体も置き換えます。`https://host.example.com/s/<キー>/mcp` は `https://host.example.com/s/REDACTED/mcp` になります。同じホストの別の URL（ゲートウェイが組み立てる `/.well-known/...` など）に同じ要素があれば、それも置き換えます。OpenAPI の operation のように、設定した URL に無い部分は、そのまま記録します。
 
 これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
 

@@ -2,6 +2,7 @@ package util
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -14,60 +15,85 @@ const maxPlainSegmentLen = 4
 // RedactURL などの規則に加えて、設定に書かれた URL（バックエンドの url など）のパスとクエリも伏せる。
 // API キーをパスに含むバックエンドがあり（"https://host/s/<キー>/mcp"、"https://host/bot<キー>/"）、
 // そのままでは、そのバックエンドへのリクエストのたびに記録に残る。パスのどこが秘匿値かは分からない
-// ので、短い要素を除いて伏せる。設定に書かれた部分より後ろ（OpenAPI の operation のパス）は残す。
+// ので、短い要素を除いてすべて秘匿値とみなす。
+//
+// 同じホストの URL なら、秘匿値とみなした要素がパスのどこにあっても伏せる。ゲートウェイは設定された
+// URL から別の URL も組み立てるため（"/.well-known/oauth-protected-resource" の後ろに同じパスを
+// 付ける、spec の相対 URL の servers を解決するなど）。設定に無い要素（operation のパスなど）は残す。
 //
 // nil でも使える（設定の URL を扱わないだけになる）。
 type URLRedactor struct {
-	rules []urlRule
+	// hosts は、ホスト名（ポートを除いた小文字）ごとの秘匿値。
+	hosts map[string]*hostSecrets
+	// pattern は、hosts のどれかで始まる「ホスト、パス、クエリ」に一致する。
+	pattern *regexp.Regexp
 }
 
-// urlRule は、設定された URL の「ホスト以降」と、その置き換え。
-type urlRule struct {
-	from, to string
-	// boundary は、from の直後がパスの要素の途中なら一致とみなさない。
-	boundary bool
+type hostSecrets struct {
+	// segments は、パスの要素（エスケープを解いたもの）。
+	segments map[string]bool
+	queries  []string
 }
 
 // NewURLRedactor は、設定された URL configured も伏せる URLRedactor を返す。URL でないもの
 // （ローカルの spec のパスなど）は無視する。
 func NewURLRedactor(configured ...string) *URLRedactor {
-	r := &URLRedactor{}
+	r := &URLRedactor{hosts: map[string]*hostSecrets{}}
 	for _, rawURL := range configured {
-		u, err := url.Parse(rawURL)
-		if err != nil || u.Host == "" {
-			continue
-		}
-		path := strings.TrimRight(u.EscapedPath(), "/")
-		masked := maskPath(path)
-		if u.RawQuery != "" {
-			r.add(urlRule{
-				from: u.Host + u.EscapedPath() + "?" + u.RawQuery,
-				to:   u.Host + maskPath(u.EscapedPath()) + "?" + redactedValue,
-			})
-		}
-		if masked != path {
-			r.add(urlRule{from: u.Host + path, to: u.Host + masked, boundary: true})
+		if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+			r.add(u)
 		}
 	}
-	// 一方がもう一方の先頭と重なるときは、長いほうから置き換える。
-	slices.SortStableFunc(r.rules, func(a, b urlRule) int { return len(b.from) - len(a.from) })
+	if len(r.hosts) == 0 {
+		return r
+	}
+	names := make([]string, 0, len(r.hosts))
+	for name, secrets := range r.hosts {
+		names = append(names, regexp.QuoteMeta(name))
+		// 一方がもう一方を含むときは、長いほうから置き換える。
+		slices.SortFunc(secrets.queries, longestFirst)
+	}
+	// "api.example" と "api.example.com" の両方があるときに、短いほうで一致が終わらないようにする。
+	slices.SortFunc(names, longestFirst)
+	r.pattern = regexp.MustCompile(
+		`(?i)(` + strings.Join(
+			names,
+			"|",
+		) + `)(:\d+)?(/[^\s?#"<>` + "`" + `]*)?(\?[^\s#"<>` + "`" + `]*)?`,
+	)
 	return r
 }
 
-func (r *URLRedactor) add(rule urlRule) {
-	if !slices.Contains(r.rules, rule) {
-		r.rules = append(r.rules, rule)
+func longestFirst(a, b string) int { return len(b) - len(a) }
+
+func (r *URLRedactor) add(u *url.URL) {
+	name := hostWithoutPort(u)
+	secrets := r.hosts[name]
+	if secrets == nil {
+		secrets = &hostSecrets{segments: map[string]bool{}}
+	}
+	for segment := range strings.SplitSeq(u.EscapedPath(), "/") {
+		if len(segment) > maxPlainSegmentLen {
+			secrets.segments[unescapeSegment(segment)] = true
+		}
+	}
+	if u.RawQuery != "" {
+		secrets.queries = append(secrets.queries, u.RawQuery)
+	}
+	if len(secrets.segments) > 0 || len(secrets.queries) > 0 {
+		r.hosts[name] = secrets
 	}
 }
 
-func maskPath(path string) string {
-	segments := strings.Split(path, "/")
-	for i, segment := range segments {
-		if len(segment) > maxPlainSegmentLen {
-			segments[i] = redactedValue
-		}
+func hostWithoutPort(u *url.URL) string {
+	return strings.ToLower(strings.TrimSuffix(u.Host, ":"+u.Port()))
+}
+
+func unescapeSegment(segment string) string {
+	if unescaped, err := url.PathUnescape(segment); err == nil {
+		return unescaped
 	}
-	return strings.Join(segments, "/")
+	return segment
 }
 
 // Text は、文章に含まれる URL の秘匿値を伏せる（RedactText）。
@@ -75,43 +101,6 @@ func (r *URLRedactor) Text(text string) string { return RedactText(r.hideConfigu
 
 // URL は、URL の秘匿値を伏せる（RedactURL）。
 func (r *URLRedactor) URL(rawURL string) string { return RedactURL(r.hideConfigured(rawURL)) }
-
-func (r *URLRedactor) hideConfigured(text string) string {
-	if r == nil {
-		return text
-	}
-	for _, rule := range r.rules {
-		text = rule.apply(text)
-	}
-	return text
-}
-
-func (rule urlRule) apply(text string) string {
-	if !strings.Contains(text, rule.from) {
-		return text
-	}
-	var out strings.Builder
-	for {
-		i := strings.Index(text, rule.from)
-		if i < 0 {
-			out.WriteString(text)
-			return out.String()
-		}
-		end := i + len(rule.from)
-		out.WriteString(text[:i])
-		if rule.boundary && end < len(text) && isPathSegmentChar(text[end]) {
-			out.WriteString(rule.from)
-		} else {
-			out.WriteString(rule.to)
-		}
-		text = text[end:]
-	}
-}
-
-func isPathSegmentChar(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-		strings.IndexByte("-_~%", c) >= 0
-}
 
 // Error は、文言に含まれる URL の秘匿値を伏せたエラーを返す。errors.Is / errors.As は err に届く。
 func (r *URLRedactor) Error(err error) error {
@@ -124,4 +113,35 @@ func (r *URLRedactor) Error(err error) error {
 		return err
 	}
 	return &redactedError{text: redacted, err: err}
+}
+
+func (r *URLRedactor) hideConfigured(text string) string {
+	if r == nil || r.pattern == nil {
+		return text
+	}
+	return r.pattern.ReplaceAllStringFunc(text, func(match string) string {
+		groups := r.pattern.FindStringSubmatch(match)
+		host, port, path, query := groups[1], groups[2], groups[3], groups[4]
+		secrets := r.hosts[strings.ToLower(host)]
+		for _, configured := range secrets.queries {
+			query = strings.ReplaceAll(query, configured, redactedValue)
+		}
+		return host + port + secrets.hidePath(path) + query
+	})
+}
+
+func (s *hostSecrets) hidePath(path string) string {
+	segments := strings.Split(path, "/")
+	for i, segment := range segments {
+		if s.segments[unescapeSegment(segment)] {
+			segments[i] = redactedValue
+			continue
+		}
+		// 文章の中の URL には、直後の記号が付くことがある。
+		trimmed := strings.TrimRight(segment, urlTrailingPunctuation)
+		if s.segments[unescapeSegment(trimmed)] {
+			segments[i] = redactedValue + segment[len(trimmed):]
+		}
+	}
+	return strings.Join(segments, "/")
 }
