@@ -2487,6 +2487,24 @@ func TestSendProbeRequest_SendsConfiguredHeaders(t *testing.T) {
 	require.Equal(t, "application/json", gotContentType)
 }
 
+// 未設定の環境変数で "Bearer" だけになった Authorization は付けない。付けると 400 を返す
+// バックエンドで検出に失敗する。
+func TestSendProbeRequest_OmitsAuthorizationWithoutCredentials(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Header["Authorization"]; ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	_, err := sendProbeRequest(
+		t.Context(), srv.URL, nil, map[string]string{"authorization": "Bearer "},
+	)
+	require.NoError(t, err)
+}
+
 // --- discoverOAuth2: resource の検証 (RFC 9728 §3.3) ---
 
 // newDiscoverTestAuthServer は DCR 可能な認可サーバーを起動してその URL を返す。
