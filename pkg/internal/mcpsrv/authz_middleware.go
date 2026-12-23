@@ -162,15 +162,16 @@ type authzListSpec[R mcp.Result, T any] struct {
 	withItems func(result R, filtered []T) R
 }
 
-// authzToolsListSpec は tools/list の結果をツール名で判定する。結果はその場で
-// 書き換える。
+// authzToolsListSpec は tools/list の結果をツール名で判定する。
 var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
 	method:  authzMethodToolsList,
 	items:   func(r *mcp.ListToolsResult) []*mcp.Tool { return r.Tools },
 	refName: func(t *mcp.Tool) string { return t.Name },
 	withItems: func(r *mcp.ListToolsResult, filtered []*mcp.Tool) *mcp.ListToolsResult {
-		r.Tools = filtered
-		return r
+		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
+		copied := *r
+		copied.Tools = filtered
+		return &copied
 	},
 }
 
