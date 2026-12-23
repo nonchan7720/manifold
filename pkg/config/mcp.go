@@ -654,13 +654,42 @@ func (s *Server) RequiresCallerAuth() bool {
 }
 
 // HasNonOAuth2BackendAuth は上流への認証として oauth2 以外（authValue / tokenExchange /
-// googleServiceAccount / forwardCallerToken）が設定されているかを返す。これらと oauth2 は
-// 排他なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で oauth2 を後付けしてはならない。
+// googleServiceAccount / forwardCallerToken / headers の Authorization）が設定されているかを
+// 返す。これらと oauth2 は排他なので、真ならこのサーバーに OAuth2.1 Auto-Discovery で
+// oauth2 を後付けしてはならない。
 // forwardCallerToken は呼び出し元が自前のトークンを持ち込む設定で、gateway が上流へ
 // ログインさせる必要がないため、検出も止める。
+// headers に Authorization を書いたサーバーは、その値で上流を認証している。oauth2 が
+// 後付けされると、呼び出し元のトークンがその Authorization を上書きして静的な認証が
+// 無効になるため、authValue と同じく検出の対象から外す。
 func (s *Server) HasNonOAuth2BackendAuth() bool {
 	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil ||
-		s.ForwardCallerToken
+		s.ForwardCallerToken || s.HasStaticAuthorizationHeader()
+}
+
+// HasStaticAuthorizationHeader は headers に Authorization が設定されているかを返す。
+// 設定ローダーはキーを小文字にするため、大文字小文字を無視して照合する。空の値は設定と
+// みなさない（HasAuthorizationCredentials）。
+func (s *Server) HasStaticAuthorizationHeader() bool {
+	for name, value := range s.ExtraHeaders {
+		if strings.EqualFold(name, "Authorization") && HasAuthorizationCredentials(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAuthorizationCredentials は Authorization ヘッダーの値に資格情報が入っているかを返す。未設定の環境変数は
+// 空文字列に展開されるので、"${VAR}" は空に、"Bearer ${VAR}" はスキームだけになる。
+func HasAuthorizationCredentials(authorization string) bool {
+	fields := strings.Fields(authorization)
+	switch len(fields) {
+	case 0:
+		return false
+	case 1:
+		return !strings.EqualFold(fields[0], "Bearer") && !strings.EqualFold(fields[0], "Basic")
+	}
+	return true
 }
 
 // ForwardsCallerTokenInCleartext は forwardCallerToken が真で、バックエンドの URL が
