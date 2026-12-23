@@ -295,6 +295,12 @@ type extractParameter struct {
 	// collectionFormats は Swagger 2.x の in: formData 配列の collectionFormat
 	// （sanitized name -> csv / ssv / tsv / pipes / multi）。OpenAPI 3.x では使わない。
 	collectionFormats map[string]string
+	// queryStyles は OpenAPI 3.x の query パラメータの style / explode（sanitized name ->
+	// 既定値を解決済みの直列化方法）。path などの同名パラメータと混ざらないよう query 専用。
+	queryStyles map[string]openapi3.SerializationMethod
+	// queryCollectionFormats は Swagger 2.x の in: query 配列の collectionFormat。formData 用の
+	// collectionFormats とキーが衝突しうるので別に持つ。
+	queryCollectionFormats map[string]string
 }
 
 // sanitizeParamName converts an OpenAPI parameter/property name into one that is
@@ -711,38 +717,8 @@ func newFormParameterVisited(
 		fp.discriminatorBranches = anyOf.discBranches
 	}
 
-	// 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object
-	// （report_form_inputs の各要素など）の場合、その properties / discriminator 情報を配列自身
-	// の formParameter にマージし、writeMultipartValue が配列の各要素（map[string]any）を展開
-	// する際に同じ formParameter を使い回せるようにする。
 	if schema.Items != nil && schema.Items.Value != nil {
-		items := newFormParameterVisited(schema.Items.Value, visited)
-		maps.Copy(fp.parameters, items.parameters)
-		// 要素が単一のファイルなら、配列はファイルの配列として扱う。schemaIsBinary は要素自身の
-		// format しか見ないので、allOf で包まれた要素や oneOf / anyOf でファイルになる要素は
-		// schemaSingleFileKind で見る。items.isFile は使わない: 要素がファイルの配列（二次元配列）の
-		// ときも true になるため。
-		if kind := schemaSingleFileKind(
-			schema.Items.Value,
-			map[*openapi3.Schema]*singleFileKind{},
-		); kind.file {
-			// 要素が oneOf[object, file] のように、ファイル以外の値もとりうるなら、要素ごとに
-			// 値の形でファイルか決める。
-			fp.fileMixed = kind.mixed && (!fp.isFile || fp.fileMixed)
-			fp.isFile = true
-		}
-		// 配列の要素は要素のスキーマの formParameter で扱う（打ち切られていれば cut のまま
-		// 記録し、nonFileItem では使わない）。
-		fp.elem = &items
-		switch {
-		case items.discriminatorAmbiguous:
-			fp.discriminatorProperty = ""
-			fp.discriminatorBranches = nil
-			fp.discriminatorAmbiguous = true
-		case items.discriminatorProperty != "":
-			fp.discriminatorProperty = items.discriminatorProperty
-			fp.discriminatorBranches = items.discriminatorBranches
-		}
+		fp.addArrayItems(schema.Items.Value, visited)
 	}
 
 	// 展開数に上限があるので、どのプロパティが展開されるかが走査順で変わらないよう名前順にたどる。
@@ -754,6 +730,45 @@ func newFormParameterVisited(
 		}
 	}
 	return fp
+}
+
+// addArrayItems は、配列の要素のスキーマの情報を配列自身の formParameter に加える。
+//
+// 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object
+// （report_form_inputs の各要素など）の場合、その properties / discriminator 情報を配列自身
+// の formParameter にマージし、writeMultipartValue が配列の各要素（map[string]any）を展開
+// する際に同じ formParameter を使い回せるようにする。
+func (p *formParameter) addArrayItems(
+	itemSchema *openapi3.Schema,
+	visited *schemaWalk[*openapi3.Schema],
+) {
+	items := newFormParameterVisited(itemSchema, visited)
+	maps.Copy(p.parameters, items.parameters)
+	// 要素が単一のファイルなら、配列はファイルの配列として扱う。schemaIsBinary は要素自身の
+	// format しか見ないので、allOf で包まれた要素や oneOf / anyOf でファイルになる要素は
+	// schemaSingleFileKind で見る。items.isFile は使わない: 要素がファイルの配列（二次元配列）の
+	// ときも true になるため。
+	if kind := schemaSingleFileKind(
+		itemSchema,
+		map[*openapi3.Schema]*singleFileKind{},
+	); kind.file {
+		// 要素が oneOf[object, file] のように、ファイル以外の値もとりうるなら、要素ごとに
+		// 値の形でファイルか決める。
+		p.fileMixed = kind.mixed && (!p.isFile || p.fileMixed)
+		p.isFile = true
+	}
+	// 配列の要素は要素のスキーマの formParameter で扱う（打ち切られていれば cut のまま
+	// 記録し、nonFileItem では使わない）。
+	p.elem = &items
+	switch {
+	case items.discriminatorAmbiguous:
+		p.discriminatorProperty = ""
+		p.discriminatorBranches = nil
+		p.discriminatorAmbiguous = true
+	case items.discriminatorProperty != "":
+		p.discriminatorProperty = items.discriminatorProperty
+		p.discriminatorBranches = items.discriminatorBranches
+	}
 }
 
 // mergeAllOf は allOf の各ブランチをマージした合成スキーマを返す。
@@ -1207,6 +1222,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		bodyFormParam formParameter
 		isMultipart   = false
 		paramNameMap  = map[string]string{}
+		queryStyles   = map[string]openapi3.SerializationMethod{}
 	)
 
 	for _, paramRef := range operation.Parameters {
@@ -1218,6 +1234,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 			pathParams = append(pathParams, name)
 		case "query":
 			queryParams = append(queryParams, name)
+			queryStyles[name] = queryParamSerialization(p)
 		case "body":
 			bodyParams = append(bodyParams, name)
 		}
@@ -1253,6 +1270,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		bodyFormParam: bodyFormParam,
 		isMultipart:   isMultipart,
 		paramNameMap:  paramNameMap,
+		queryStyles:   queryStyles,
 	}
 }
 
@@ -1439,13 +1457,8 @@ func describeSchemaField(name string, prop schemaFieldsView, required bool) stri
 	return fmt.Sprintf("%s (%s)%s", name, meta, fieldDesc)
 }
 
-// build_body_description_openapi constructs a detailed description for an OpenAPI 3.x requestBody.
-func build_body_description_openapi(base_desc string, schema *openapi3.Schema) string {
-	return buildBodyDescriptionOpenapiLimit(base_desc, schema, nil)
-}
-
-// buildBodyDescriptionOpenapiLimit は build_body_description_openapi と同じで、展開数の上限に
-// 達したことを limit に記録する。
+// buildBodyDescriptionOpenapiLimit は、OpenAPI 3.x の requestBody の説明文を組み立てる。
+// 展開数の上限に達したことを limit に記録する。
 func buildBodyDescriptionOpenapiLimit(
 	base_desc string,
 	schema *openapi3.Schema,
@@ -2165,24 +2178,7 @@ func writeMultipartValue(
 ) error {
 	if param.isFile {
 		if items, ok := value.([]any); ok {
-			for i, item := range items {
-				if param.fileAt(item) {
-					if err := writeMultipartFile(ctx, writer, name, item); err != nil {
-						return err
-					}
-					continue
-				}
-				// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
-				if isEmptyFormValue(item) {
-					continue
-				}
-				if err := writeMultipartValue(
-					ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
-				); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writeMultipartFileItems(ctx, writer, name, items, param)
 		}
 		if param.fileAt(value) {
 			return writeMultipartFile(ctx, writer, name, value)
@@ -2203,6 +2199,34 @@ func writeMultipartValue(
 		return nil
 	}
 	return writer.WriteField(name, fmt.Sprintf("%v", value))
+}
+
+// writeMultipartFileItems は、isFile な位置に来た配列の要素を順に書き込む。
+func writeMultipartFileItems(
+	ctx context.Context,
+	writer *multipart.Writer,
+	name string,
+	items []any,
+	param formParameter,
+) error {
+	for i, item := range items {
+		if param.fileAt(item) {
+			if err := writeMultipartFile(ctx, writer, name, item); err != nil {
+				return err
+			}
+			continue
+		}
+		// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
+		if isEmptyFormValue(item) {
+			continue
+		}
+		if err := writeMultipartValue(
+			ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeURLEncodedValue はフォーム値 1 件を application/x-www-form-urlencoded の url.Values に
@@ -2242,28 +2266,23 @@ func writeURLEncodedValue(
 	}
 
 	if param.isFile {
-		if items, ok := value.([]any); ok {
-			for i, item := range items {
-				if !param.fileAt(item) {
-					// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
-					if isEmptyFormValue(item) {
-						continue
-					}
-					if err := writeURLEncodedValue(
-						ctx, formValues, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
-					); err != nil {
-						return err
-					}
-					continue
-				}
-				data, err := resolveURLEncodedFileContent(ctx, name, item)
-				if err != nil {
-					return err
-				}
-				formValues.Add(name, string(data))
-			}
-			return nil
-		}
+		return writeURLEncodedFile(ctx, formValues, name, value, param)
+	}
+
+	formValues.Set(name, fmt.Sprintf("%v", value))
+	return nil
+}
+
+// writeURLEncodedFile は、isFile な位置の値（ファイル 1 件かその配列）を書き込む。
+func writeURLEncodedFile(
+	ctx context.Context,
+	formValues url.Values,
+	name string,
+	value any,
+	param formParameter,
+) error {
+	items, ok := value.([]any)
+	if !ok {
 		data, err := resolveURLEncodedFileContent(ctx, name, value)
 		if err != nil {
 			return err
@@ -2271,8 +2290,25 @@ func writeURLEncodedValue(
 		formValues.Set(name, string(data))
 		return nil
 	}
-
-	formValues.Set(name, fmt.Sprintf("%v", value))
+	for i, item := range items {
+		if param.fileAt(item) {
+			data, err := resolveURLEncodedFileContent(ctx, name, item)
+			if err != nil {
+				return err
+			}
+			formValues.Add(name, string(data))
+			continue
+		}
+		// ファイル以外のブランチの要素（fileMixed）は、expandFormValue と同じ名前で展開する。
+		if isEmptyFormValue(item) {
+			continue
+		}
+		if err := writeURLEncodedValue(
+			ctx, formValues, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
+		); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2459,22 +2495,13 @@ func CreateToolFunction( //nolint: gocyclo
 			}
 		}
 
-		params := map[string]any{}
-		for _, param_name := range extractParameter.queryParams {
-			param_value := input[param_name]
-			if param_value != nil && param_value != "" {
-				original_name := extractParameter.paramNameMap[param_name]
-				params[original_name] = param_value
-			}
-		}
-
 		parsedURL, err := url.Parse(_url)
 		if err != nil {
 			return nil, "", fmt.Errorf("error parsing URL: %w", err)
 		}
 		q := parsedURL.Query()
-		for k, v := range params {
-			q.Set(k, fmt.Sprintf("%v", v))
+		if err := extractParameter.buildQuery(q, input); err != nil {
+			return nil, "", err
 		}
 		parsedURL.RawQuery = q.Encode()
 		finalURL := parsedURL.String()
