@@ -853,3 +853,28 @@ func TestPairingService_Revoke_UnknownToken_StoresNothing(t *testing.T) {
 	_, err = client.Get(t.Context(), revokedTokenKey("unknown"))
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// 知らない token の要求が、ほかの利用者のペアリングや失効と同じロックを待たない。
+func TestPairingService_UnknownToken_DoesNotTakeTheLock(t *testing.T) {
+	client, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	s := NewPairingService(client)
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+
+	done := make(chan error, 2)
+	go func() {
+		_, err := s.Authenticate(t.Context(), "unknown")
+		done <- err
+		done <- s.Revoke(t.Context(), "unknown")
+	}()
+	for _, want := range []error{ErrInvalidToken, nil} {
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, want)
+		case <-time.After(5 * time.Second):
+			t.Fatal("blocked on the lock")
+		}
+	}
+}
