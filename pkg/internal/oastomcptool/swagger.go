@@ -99,19 +99,24 @@ func removeBoolRequiredFromSchemas(v any) {
 
 // GetBaseUrlFromSwagger extracts base URL from a Swagger 2.x typed spec.
 func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath string) string {
+	basePath := spec.BasePath
+	if basePath != "" && !strings.HasPrefix(basePath, "/") {
+		// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
+		basePath = "/" + basePath
+	}
 	if spec.Host != "" {
 		scheme := "https"
 		if len(spec.Schemes) > 0 {
 			scheme = spec.Schemes[0]
 		}
-		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, spec.BasePath)
+		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
 	}
-	if spec.BasePath != "" {
+	if basePath != "" {
 		// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
 		// （Swagger 2.0 の host と basePath の定義）。
 		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
 			(u.Scheme == "http" || u.Scheme == "https") {
-			return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, spec.BasePath)
+			return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, basePath)
 		}
 	}
 	return deriveBaseUrlFromSpecPath(ctx, specPath)

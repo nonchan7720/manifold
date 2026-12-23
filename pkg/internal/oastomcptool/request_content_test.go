@@ -158,10 +158,16 @@ func TestCreateToolFunction_BaseURLWithTrailingSlash(t *testing.T) {
 	require.Equal(t, "/pets", api.path)
 }
 
+func TestGetBaseUrlFromSwagger_BasePathWithoutLeadingSlash_KeepsHost(t *testing.T) {
+	spec := &openapi2.T{Host: "api.example.com", BasePath: "v1"}
+	require.Equal(t, "https://api.example.com/v1", GetBaseUrlFromSwagger(t.Context(), spec, ""))
+}
+
 func TestGetBaseUrlFromSwagger_NoHost_UsesBasePath(t *testing.T) {
 	for _, tt := range []struct{ name, basePath, specPath, want string }{
 		{"base path", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/v1"},
 		{"root", "/", "https://example.com/docs/swagger.json", "https://example.com/"},
+		{"no leading slash", "v1", "https://example.com/swagger.json", "https://example.com/v1"},
 		{"no base path", "", "https://example.com/docs/swagger.json", "https://example.com/docs"},
 		{"spec file", "/v1", "./swagger.json", ""},
 	} {
