@@ -214,7 +214,7 @@ ADC は設定ロード時ではなく最初のリクエストで遅延して解�
 - MCP の `http` バックエンドと A2A エージェントで、`oauth2`（MCP の自動検出を含む）・`tokenExchange`・`forwardCallerToken` のどれも無いもの
 - OpenAPI / Swagger で、`authValue`・`googleServiceAccount`・`headers` のどれかがあるもの
 - `oauth2` も `tokenExchange` も無い A2A エージェントを、`agents` でぶら下げたサーバー
-- static ペアリングの `reverse` サーバー
+- static ペアリングの `reverse` サーバーと、identity が `source: header` で `hash` を付けない `reverse` サーバー（ヘッダーの値をページが推測して付けられるため）
 
 `GET /mcp/list?tools=true` も、運用者の資格情報でバックエンドへ問い合わせるので同じく拒否します（`server` で上記以外のサーバーを指定した場合を除く）。DNS rebinding を使うページの `GET` には `Origin` が付かないので、ループバックアドレスで受けた要求は、`Host` が `localhost` かループバックアドレスでなければ `403` にします。社内網のアドレスで待ち受けるゲートウェイでは、この方法で一覧（名前と説明）を読むページを防げません。前段のリバースプロキシで `Host` を制限するか、`authz` を有効にしてください。
 

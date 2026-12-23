@@ -214,7 +214,7 @@ By default `/mcp/<name>` only checks that a Bearer token is present. On a server
 - MCP `http` backends and A2A agents with none of `oauth2` (including one that was auto-discovered for MCP), `tokenExchange`, and `forwardCallerToken`
 - OpenAPI / Swagger servers with `authValue`, `googleServiceAccount`, or `headers`
 - Servers with an A2A agent attached under `agents` that has neither `oauth2` nor `tokenExchange`
-- `reverse` servers with static pairing
+- `reverse` servers with static pairing, and `reverse` servers whose identity is `source: header` without `hash` (a page can guess the header value and send it)
 
 `GET /mcp/list?tools=true` is rejected in the same way, because it queries the backends with the operator's credentials (unless `server` names a server not listed above). A `GET` from a page that uses DNS rebinding carries no `Origin`, so a request received on a loopback address also gets `403` unless its `Host` is `localhost` or a loopback address. On a gateway listening on an internal network address, this does not stop such a page from reading the list (names and descriptions). Restrict `Host` at a reverse proxy in front of the gateway, or enable `authz`.
 

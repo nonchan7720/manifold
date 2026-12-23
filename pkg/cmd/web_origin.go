@@ -25,13 +25,14 @@ import (
 func webOriginMiddleware(
 	servers config.Servers,
 	gateway config.Gateway,
+	identities map[string]*config.IdentityProfile,
 	pathValueName string,
 ) func(http.Handler) http.Handler {
 	staticPairing := gateway.Edge.WithDefaults().IsStaticPairing()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srv, exists := servers[r.PathValue(pathValueName)]
-			if exists && acceptsUnverifiedCaller(srv, staticPairing) &&
+			if exists && acceptsUnverifiedCaller(srv, staticPairing, identities) &&
 				!gateway.AllowsOrigin(r.Header.Get("Origin")) &&
 				middleware.RejectWebPageOrigin(w, r) {
 				return
@@ -50,13 +51,19 @@ func webOriginMiddleware(
 func mcpListWebOriginMiddleware(
 	servers config.Servers,
 	gateway config.Gateway,
+	identities map[string]*config.IdentityProfile,
 	next http.Handler,
 ) http.Handler {
 	staticPairing := gateway.Edge.WithDefaults().IsStaticPairing()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		srv, exists := servers[query.Get("server")]
-		usesCallerToken := exists && !acceptsUnverifiedCaller(srv, staticPairing)
+		usesCallerToken := exists && !acceptsUnverifiedCaller(srv, staticPairing, identities)
+		if usesCallerToken && !verifiesCallerJWT(srv) && len(srv.ExtraHeaders) > 0 &&
+			middleware.ExtractBearerToken(r) == "" {
+			// 一覧はトークンが無くても問い合わせるので、headers の資格情報だけで上流を呼ぶ。
+			usesCallerToken = false
+		}
 		if query.Get("tools") == "true" && !usesCallerToken {
 			if !gateway.AllowsOrigin(r.Header.Get("Origin")) &&
 				middleware.RejectWebPageOrigin(w, r) {
@@ -92,9 +99,23 @@ func hostWithoutPort(hostport string) string {
 // acceptsUnverifiedCaller は config.Server.AcceptsUnverifiedCaller に、ペアリングの方式で
 // 決まる reverse サーバーの扱いを加えたもの。remote ペアリングは identity で呼び出し元を
 // 確かめ、static ペアリング（ローカル専用）は確かめない。
-func acceptsUnverifiedCaller(srv *config.Server, staticPairing bool) bool {
+//
+// identity の source: header は、ヘッダーの値をそのまま利用者とみなす。hash を付けない値
+// （ユーザー ID など）はページが推測して付けられるので、確かめないものとして扱う。hash は
+// API キーのような秘密の値に使う設定なので、確かめるものとして扱う。
+func acceptsUnverifiedCaller(
+	srv *config.Server,
+	staticPairing bool,
+	identities map[string]*config.IdentityProfile,
+) bool {
 	if srv.IsReverseBackend() {
-		return staticPairing
+		profile := identities[srv.Identity]
+		return staticPairing || (profile != nil &&
+			profile.Source == config.IdentitySourceHeader && !profile.Hash)
 	}
 	return srv.AcceptsUnverifiedCaller()
+}
+
+func verifiesCallerJWT(srv *config.Server) bool {
+	return srv.Auth != nil && srv.Auth.JWT != nil
 }
