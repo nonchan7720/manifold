@@ -631,6 +631,31 @@ func TestMCPServer_ToolCatalog_MCPBackendMode_ConnectsAndReturnsTools(t *testing
 	require.Equal(t, []ToolInfo{{Name: "ping", Description: "ping the backend"}}, tools)
 }
 
+func TestMCPServer_ToolCatalog_SummaryOverride(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	httpSrv, _ := newToolCatalogBackendServer(t, 0)
+
+	servers := config.Servers{
+		"backend": &config.Server{
+			Name:      "backend",
+			Transport: config.MCPTransportHTTP,
+			URL:       httpSrv.URL,
+			Tools: &config.ToolsConfig{
+				Overrides: map[string]config.ToolOverride{"ping": {Summary: "Ping"}},
+			},
+		},
+	}
+	u, _ := url.Parse("https://example.com")
+	s := NewMCPServer(servers, storage.NewContentManagementService(u, storage.NewNoopUploader()))
+	require.NoError(t, s.Init(t.Context()))
+
+	tools, err := s.ToolCatalog(t.Context(), "backend")
+	require.NoError(t, err)
+	require.Equal(t, []ToolInfo{
+		{Name: "ping", Summary: "Ping", Description: "ping the backend"},
+	}, tools)
+}
+
 // TestMCPServer_ToolCatalog_MCPBackendMode_IndependentSessions
 // は、http バックエンドへの並行アクセスがセッションを共有しない（毎回
 // initialize からやり直す）ことを検証する。これがマルチテナント環境での

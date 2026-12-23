@@ -162,6 +162,7 @@ mcpServers:
         getpetbyid:
           name: get_pet
           description: Look up a pet
+          summary: Get a pet
         mixed:
           tool: ListDocs
           name: list_docs
@@ -178,6 +179,7 @@ audit:
 	overrides := srv.Tools.ResolvedOverrides()
 	require.Equal(t, "get_pet", overrides["getpetbyid"].Name)
 	require.Equal(t, "Look up a pet", overrides["getpetbyid"].Description)
+	require.Equal(t, "Get a pet", overrides["getpetbyid"].Summary)
 	require.Equal(t, "list_docs", overrides["ListDocs"].Name)
 	require.True(t, cfg.Audit.Enabled)
 	require.Equal(t, AuditOutputStdout, cfg.Audit.OutputOrDefault())

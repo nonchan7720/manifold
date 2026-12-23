@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.32.0](https://github.com/nonchan7720/manifold/compare/v1.31.0...v1.32.0) (2026-12-22)
+
+
+### Features
+
+* MCP バックエンドと A2A エージェントのツールの summary を標準のフィールドから埋める ([#581](https://github.com/nonchan7720/manifold/issues/581)) ([850ec5b](https://github.com/nonchan7720/manifold/commit/850ec5b96de5c12922fd54e220e2cb06a4c7013a))
+* **tools:** tools.overrides でツールの summary を上書きできるようにする ([#584](https://github.com/nonchan7720/manifold/issues/584)) ([837ebd6](https://github.com/nonchan7720/manifold/commit/837ebd69bed58f7978043dade23f8efe8be1e9f2))
+
+
+### Bug Fixes
+
+* **auth:** OAuth 自動検出の結果を共有の設定へ書き込むデータ競合を解消する ([#574](https://github.com/nonchan7720/manifold/issues/574)) ([52c61ae](https://github.com/nonchan7720/manifold/commit/52c61ae8bbf710373f8933b4436884b1c3aa432c))
+* **deps:** update [@mcp-b](https://github.com/mcp-b) to v7.1.2 ([#578](https://github.com/nonchan7720/manifold/issues/578)) ([d390295](https://github.com/nonchan7720/manifold/commit/d39029532bcd1ac7904a42e8a2bd433a1e0bac80))
+* **deps:** update go minor dependencies ([#585](https://github.com/nonchan7720/manifold/issues/585)) ([591aeb5](https://github.com/nonchan7720/manifold/commit/591aeb5576684cb8a50a591630c59bdfcc8ef08b))
+* **deps:** update module github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager to v0.6.7 ([#583](https://github.com/nonchan7720/manifold/issues/583)) ([8d7f673](https://github.com/nonchan7720/manifold/commit/8d7f67388d7c7175bef48052f0f9590f53b94011))
+* **deps:** update module github.com/oasdiff/oasdiff to v1.44.0 ([#579](https://github.com/nonchan7720/manifold/issues/579)) ([e757f15](https://github.com/nonchan7720/manifold/commit/e757f150e6a0b998b762df67e850608c7b13a4e0))
+
+
+### Miscellaneous
+
+* **deps:** update dependency github:nonchan7720/depgraph to v0.1.17 ([#571](https://github.com/nonchan7720/manifold/issues/571)) ([6880e8d](https://github.com/nonchan7720/manifold/commit/6880e8d242f004e69d23cbf11ee0d7593a8ef467))
+* **deps:** update dependency jsdom to v31.3.0 ([#576](https://github.com/nonchan7720/manifold/issues/576)) ([b793c68](https://github.com/nonchan7720/manifold/commit/b793c68b33ad5e9777f838b20c5205adc951f886))
+* **deps:** update dependency vite to v8.4.3 ([#580](https://github.com/nonchan7720/manifold/issues/580)) ([4e2e223](https://github.com/nonchan7720/manifold/commit/4e2e2236061416660cc8c4a36cebd4d1467e2b4a))
+* **deps:** update googleapis/release-please-action action to v5.0.3 ([#582](https://github.com/nonchan7720/manifold/issues/582)) ([1c6218d](https://github.com/nonchan7720/manifold/commit/1c6218dddaef7bc4f3b51a76b9b653f508e60398))
+* **deps:** update jdx/mise-action action to v5.6.1 ([#577](https://github.com/nonchan7720/manifold/issues/577)) ([4badf77](https://github.com/nonchan7720/manifold/commit/4badf77e57e666ece1757f85700a5191b3041fe0))
+
 ## [1.31.0](https://github.com/nonchan7720/manifold/compare/v1.30.0...v1.31.0) (2026-12-19)
 
 

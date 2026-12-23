@@ -29,8 +29,8 @@ var toolNameRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 // tools", tools.file, "openapi diff"), not merely hidden from tools/list.
 //
 // Overrides is keyed by the original tool name and renames the tool and/or
-// replaces its description. A renamed tool is only reachable under its new
-// name.
+// replaces its description and summary. A renamed tool is only reachable
+// under its new name.
 //
 // Tools the gateway registers itself (a reverse server's create_pairing_code)
 // are not the backend's and are left alone by all three.
@@ -143,8 +143,8 @@ func (c ResultFilterConfig) ValidateWithContext(context.Context) error {
 	return nil
 }
 
-// ToolOverride replaces the name and/or description a tool is exposed with.
-// Empty fields keep the original value.
+// ToolOverride replaces the name, description and/or summary a tool is exposed
+// with. Empty fields keep the original value.
 type ToolOverride struct {
 	// Tool は上書き対象の元のツール名。未設定ならキーを元のツール名として使う。
 	// 設定ローダーは viper が小文字化したキーを設定ファイルの表記へ戻すので、
@@ -152,6 +152,9 @@ type ToolOverride struct {
 	Tool        string `mapstructure:"tool"`
 	Name        string `mapstructure:"name"`
 	Description string `mapstructure:"description"`
+	// Summary は /mcp/list?tools=true の summary を差し替える。tools/list には summary が
+	// 無いので、tools/list の内容（title や description）は変わらない。
+	Summary string `mapstructure:"summary"`
 }
 
 // OperationOverride は、1 つの operation の summary / description を差し替える。

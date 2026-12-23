@@ -6,11 +6,18 @@
 
 変更の一覧は [CHANGELOG](../CHANGELOG.md) を参照してください。
 
-## 1.31.x 以前からのアップグレード
+## 1.32.x 以前からのアップグレード
 
-1.32.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+**OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.x 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 
-- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.31.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.32.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
+- Swagger 2.x の `in: formData` の配列の要素も変わり、大きな整数を指数表記ではなく `1234567` のまま送ります。`collectionFormat: multi` の配列は変わりません。
+- 壊れた形を上流側（プロキシや API 側）で解釈して補っている場合は、アップグレードの前に、旧形式と新形式の両方を受け付けるようにしてください。旧形式の処理は、すべての Pod が新しいバージョンになり、ロールバックする予定がなくなってから外してください。
+- object のプロパティから作るクエリ名（`explode: true` の `form` の object なら `status`、`deepObject` なら `filter[status]`）が、spec のパスに書かれたクエリや同じ operation の別の query パラメータと衝突すると、リクエストを送らずエラーになります。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来の形で送ります。**ロールバック**すると従来の形に戻ります。
+
+1.33.0 から、Manifold は Agent Skills を MCP の Skills 拡張（SEP-2640）で配信できます（[Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照）。`x-mcp.skills` の無い spec の挙動は従来と変わりません。
+
+- **`tools.file`**: `skills` 節が加わりますが、`version` は `1` のままです。旧バージョンのゲートウェイはファイルを読むときに未知のキーを無視する（厳密なデコードをしない）ので、`skills` 節のあるファイルでも 1.32.x 以前は起動し、ツールは配信します（スキルを配信しないだけです）。ローリングアップデートとロールバックに特別な順序は要りません。すでに `tools.file` を使っている spec に `x-mcp.skills` を足すときは、1.33.0 をデプロイする前に `manifold openapi generate` でファイルを作り直してください。`tools.file` を使うとゲートウェイはライブの spec を読まないので、ライブの spec にだけ足したスキルは検出できず、ファイルにあるもの（スキルなし）をそのまま配信します。再生成の漏れは、CI の `manifold openapi generate --check` で検出してください。起動時の照合（`generated skills are stale`）は、ファイルとその中身、および現在の設定との整合性を見るものです。ファイルに埋め込んだ spec の `x-mcp.skills` の宣言が `skills` 節と食い違う場合や、描画後のファイルが記録した digest と合わない場合（`tools.overrides`・`tools.include`・`tools.exclude` を変えた、ファイルを手で編集した、など）に起動に失敗します。
 - **ツール名を変えた後**: スキルがあると、`tools.overrides`・`tools.include`・`tools.exclude` は `SKILL.md` の描画結果にも効きます。これらを編集したら `tools.file` を作り直してください（`tools.exclude` ではすでに必要でした）。
 - **MCP バックエンド**: MCP バックエンドのサーバーには、`io.modelcontextprotocol/skills` 拡張を常に宣言し、`skills/list`（上流にスキルが無ければ空の一覧）と `skills/get` に答えるようになります。これまでそのまま転送していた上流の `skill://` リソースは、`skill://<サーバー名>/...` で公開します。上流のスキルを元の URI のままゲートウェイ経由で読んでいたクライアントは、新しい URI を使う必要があります。
 

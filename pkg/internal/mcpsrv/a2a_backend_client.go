@@ -114,7 +114,7 @@ func NewA2ABackendClient(
 		},
 		messageHTTPClient: &http.Client{
 			Transport: httpClientRoundTripper(
-				cfg.AuthValue, cfg.OAuth2, cfg.TokenExchange, nil, nil, cfg.ExtraHeaders,
+				cfg.AuthValue, cfg.EffectiveOAuth2(), cfg.TokenExchange, nil, nil, cfg.ExtraHeaders,
 			),
 		},
 	}

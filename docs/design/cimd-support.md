@@ -173,7 +173,7 @@ clients after expandEnvVars: {"https://client-a": {"example": {"com/oauth-client
 
 ## 上流 CIMD（mcpServers.<name>.cimdClientID）
 
-manifold は上流に対しても CIMD で名乗れる。ドキュメントは manifold では配信せず、運用者が S3 等の公開 HTTPS URL に置き、その URL を `Server.CIMDClientID`（`cimdClientID`）に設定する。`oauth2` を書くと自動検出（`srv.OAuth2 == nil` がトリガー）が止まるため、`oauth2` ブロックではなくサーバー直下に置き、`oauth2` との併用は validation で拒否する。
+manifold は上流に対しても CIMD で名乗れる。ドキュメントは manifold では配信せず、運用者が S3 等の公開 HTTPS URL に置き、その URL を `Server.CIMDClientID`（`cimdClientID`）に設定する。`oauth2` を書くと自動検出（`srv.EffectiveOAuth2() == nil` がトリガー）が止まるため、`oauth2` ブロックではなくサーバー直下に置き、`oauth2` との併用は validation で拒否する。
 
 - `discoverOAuth2` は `cimdClientID` が設定され、かつ認可サーバーメタデータの `client_id_metadata_document_supported` が true なら、その URL を `client_id` にし `client_secret` を空にする。DCR より優先し、registration endpoint が無くても動く。それ以外は DCR にフォールバックする（CIMD 非対応の場合は警告ログ）。これは `clientRegistration` 未設定時の挙動。
 - `Server.ClientRegistration`（`clientRegistration`: `dcr` / `cimd`）で方式を固定できる。`oauth2` を書くと自動検出が止まるため、`cimdClientID` と同様にサーバー直下に置き、http の MCP バックエンド限定・`oauth2` 併用不可とする。

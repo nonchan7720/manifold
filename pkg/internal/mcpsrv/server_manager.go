@@ -436,7 +436,7 @@ func (s *MCPServer) newPromptSource(
 func registerOpenAPIOptions(server *config.Server) []RegisterOpenAPIOption {
 	opts := []RegisterOpenAPIOption{
 		WithAuth(server.AuthValue),
-		WithOAuth2(server.OAuth2),
+		WithOAuth2(server.EffectiveOAuth2()),
 		WithTokenExchange(server.TokenExchange),
 		WithGoogleServiceAccount(server.GoogleServiceAccount),
 		WithToolsConfig(server.Tools),
