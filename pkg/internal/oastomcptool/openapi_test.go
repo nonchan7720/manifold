@@ -37,6 +37,14 @@ func TestSanitizePathParameterValue(t *testing.T) {
 		{"single dot segment", ".", "id", true, ""},
 		{"double dot segment", "..", "id", true, ""},
 		{"url encode spaces", "hello world", "id", false, "hello%20world"},
+		{"float64 integer is not in exponent notation", float64(1234567), "id", false, "1234567"},
+		{
+			"json.Number keeps digits",
+			json.Number("1234567890123456789"),
+			"id",
+			false,
+			"1234567890123456789",
+		},
 	}
 
 	for _, tt := range tests {
