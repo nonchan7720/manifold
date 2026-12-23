@@ -16,6 +16,9 @@ const (
 	attrURLFull    = attribute.Key("url.full")
 	attrHTTPTarget = attribute.Key("http.target")
 	attrHTTPURL    = attribute.Key("http.url")
+	// attrResourceURI は、MCP の resources/read のスパンに付ける URI（mcpsrv）。"memo:x?token=..."
+	// のように "://" の無い URI もあるので、文中の URL ではなく値全体を URL として扱う。
+	attrResourceURI = attribute.Key("resource-uri")
 )
 
 // urlRedactingExporter は、スパンが運ぶ URL から秘匿値を取り除いてからエクスポートする。
@@ -128,7 +131,7 @@ func redactURLAttributes(attrs []attribute.KeyValue) (_ []attribute.KeyValue, ch
 		switch kv.Key {
 		case attrURLQuery:
 			replaced = util.RedactQuery(value)
-		case attrURLFull, attrHTTPURL, attrHTTPTarget:
+		case attrURLFull, attrHTTPURL, attrHTTPTarget, attrResourceURI:
 			replaced = util.RedactURL(value)
 		default:
 			replaced = util.RedactText(value)
