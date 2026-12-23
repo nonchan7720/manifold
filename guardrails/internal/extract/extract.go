@@ -6,14 +6,18 @@
 package extract
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"mime"
 	"net"
 	"net/http"
 	"path"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 // SourceFile は検査するファイル。
@@ -23,6 +27,8 @@ type SourceFile struct {
 	// MIMEType は NormalizeMIME 済みの種類。
 	MIMEType string
 	Data     []byte
+	// Charset は申告された文字コード（小文字）。無ければ空。
+	Charset string
 }
 
 // Extractor はファイルの中身をテキストに起こす。
@@ -31,7 +37,8 @@ type Extractor interface {
 	Supports(mimeType string) bool
 	// Extract は f の中身のテキストを返す。テキストが無いファイルは空文字列を返す。
 	// 出力が途中で切れた場合は ErrTruncated を返す（残りが未検査になるため、
-	// 途中までのテキストは返さない）。
+	// 途中までのテキストは返さない）。ファイルのせいで起こせない場合は、ErrUnreadable を
+	// 包んだエラーを返す。
 	Extract(ctx context.Context, f SourceFile) (string, error)
 }
 
@@ -56,8 +63,35 @@ Do not summarize, translate, explain or add commentary. Output only the transcri
 // UserPrompt はファイルに添える利用者側のメッセージ。
 const UserPrompt = "Transcribe the attached file."
 
+// ErrUnreadable は、ファイルの中身が原因で書き起こせなかったこと（壊れている、暗号化されて
+// いる、LLM が拒否したなど）を表す。
+//
+// サービスの障害とは分ける。障害は 502 で返り、呼び出し側の設定（fail open）に
+// よっては検査せずに通る。ファイルを作った側が起こせる失敗まで 502 にすると、わざと読めない
+// ファイルにするだけで検査を外せてしまう。
+var ErrUnreadable = errors.New("extract: the file cannot be transcribed")
+
+// StatusError は、書き起こしのサービスが返したエラーのステータスを、エラーにする。
+// ファイルを受け付けなかったことを表すステータスなら ErrUnreadable を包む。
+func StatusError(service string, status int) error {
+	if FileRejected(status) {
+		return fmt.Errorf("%s: returned status %d: %w", service, status, ErrUnreadable)
+	}
+	return fmt.Errorf("%s: returned status %d", service, status)
+}
+
+// FileRejected は、status がファイル（リクエストの中身）を受け付けなかったことを表すかを返す。
+func FileRejected(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
 // ErrNoTranscript は、LLM が書き起こしも NoTextMarker も返さなかったことを表す。
-var ErrNoTranscript = errors.New("extract: the model returned no transcription")
+var ErrNoTranscript = fmt.Errorf("%w: the model returned no transcription", ErrUnreadable)
 
 // Transcript は LLM の出力を書き起こしのテキストにする。NoTextMarker は「テキストの
 // 無いファイル」で、空文字列を返す。何も出力されなかった場合は、書き起こせたのか
@@ -105,15 +139,84 @@ var textMIMETypes = map[string]bool{
 	"image/svg+xml":            true,
 }
 
-// IsText は mimeType（NormalizeMIME 済み）の data が、LLM を通さずにそのまま
-// テキストとして検査できるかを返す。UTF-8 として不正なものは false。
-func IsText(mimeType string, data []byte) bool {
-	textual := strings.HasPrefix(mimeType, "text/") ||
+// isTextType は mimeType（NormalizeMIME 済み）がテキストの種類かを返す。
+func isTextType(mimeType string) bool {
+	return strings.HasPrefix(mimeType, "text/") ||
 		textMIMETypes[mimeType] ||
 		strings.HasSuffix(mimeType, "+json") ||
 		strings.HasSuffix(mimeType, "+xml") ||
 		strings.HasSuffix(mimeType, "+yaml")
-	return textual && utf8.Valid(data)
+}
+
+const pdfType = "application/pdf"
+
+// NewSourceFile は、送り元が申告した種類 declared（charset などのパラメータを含みうる）と
+// 中身 data から SourceFile を作る。
+//
+// テキストと申告された PDF は PDF として扱う。中身をそのままテキストとして検査しても、
+// 圧縮された本文は読めず、PDF として開く相手には未検査の本文が届くため。
+func NewSourceFile(uri, declared string, data []byte) SourceFile {
+	f := SourceFile{URI: uri, MIMEType: NormalizeMIME(declared, data), Data: data}
+	if !isTextType(f.MIMEType) {
+		return f
+	}
+	sniffed := http.DetectContentType(data)
+	if strings.HasPrefix(sniffed, pdfType) {
+		f.MIMEType = pdfType
+		return f
+	}
+	f.Charset = charsetOf(declared)
+	if f.Charset == "" && strings.HasPrefix(sniffed, "text/") {
+		f.Charset = charsetOf(sniffed) // BOM から分かる UTF-16 など
+	}
+	return f
+}
+
+// unknownCharset は、charset の指定が読めないことを表す。どの文字コードにも一致しない。
+const unknownCharset = "unknown"
+
+func charsetOf(contentType string) string {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		if strings.Contains(strings.ToLower(contentType), "charset") {
+			return unknownCharset
+		}
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(params["charset"]))
+}
+
+// Text は、f が LLM を通さずにそのままテキストとして検査できるなら、検査するテキストを返す。
+//
+// 文字コードの申告があれば、それでデコードする。申告を無視すると、ASCII の範囲に収まる
+// 文字コード（UTF-7、ISO-2022-JP など）の本文を、意味の無い文字列として検査してしまう。
+// 中身が UTF-8 としても読めるなら、申告が正しいとは限らないので両方を検査する。
+// 知らない文字コードと、デコードできない中身は、検査できないものとして false を返す。
+func Text(f SourceFile) (string, bool) {
+	if !isTextType(f.MIMEType) {
+		return "", false
+	}
+	// NUL を含むものは、申告の無い UTF-16 など。文字の間に NUL が挟まり、検査をすり抜ける。
+	raw, rawOK := string(f.Data), utf8.Valid(f.Data) && !bytes.ContainsRune(f.Data, 0)
+	switch f.Charset {
+	case "", "utf-8", "utf8", "us-ascii", "ascii":
+		if !rawOK {
+			return "", false
+		}
+		return raw, true
+	}
+	enc, err := htmlindex.Get(f.Charset)
+	if err != nil {
+		return "", false
+	}
+	decoded, err := enc.NewDecoder().String(raw)
+	if err != nil || strings.ContainsRune(decoded, utf8.RuneError) {
+		return "", false
+	}
+	if rawOK && decoded != raw {
+		return raw + "\n" + decoded, true
+	}
+	return decoded, true
 }
 
 // MatchMIME は mimeType が patterns のいずれか（"application/pdf"、"image/*"、

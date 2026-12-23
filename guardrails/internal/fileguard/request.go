@@ -39,10 +39,13 @@ var (
 	errBadContent = &badRequestError{
 		"the content of a message must be a string or an array of parts",
 	}
-	errBadParts   = &badRequestError{"the content of a message must be an array of parts"}
-	errTooDeep    = &badRequestError{"the parts of a message are nested too deeply"}
-	errBadImages  = &badRequestError{"images must be an array of strings"}
-	errBadFiles   = &badRequestError{"files must be an array of {uri, mime_type, data}"}
+	errBadParts     = &badRequestError{"the content of a message must be an array of parts"}
+	errTooDeep      = &badRequestError{"the parts of a message are nested too deeply"}
+	errBadImages    = &badRequestError{"images must be an array of strings"}
+	errBadFiles     = &badRequestError{"files must be an array of {uri, mime_type, data}"}
+	errAmbiguousKey = &badRequestError{
+		"a message has a key that differs from a known one only in case",
+	}
 	errBadMessage = &badRequestError{"structured_messages must be an array of messages"}
 )
 
@@ -148,21 +151,17 @@ func (l *fileList) addAPIFile(raw json.RawMessage) error {
 		// 中身が無く URI だけのファイルは、読めないので検査できない。
 		return l.add(inputFile{unreadable: unreadableNoData})
 	}
-	return l.add(inputFile{
-		URI: f.URI, MIMEType: extract.NormalizeMIME(f.MIMEType, f.Data), Data: f.Data,
-	})
+	return l.add(inputFile{SourceFile: extract.NewSourceFile(f.URI, f.MIMEType, f.Data)})
 }
 
 // messagePart はメッセージの content の1件。ファイルは OpenAI の Chat Completions
 // の形（type: file、file の中に file_data / file_id）と、Responses API の形
 // （type: input_file、直下に file_data / file_url / file_id）の両方を読む。
 type messagePart struct {
-	Type     string       `json:"type"`
-	Text     string       `json:"text"`
-	File     *messageFile `json:"file"`
-	FileData string       `json:"file_data"`
-	FileURL  string       `json:"file_url"`
-	FileID   string       `json:"file_id"`
+	Type string          `json:"type"`
+	Text string          `json:"text"`
+	File json.RawMessage `json:"file"` // messageFile
+	messageFile
 	// tool_result（content）と function_call_output（output）は、中にパートの配列を
 	// 持てる。
 	Content json.RawMessage `json:"content"`
@@ -203,15 +202,56 @@ func contentShape(raw json.RawMessage) int {
 	}
 }
 
-// addMessage は structured_messages の1件の content にあるファイルを加える。
-func (l *fileList) addMessage(raw json.RawMessage) error {
+// messageContent は、structured_messages の1件 raw の content を返す。
+func messageContent(raw json.RawMessage) (json.RawMessage, error) {
 	var message struct {
 		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(raw, &message) != nil {
-		return errBadMessage
+	if err := unmarshalExact(raw, &message, errBadMessage, "content"); err != nil {
+		return nil, err
 	}
-	return l.addContent(message.Content, 0)
+	return message.Content, nil
+}
+
+// parsePart は、content のパート1件 raw を読む。
+func parsePart(raw json.RawMessage) (messagePart, error) {
+	var part messagePart
+	err := unmarshalExact(raw, &part, errBadParts,
+		"type", "text", "file", "content", "output", "file_data", "file_url", "file_id")
+	return part, err
+}
+
+// unmarshalExact は raw のオブジェクトを v に復元する。keys と大文字小文字だけが違うキーが
+// あれば errAmbiguousKey を、オブジェクトとして読めなければ bad を返す。
+//
+// encoding/json はキーの大文字小文字を区別せず、後のキーで上書きする。モデルの API は区別
+// するので、{"content": [ファイル], "Content": "x"} は、ここでは "x" に見え、モデルには
+// ファイルが届く。
+func unmarshalExact(raw json.RawMessage, v any, bad error, keys ...string) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return bad
+	}
+	for name := range fields {
+		for _, key := range keys {
+			if name != key && strings.EqualFold(name, key) {
+				return errAmbiguousKey
+			}
+		}
+	}
+	if json.Unmarshal(raw, v) != nil {
+		return bad
+	}
+	return nil
+}
+
+// addMessage は structured_messages の1件の content にあるファイルを加える。
+func (l *fileList) addMessage(raw json.RawMessage) error {
+	content, err := messageContent(raw)
+	if err != nil {
+		return err
+	}
+	return l.addContent(content, 0)
 }
 
 // addContent は content にあるファイルを加える。content は文字列か、パートの配列。
@@ -228,9 +268,9 @@ func (l *fileList) addContent(raw json.RawMessage, depth int) error {
 		return errTooDeep
 	}
 	return eachElement(raw, errBadParts, func(item json.RawMessage) error {
-		var part messagePart
-		if json.Unmarshal(item, &part) != nil {
-			return errBadParts
+		part, err := parsePart(item)
+		if err != nil {
+			return err
 		}
 		return l.addPart(part, depth)
 	})
@@ -258,26 +298,61 @@ func (l *fileList) addPart(part messagePart, depth int) error {
 		// 無視すると、その中身が未検査で通る。読めないファイルとして扱う。
 		return l.add(inputFile{unreadable: unreadablePart})
 	}
-	file := messageFile{FileData: part.FileData, FileURL: part.FileURL, FileID: part.FileID}
-	if part.File != nil {
-		file = *part.File
+	// file の中（Chat Completions）と直下（Responses API）の、どちらをモデルに渡すかは
+	// 下流の API による。片方だけを検査すると、もう片方が未検査で通るので、両方を読む。
+	files := []messageFile{part.messageFile}
+	if contentShape(part.File) != contentEmpty {
+		var nested messageFile
+		if err := unmarshalExact(
+			part.File, &nested, errBadParts, "file_data", "file_url", "file_id",
+		); err != nil {
+			return err
+		}
+		files = append(files, nested)
 	}
-	switch {
-	case file.FileData != "" && !isRemoteURL(file.FileData):
-		f, err := decodeInline(file.FileData)
-		if err != nil {
-			return &badRequestError{"file_data must be base64 or a data URL"}
+	found := false
+	for _, file := range files {
+		if file == (messageFile{}) {
+			continue
 		}
-		return l.add(inputFile{SourceFile: f})
-	case file.FileData != "" || file.FileURL != "":
-		remote := file.FileURL
-		if file.FileData != "" {
-			remote = file.FileData
+		found = true
+		if err := l.addMessageFile(file); err != nil {
+			return err
 		}
-		return l.add(inputFile{unreadable: unreadableFileURL, remoteURL: remote})
-	default:
+	}
+	if !found {
+		return l.add(inputFile{unreadable: unreadableNoData})
+	}
+	return nil
+}
+
+// addMessageFile は file を加える。渡し方が複数あれば、モデルがどれを使うか分からないので、
+// すべてを加える。
+func (l *fileList) addMessageFile(file messageFile) error {
+	if file.FileData != "" {
+		in := inputFile{unreadable: unreadableFileURL, remoteURL: file.FileData}
+		if !isRemoteURL(file.FileData) {
+			f, err := decodeInline(file.FileData)
+			if err != nil {
+				return &badRequestError{"file_data must be base64 or a data URL"}
+			}
+			in = inputFile{SourceFile: f}
+		}
+		if err := l.add(in); err != nil {
+			return err
+		}
+	}
+	if file.FileURL != "" {
+		if err := l.add(
+			inputFile{unreadable: unreadableFileURL, remoteURL: file.FileURL},
+		); err != nil {
+			return err
+		}
+	}
+	if file.FileID != "" {
 		return l.add(inputFile{unreadable: unreadableFileID})
 	}
+	return nil
 }
 
 // メッセージのパートの種類。
@@ -318,14 +393,14 @@ func decodeInline(s string) (extract.SourceFile, error) {
 		if !found {
 			return extract.SourceFile{}, fmt.Errorf("malformed data URL")
 		}
-		declared, _, _ = strings.Cut(meta, ";")
+		declared = strings.TrimSuffix(meta, ";base64")
 		s = payload
 	}
 	data, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
 		return extract.SourceFile{}, err
 	}
-	return extract.SourceFile{MIMEType: extract.NormalizeMIME(declared, data), Data: data}, nil
+	return extract.NewSourceFile("", declared, data), nil
 }
 
 // structuredMessageTexts は structured_messages の content にあるテキストを返す。
@@ -338,13 +413,11 @@ func decodeInline(s string) (extract.SourceFile, error) {
 func structuredMessageTexts(raw json.RawMessage, limit int) ([]string, error) {
 	list := &textList{limit: limit}
 	err := eachElement(raw, errBadMessage, func(item json.RawMessage) error {
-		var message struct {
-			Content json.RawMessage `json:"content"`
+		content, err := messageContent(item)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(item, &message) != nil {
-			return errBadMessage
-		}
-		return list.addContent(message.Content, 0)
+		return list.addContent(content, 0)
 	})
 	if err != nil {
 		return nil, err
@@ -394,9 +467,9 @@ func (l *textList) addContent(raw json.RawMessage, depth int) error {
 		return errTooDeep
 	}
 	return eachElement(raw, errBadParts, func(item json.RawMessage) error {
-		var part messagePart
-		if json.Unmarshal(item, &part) != nil {
-			return errBadParts
+		part, err := parsePart(item)
+		if err != nil {
+			return err
 		}
 		switch strings.ToLower(strings.TrimSpace(part.Type)) {
 		case "text", "input_text", "output_text":

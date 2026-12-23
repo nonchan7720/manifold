@@ -136,7 +136,7 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 	}
 	// 応答の本文はファイルの内容を含みうるので、エラー文には出さない。
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("azure: returned status %d", resp.StatusCode)
+		return "", extract.StatusError("azure", resp.StatusCode)
 	}
 	if len(raw) > maxResponseSize {
 		return "", fmt.Errorf("azure: response exceeds %d bytes", maxResponseSize)
@@ -153,7 +153,7 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 			return "", extract.ErrTruncated
 		}
 		// content_filter などは、書き起こしが得られていない。
-		return "", fmt.Errorf("azure: response is incomplete")
+		return "", fmt.Errorf("azure: response is incomplete: %w", extract.ErrUnreadable)
 	default:
 		return "", fmt.Errorf("azure: response status is %q", out.Status)
 	}
@@ -166,7 +166,10 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 			case "refusal":
 				// status が completed でも、モデルが書き起こしを拒否することがある。
 				// 書き起こしが得られていないので、テキスト無しとしては扱わない。
-				return "", fmt.Errorf("azure: the model refused to transcribe the file")
+				return "", fmt.Errorf(
+					"azure: the model refused to transcribe the file: %w",
+					extract.ErrUnreadable,
+				)
 			}
 		}
 	}

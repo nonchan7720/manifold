@@ -191,9 +191,7 @@ func (f *Fetcher) Fetch(
 	if int64(len(data)) > f.maxBytes {
 		return extract.SourceFile{}, true, errFetchTooLarge
 	}
-	return extract.SourceFile{
-		MIMEType: extract.NormalizeMIME(resp.Header.Get("Content-Type"), data), Data: data,
-	}, true, nil
+	return extract.NewSourceFile("", resp.Header.Get("Content-Type"), data), true, nil
 }
 
 // fetchFailure は取得の失敗 err を、ホスト名と失敗の種類だけのエラーにする。

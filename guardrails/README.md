@@ -121,7 +121,7 @@ Point the `api_base` of LiteLLM's `generic_guardrail_api` at it. How LiteLLM beh
 ## How a request is handled
 
 1. The original request is sent downstream as it came (without `images` / `files`) and the decision is returned as is. What the downstream guardrail rewrites (masked `texts`, and `tools`, `tool_calls`, `structured_messages`, ...) goes back to the caller unchanged. A request without text is still sent when it has tool calls (`tool_calls`) or messages (`structured_messages`). When a request has no `texts`, the text inside its messages is taken out and checked like the text of a file (pass or block only), so that it does not go unchecked through a downstream guardrail that looks at `texts` alone.
-2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid UTF-8) are used as text directly. Everything else goes through `--extractor`.
+2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. A PDF declared as text is transcribed as a PDF. Everything else goes through `--extractor`.
 3. The transcribed text is sent downstream in a call of its own. Its `input_type` is `request` by default: the content of a file is untrusted input from outside, and prompt-injection filters often apply to the input side only (change it with `--extracted-input-type`).
 4. A downstream rejection returns `BLOCKED`. When the downstream guardrail would rewrite the transcribed text (mask PII, ...), the file itself cannot be rewritten, so that is `BLOCKED` by default too (`--allow-intervened` lets it through).
 
@@ -130,8 +130,12 @@ These also return `BLOCKED`, because what cannot be checked does not go through:
 - A file of a type that cannot be transcribed (`--allow-unsupported-files` passes it unchecked).
 - A file whose transcription was cut off at the output limit (`--max-output-tokens`): the rest would go unchecked.
 - A file larger than `--max-file-bytes`.
+- A file whose content makes it impossible to transcribe: it is corrupt or encrypted, the service answered 400, 413, 415, or 422, or the LLM refused to transcribe it or output nothing.
+- A text file whose declared `charset` is unknown, or that cannot be decoded with it.
 
-When the transcription or the downstream call fails it answers `502`, which the caller treats as a failure (Manifold rejects the call with `guardrail check failed`). An LLM that refuses to transcribe, or that outputs nothing, counts as a failure too (it is not passed as "a file without text"). The content of a file and its transcription are never logged.
+Misreading the structure of a message would leave a part unchecked, so a request with keys that differ only in case, such as `content` and `Content`, is answered with `400`. When a part passes a file in several ways (such as `file_data` and `file_url`), all of them are checked.
+
+When an outage of the transcription service or the downstream guardrail makes a decision impossible, it answers `502`, which the caller treats as a failure (Manifold rejects the call with `guardrail check failed`). If the caller is configured to let calls through when the guardrail is unreachable (fail open), a `502` passes unchecked. The content of a file and its transcription are never logged.
 
 ## Transcription (`--extractor`)
 

@@ -365,8 +365,8 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 	if h.cfg.MaxFileBytes > 0 && len(f.Data) > h.cfg.MaxFileBytes {
 		return extracted{blocked: "a file exceeds the size limit of the guardrail check"}, nil
 	}
-	if extract.IsText(f.MIMEType, f.Data) {
-		return extracted{text: string(f.Data)}, nil
+	if text, ok := extract.Text(f); ok {
+		return extracted{text: text}, nil
 	}
 	if h.cfg.Extractor == nil || !h.cfg.Extractor.Supports(f.MIMEType) {
 		if h.cfg.AllowUnsupported {
@@ -394,6 +394,10 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 	if errors.Is(err, extract.ErrTruncated) {
 		// 残りが未検査になるので、途中までのテキストで通すことはしない。
 		return extracted{blocked: "a file is too large to transcribe for the guardrail check"}, nil
+	}
+	if errors.Is(err, extract.ErrUnreadable) {
+		slog.WarnContext(ctx, "file guardrail could not transcribe a file", slog.Any("error", err))
+		return extracted{blocked: "the guardrail could not read a file"}, nil
 	}
 	if err != nil {
 		return extracted{}, err

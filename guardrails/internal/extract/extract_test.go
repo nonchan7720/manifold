@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/require"
 )
@@ -31,14 +33,65 @@ func TestNormalizeMIME(t *testing.T) {
 	}
 }
 
-func TestIsText(t *testing.T) {
-	require.True(t, IsText("text/markdown", []byte("# 見出し")))
-	require.True(t, IsText("application/json", []byte(`{}`)))
-	require.True(t, IsText("application/ld+json", []byte(`{}`)))
-	require.True(t, IsText("image/svg+xml", []byte(`<svg/>`)))
-	require.False(t, IsText("application/pdf", []byte("%PDF-1.7")))
-	// UTF-8 として不正なものはテキストとして扱わない。
-	require.False(t, IsText("text/plain", []byte{0xff, 0xfe}))
+// Text は、検査するテキストを返す。検査できないものは false。
+func TestText(t *testing.T) {
+	const secret = "秘密"
+	utf16le := func(s string) []byte {
+		var out []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			out = append(out, byte(u), byte(u>>8))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name, declared string
+		data           []byte
+		want           string
+		wantOK         bool
+	}{
+		{"markdown", "text/markdown", []byte("# 見出し"), "# 見出し", true},
+		{"json", "application/json", []byte(`{}`), `{}`, true},
+		{"json suffix", "application/ld+json", []byte(`{}`), `{}`, true},
+		{"svg", "image/svg+xml", []byte(`<svg/>`), `<svg/>`, true},
+		{"declared utf-8", "text/plain; charset=UTF-8", []byte(secret), secret, true},
+		{"pdf", "application/pdf", []byte("%PDF-1.7"), "", false},
+		{"invalid utf-8", "text/plain", []byte{0xff, 0xff}, "", false},
+
+		{"shift_jis", "text/csv; charset=Shift_JIS", []byte{0x94, 0xe9, 0x96, 0xa7}, secret, true},
+		{
+			"iso-2022-jp is valid ascii", "text/plain; charset=iso-2022-jp",
+			[]byte("\x1b$BHkL)\x1b(B"), "\x1b$BHkL)\x1b(B\n" + secret, true,
+		},
+		{"utf-16 with a BOM", "text/plain", append([]byte{0xff, 0xfe}, utf16le("a")...), "a", true},
+		{"utf-16 without a declaration", "text/plain", utf16le("secret"), "", false},
+		{"charset does not match", "text/plain; charset=euc-jp", []byte{0xff, 0xff}, "", false},
+		{"utf-7 is not supported", "text/plain; charset=utf-7", []byte("+eTVbxg-"), "", false},
+		{"unreadable charset", "text/plain; charset", []byte("x"), "", false},
+		{"pdf declared as text", "text/plain", []byte("%PDF-1.7"), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := Text(NewSourceFile("", tc.declared, tc.data))
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.want, strings.TrimPrefix(got, "\ufeff"))
+		})
+	}
+	// 申告が誤っていて、中身が UTF-8 でも、UTF-8 としてのテキストを検査から落とさない。
+	got, ok := Text(NewSourceFile("", "text/plain; charset=iso-8859-1", []byte(secret)))
+	require.True(t, ok)
+	require.Contains(t, got, secret)
+
+	require.Equal(t, "application/pdf",
+		NewSourceFile("", "text/plain", []byte("%PDF-1.7")).MIMEType)
+}
+
+func TestStatusError(t *testing.T) {
+	for _, status := range []int{400, 413, 415, 422} {
+		require.ErrorIs(t, StatusError("x", status), ErrUnreadable)
+	}
+	for _, status := range []int{401, 403, 404, 429, 500, 503} {
+		require.NotErrorIs(t, StatusError("x", status), ErrUnreadable)
+	}
+	require.ErrorIs(t, ErrNoTranscript, ErrUnreadable)
 }
 
 func TestMatchMIME(t *testing.T) {

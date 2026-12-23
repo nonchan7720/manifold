@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1065,4 +1066,80 @@ func TestStructuredMessageTexts_StopsAtLimit(t *testing.T) {
 	require.Equal(t, actionBlocked, res.Action)
 	require.Equal(t, blockedTooLong, res.BlockedReason)
 	require.Empty(t, d.bodies)
+}
+
+// ファイルのせいで書き起こせないときは、障害（502）ではなく拒否にする。502 だと、
+// 呼び出し側の設定（fail open）によっては検査せずに通る。
+func TestHandler_UnreadableFileIsBlocked(t *testing.T) {
+	srv, _ := newTestHandler(t, Config{Extractor: &fakeExtractor{
+		fn: func(extract.SourceFile) (string, error) {
+			return "", fmt.Errorf("%w: encrypted at 10.0.0.1", extract.ErrUnreadable)
+		},
+	}}, none)
+	status, res, raw := post(t, srv, map[string]any{"files": []any{pdf("%PDF")}})
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, actionBlocked, res.Action)
+	require.NotContains(t, raw, "10.0.0.1")
+}
+
+// Go の JSON はキーの大文字小文字を区別しないが、モデルの API は区別する。表記の違うキーで
+// 検査の対象を差し替えられない。
+func TestHandler_AmbiguousMessageKeys(t *testing.T) {
+	srv, d := newTestHandler(t, Config{Extractor: &fakeExtractor{fn: transcribe}}, none)
+	file := `{"type":"file","file":{"file_data":"data:text/plain;base64,c2VjcmV0"}}`
+	for _, message := range []string{
+		`{"content":[` + file + `],"Content":"x"}`,
+		`{"content":[{"type":"file","TYPE":"text","file":{"file_data":"c2VjcmV0"}}]}`,
+		`{"content":[{"type":"file","file":{"file_data":"c2VjcmV0"},"File":{"file_data":"eA=="}}]}`,
+		`{"content":[{"type":"file","file":{"file_data":"c2VjcmV0","file_Data":"eA=="}}]}`,
+		`{"content":[{"type":"tool_result","content":[` + file + `],"cOntent":"x"}]}`,
+	} {
+		for _, texts := range []string{`["hello"]`, `[]`} {
+			status, _, raw := post(t, srv, map[string]json.RawMessage{
+				"texts": json.RawMessage(
+					texts,
+				),
+				"structured_messages": json.RawMessage("[" + message + "]"),
+			})
+			require.Equal(t, http.StatusBadRequest, status, message)
+			require.Contains(t, raw, "differs from a known one only in case", message)
+		}
+	}
+	require.Empty(t, d.bodies)
+}
+
+// ファイルの渡し方が複数あれば、どれをモデルが使っても検査済みになるように、すべてを検査する。
+func TestHandler_ChecksEveryFileOfAPart(t *testing.T) {
+	const benign, evil = "data:text/plain;base64,aGVsbG8=", "data:text/plain;base64,c2VjcmV0"
+	for name, tc := range map[string]struct {
+		part   map[string]any
+		reason string
+	}{
+		"nested and top level": {
+			map[string]any{"file": map[string]any{"file_data": benign}, "file_data": evil},
+			"prompt attack",
+		},
+		"file_data and file_url": {
+			map[string]any{"file": map[string]any{
+				"file_data": benign, "file_url": "https://files.example.com/a",
+			}}, "files given by URL",
+		},
+		"file_data and file_id": {
+			map[string]any{"file_data": benign, "file_id": "file-1"}, "files given by file_id",
+		},
+		"nothing": {map[string]any{"file": map[string]any{}}, "without their content"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newTestHandler(t, Config{}, blockOn("secret"))
+			tc.part["type"] = "file"
+			_, res, _ := post(t, srv, map[string]any{
+				"texts": []string{"hello"},
+				"structured_messages": []any{
+					map[string]any{"role": "user", "content": []any{tc.part}},
+				},
+			})
+			require.Equal(t, actionBlocked, res.Action)
+			require.Contains(t, res.BlockedReason, tc.reason)
+		})
+	}
 }
