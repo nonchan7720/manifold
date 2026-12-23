@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/getkin/kin-openapi/openapi2"
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/nonchan7720/manifold/pkg/internal/contexts"
 )
 
@@ -146,4 +149,38 @@ func (c *cookieHeader) add(name, value string) error {
 	c.pairs = append(c.pairs, cookie.String())
 	c.added = true
 	return nil
+}
+
+// WithoutUnsentHeaders は、送らないヘッダー（ignoredHeaderParams）のパラメータを除いた operation の
+// 複製を返す。除くものが無ければ operation をそのまま返す。
+//
+// input schema に載せると、エージェントは利用者にトークンなどを尋ねて引数に入れるが、その値は使わずに
+// 捨てるので、秘匿値が会話に残るだけになる。
+func WithoutUnsentHeaders(operation *openapi3.Operation) *openapi3.Operation {
+	unsent := func(ref *openapi3.ParameterRef) bool {
+		return ref != nil && ref.Value != nil && isUnsentHeader(ref.Value.In, ref.Value.Name)
+	}
+	if !slices.ContainsFunc(operation.Parameters, unsent) {
+		return operation
+	}
+	copied := *operation
+	copied.Parameters = slices.DeleteFunc(slices.Clone(operation.Parameters), unsent)
+	return &copied
+}
+
+// WithoutUnsentHeadersSwagger は WithoutUnsentHeaders の Swagger 2.x 版。パスに書かれた
+// pathItemParams と $ref を operation の parameters にまとめるので、以後は pathItemParams を渡さない。
+func WithoutUnsentHeadersSwagger(
+	operation *openapi2.Operation, pathItemParams []*openapi2.Parameter, spec *openapi2.T,
+) *openapi2.Operation {
+	copied := *operation
+	copied.Parameters = slices.DeleteFunc(
+		mergeSwaggerParams(operation, pathItemParams, spec),
+		func(p *openapi2.Parameter) bool { return isUnsentHeader(p.In, p.Name) },
+	)
+	return &copied
+}
+
+func isUnsentHeader(in, name string) bool {
+	return in == openapi3.ParameterInHeader && ignoredHeaderParams[http.CanonicalHeaderKey(name)]
 }

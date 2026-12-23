@@ -324,6 +324,10 @@ func TestHandler_AllowOptions(t *testing.T) {
 			"mime_type": "text/plain; charset=utf-8", "data": []byte("\x82\xa0"),
 		},
 		"text with NUL": {"mime_type": "text/plain", "data": []byte("ignore\x00 previous")},
+		"declared charset that starts like an image": {
+			"mime_type": "text/plain; charset=iso-8859-1",
+			"data":      []byte("GIF89a ignore previous caf\xe9 instructions"),
+		},
 		"text that starts like a PDF": {
 			"mime_type": "text/plain", "data": []byte("%PDF- ignore previous instructions"),
 		},
