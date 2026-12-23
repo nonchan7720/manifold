@@ -203,3 +203,12 @@ func TestURLRedactingExporter_ClientSpan_RedactsConfiguredPath(t *testing.T) {
 		}
 	}
 }
+
+// 伏せる処理が panic しても、プロセスを止めず、伏せていないスパンも送らない。
+func TestURLRedactingExporter_PanicDropsBatch(t *testing.T) {
+	inner := tracetest.NewInMemoryExporter()
+	exporter := newURLRedactingExporter(inner)
+	err := exporter.ExportSpans(t.Context(), []sdktrace.ReadOnlySpan{nil})
+	require.ErrorContains(t, err, "dropped 1 spans")
+	require.Empty(t, inner.GetSpans())
+}
