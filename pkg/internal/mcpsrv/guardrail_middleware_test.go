@@ -456,17 +456,22 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
-// 保存先が無いときの PDF などは、結果に base64 の文字列としてだけ現れる。それでも files が有効なら、
-// 中身をガードレールで検査する。
+// 保存先が無いときの PDF などは、結果に base64 かファイルの生の文字列としてだけ現れる。それでも
+// files が有効なら、ファイルとしてガードレールで検査する。
 func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T) {
-	pdf := []byte("%PDF-1.7\n\xff\xfe")
+	files := map[string]guardrail.File{
+		"pdf":       {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n\xff\xfe")},
+		"ascii pdf": {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n<68656c6c6f>")},
+		"empty":     {MIMEType: "application/pdf"},
+		"text":      {MIMEType: "text/plain", Data: []byte("plain")},
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
-	for name, body := range map[string][]byte{"pdf": pdf, "text": []byte("plain")} {
+	for name, file := range files {
 		srv.AddTool(
 			&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				content, err := generateContent(
-					ctx, "application/pdf", body, storage.NewNoopUploader(),
+					ctx, file.MIMEType, file.Data, storage.NewNoopUploader(),
 				)
 				return &mcp.CallToolResult{Content: content}, err
 			},
@@ -478,16 +483,22 @@ func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T
 	}))
 	cs := connectTestClient(t, t.Context(), srv)
 
-	_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "pdf"})
-	require.NoError(t, err)
-	require.Equal(t, []guardrail.File{{MIMEType: "application/pdf", Data: pdf}},
-		g.requests[0].Files)
-
-	// そのまま読めるテキストは texts で送るので、二重には送らない。
-	_, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "text"})
-	require.NoError(t, err)
-	require.Empty(t, g.requests[1].Files)
-	require.Equal(t, []string{"plain"}, g.requests[1].Texts)
+	// テキストの種類は texts で検査するので、二重には送らない。
+	for name, want := range map[string][]guardrail.File{
+		"pdf":       {files["pdf"]},
+		"ascii pdf": {files["ascii pdf"]},
+		"empty":     nil,
+		"text":      nil,
+	} {
+		g.requests = nil
+		_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name})
+		require.NoError(t, err)
+		var got []guardrail.File
+		for _, req := range g.requests {
+			got = append(got, req.Files...)
+		}
+		require.Equal(t, want, got, name)
+	}
 }
 
 // メディアストレージへ保存したファイルは、結果に resource_link としてだけ現れる。

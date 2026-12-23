@@ -693,8 +693,9 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			if !utf8.Valid(data) {
-				// 結果には base64 の文字列としてしか現れない。
+			if len(data) > 0 {
+				// 結果には、base64 かファイルの生の文字列としてしか現れない。ASCII だけの PDF も、
+				// 中の文章は符号化できるので、文字列として読めても検査に回す。
 				recordOpaqueFile(ctx, guardrail.File{MIMEType: contentType, Data: data})
 			}
 			return []mcp.Content{&mcp.TextContent{Text: binaryText(data)}}, nil
