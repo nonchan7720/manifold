@@ -47,3 +47,12 @@ func TestBaseURL(t *testing.T) {
 		})
 	}
 }
+
+// ServeMux が決めたルートは、外側のミドルウェア（otelhttp の http.route）からも見える。
+func TestPublicURL_KeepsRoutePattern(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /mcp/{name}", func(http.ResponseWriter, *http.Request) {})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/mcp/foo", nil)
+	PublicURL("https://gateway.example.com", mux).ServeHTTP(httptest.NewRecorder(), req)
+	require.Equal(t, "GET /mcp/{name}", req.Pattern)
+}

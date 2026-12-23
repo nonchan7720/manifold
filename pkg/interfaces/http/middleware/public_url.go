@@ -15,7 +15,10 @@ func PublicURL(publicURL string, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), publicURLKey{}, publicURL)))
+		// コピーを渡すと、ServeMux が書き込む Pattern が外側の otelhttp から見えず、
+		// メトリクスとスパンから http.route が消える。元の要求を書き換える。
+		*r = *r.WithContext(context.WithValue(r.Context(), publicURLKey{}, publicURL))
+		next.ServeHTTP(w, r)
 	})
 }
 
