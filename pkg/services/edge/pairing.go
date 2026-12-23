@@ -275,12 +275,20 @@ func (s *PairingService) appendBinding(
 	defer s.appendMu.Unlock()
 
 	key := edgeTokenKey(token)
+	// ストアの障害では errTokenNotAppendable を返さない。新しい token を発行すると、拡張が
+	// 使える token を置き換えてしまい、ペアリング済みのほかのサーバーが切れる。
 	raw, _, err := s.getEdgeTokenLocked(ctx, token)
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
 		return "", errTokenNotAppendable
+	case err != nil:
+		return "", fmt.Errorf("edge: get edge token: %w", err)
 	}
-	if err := s.checkNotRevoked(ctx, token); err != nil {
+	switch err := s.checkNotRevoked(ctx, token); {
+	case errors.Is(err, ErrInvalidToken):
 		return "", errTokenNotAppendable
+	case err != nil:
+		return "", err
 	}
 	var data edgeTokenData
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
