@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -156,17 +157,18 @@ type authzListSpec[R mcp.Result, T any] struct {
 	method string
 	// items は結果から絞り込み対象の要素を取り出す。
 	items func(R) []T
-	// refName は要素を authz の判定に渡すときの名前を返す。
-	refName func(T) string
+	// refNames は要素を authz の判定に渡すときの名前を返す。すべてが許可された要素だけを
+	// 残し、名前が 1 つも無い要素は外す。
+	refNames func(T) []string
 	// withItems は結果の要素を filtered に置き換えた結果を返す。
 	withItems func(result R, filtered []T) R
 }
 
 // authzToolsListSpec は tools/list の結果をツール名で判定する。
 var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
-	method:  authzMethodToolsList,
-	items:   func(r *mcp.ListToolsResult) []*mcp.Tool { return r.Tools },
-	refName: func(t *mcp.Tool) string { return t.Name },
+	method:   authzMethodToolsList,
+	items:    func(r *mcp.ListToolsResult) []*mcp.Tool { return r.Tools },
+	refNames: func(t *mcp.Tool) []string { return []string{t.Name} },
 	withItems: func(r *mcp.ListToolsResult, filtered []*mcp.Tool) *mcp.ListToolsResult {
 		// 結果はバックエンドのクライアントと共有している可能性があるため複製する。
 		copied := *r
@@ -178,9 +180,11 @@ var authzToolsListSpec = authzListSpec[*mcp.ListToolsResult, *mcp.Tool]{
 // authzPromptsListSpec は prompts/list の結果を、名前に authzPromptPrefix を
 // 付けてツールと同じ形で判定する。
 var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
-	method:  authzMethodPromptsList,
-	items:   func(r *mcp.ListPromptsResult) []*mcp.Prompt { return r.Prompts },
-	refName: func(prompt *mcp.Prompt) string { return authzPromptPrefix + prompt.Name },
+	method: authzMethodPromptsList,
+	items:  func(r *mcp.ListPromptsResult) []*mcp.Prompt { return r.Prompts },
+	refNames: func(prompt *mcp.Prompt) []string {
+		return []string{authzPromptPrefix + prompt.Name}
+	},
 	withItems: func(r *mcp.ListPromptsResult, filtered []*mcp.Prompt) *mcp.ListPromptsResult {
 		// 結果はパススルーの取得元やバックエンドと共有している可能性があるため複製する。
 		copied := *r
@@ -189,16 +193,30 @@ var authzPromptsListSpec = authzListSpec[*mcp.ListPromptsResult, *mcp.Prompt]{
 	},
 }
 
+// authzResourceNames は、uri のリソースを一覧に載せてよいかの判定に使う名前を返す。
+// resources/read と同じく、パーセントエンコードを戻した URI でも判定し、どう解決されるかが
+// 決まらない URI は載せない（canonicalResourceURI）。
+func authzResourceNames(uri string) []string {
+	canonical, ok := canonicalResourceURI(uri)
+	switch {
+	case !ok:
+		return nil
+	case canonical == uri:
+		return []string{authzResourcePrefix + uri}
+	}
+	return []string{authzResourcePrefix + uri, authzResourcePrefix + canonical}
+}
+
 // authzResourcesListSpec は resources/list の結果を、URI に authzResourcePrefix を
 // 付けてツールと同じ形で判定する。
 var authzResourcesListSpec = authzListSpec[*mcp.ListResourcesResult, *mcp.Resource]{
 	method: authzMethodResourcesList,
 	items:  func(r *mcp.ListResourcesResult) []*mcp.Resource { return r.Resources },
-	refName: func(resource *mcp.Resource) string {
+	refNames: func(resource *mcp.Resource) []string {
 		if resource == nil {
-			return authzResourcePrefix
+			return nil
 		}
-		return authzResourcePrefix + resource.URI
+		return authzResourceNames(resource.URI)
 	},
 	withItems: func(
 		r *mcp.ListResourcesResult, filtered []*mcp.Resource,
@@ -219,11 +237,11 @@ var authzResourceTemplatesListSpec = authzListSpec[
 	items: func(r *mcp.ListResourceTemplatesResult) []*mcp.ResourceTemplate {
 		return r.ResourceTemplates
 	},
-	refName: func(template *mcp.ResourceTemplate) string {
+	refNames: func(template *mcp.ResourceTemplate) []string {
 		if template == nil {
-			return authzResourcePrefix
+			return nil
 		}
-		return authzResourcePrefix + template.URITemplate
+		return authzResourceNames(template.URITemplate)
 	},
 	withItems: func(
 		r *mcp.ListResourceTemplatesResult, filtered []*mcp.ResourceTemplate,
@@ -260,9 +278,16 @@ func authzHandleList[R mcp.Result, T any](
 		return res, nil
 	}
 
-	refs := make([]authz.ToolRef, len(items))
-	for i, item := range items {
-		refs[i] = authz.ToolRef{Server: serverName, Service: serviceCode, Name: spec.refName(item)}
+	refs := make([]authz.ToolRef, 0, len(items))
+	for _, item := range items {
+		for _, name := range spec.refNames(item) {
+			refs = append(refs, authz.ToolRef{
+				Server: serverName, Service: serviceCode, Name: name,
+			})
+		}
+	}
+	if len(refs) == 0 {
+		return spec.withItems(result, []T{}), nil
 	}
 	allowed, err := d.AllowedTools(ctx, p, refs)
 	if err != nil {
@@ -275,9 +300,14 @@ func authzHandleList[R mcp.Result, T any](
 	for _, t := range allowed {
 		allowedSet[t.Name] = struct{}{}
 	}
-	filtered := make([]T, 0, len(allowed))
+	denied := func(name string) bool {
+		_, ok := allowedSet[name]
+		return !ok
+	}
+	filtered := make([]T, 0, len(items))
 	for _, item := range items {
-		if _, ok := allowedSet[spec.refName(item)]; ok {
+		names := spec.refNames(item)
+		if len(names) > 0 && !slices.ContainsFunc(names, denied) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -286,7 +316,7 @@ func authzHandleList[R mcp.Result, T any](
 		slog.String("user", p.UserID), slog.Any("groups", p.Groups),
 		slog.String("server", serverName), slog.String("service", serviceCode),
 		slog.String("method", spec.method),
-		slog.Int("allowed", len(filtered)), slog.Int("total", len(refs)))
+		slog.Int("allowed", len(filtered)), slog.Int("total", len(items)))
 	return spec.withItems(result, filtered), nil
 }
 
