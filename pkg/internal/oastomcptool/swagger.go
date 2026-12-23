@@ -259,7 +259,7 @@ func swaggerCollectionValues(value any, collectionFormat string) []any {
 		if isEmptyFormValue(item) {
 			continue
 		}
-		parts = append(parts, stringifyQueryValue(item))
+		parts = append(parts, stringifyParamValue(item))
 	}
 	return []any{strings.Join(parts, sep)}
 }
@@ -685,7 +685,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 						if isEmptyFormValue(fv) {
 							continue
 						}
-						formValues.Add(param.originalName, fmt.Sprintf("%v", fv))
+						formValues.Add(param.originalName, stringifyParamValue(fv))
 					}
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
@@ -723,9 +723,11 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				json_body = bv
 			} else if !isEmpty(body_value) {
 				if s, ok := body_value.(string); ok {
-					if err := json.Unmarshal([]byte(s), &json_body); err != nil {
-						json_body = map[string]any{"data": body_value}
+					decoded, err := DecodeArguments([]byte(s))
+					if err != nil {
+						decoded = map[string]any{"data": body_value}
 					}
+					json_body = decoded
 				} else {
 					json_body = map[string]any{"data": body_value}
 				}
