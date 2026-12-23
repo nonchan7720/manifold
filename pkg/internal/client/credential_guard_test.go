@@ -148,3 +148,36 @@ func TestHostAllowlist_UpgradeToHTTPS(t *testing.T) {
 			"%s -> %s", tt.configured, tt.target)
 	}
 }
+
+func TestRequestHeaderGuardRoundTripper_OtherHost_KeepsOnlyContentHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		url  string
+		want string
+	}{
+		{url: "https://api.example.com/x", want: "secret"},
+		{url: "https://evil.example/steal", want: ""},
+	} {
+		rec := &recordingRoundTripper{}
+		rt := NewRequestHeaderGuardRoundTripper(
+			rec, []string{"https://api.example.com"}, "User-Agent",
+		)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.url, nil)
+		req.Header.Set("Content-Type", "application/json")
+		for _, name := range []string{"X-Spec-Key", "Cookie", "Authorization", "User-Agent"} {
+			req.Header.Set(name, "secret")
+		}
+		res, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NoError(t, res.Body.Close())
+		require.Equal(t, "application/json", rec.got.Get("Content-Type"))
+		for _, name := range []string{"X-Spec-Key", "Cookie", "Authorization", "User-Agent"} {
+			require.Equal(t, tt.want, rec.got.Get(name), name)
+		}
+		require.Equal(
+			t,
+			"secret",
+			req.Header.Get("X-Spec-Key"),
+			"the caller's request is unchanged",
+		)
+	}
+}
