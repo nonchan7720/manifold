@@ -2,7 +2,6 @@ package mcpsrv
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -473,8 +472,8 @@ func attachTools(
 				}()
 				slog.InfoContext(ctx, "call tool", slog.String("tool-name", ctr.Params.Name))
 
-				var input map[string]any
-				if err := json.Unmarshal(ctr.Params.Arguments, &input); err != nil {
+				input, err := oastomcptool.DecodeArguments(ctr.Params.Arguments)
+				if err != nil {
 					resp := &mcp.CallToolResult{}
 					resp.SetError(err)
 					return resp, nil
