@@ -222,6 +222,8 @@ A server that verifies the token with `auth.jwt` is not affected. Neither are cl
 
 An MCP `http` backend whose OAuth 2.1 is auto-discovered counts as one of these servers until discovery has run (including on a pod that has not handled a login, and after a restart). A request without a token still gets `401`, so a browser-based client can start the login. To keep it from getting `403` after logging in, allow the origin of the page.
 
+A server that puts a fixed API key in `headers` alongside `forwardCallerToken`, `oauth2`, or `tokenExchange` is not rejected either, on the assumption that the upstream verifies the caller's token. If the upstream accepts a request on the API key alone, web pages can call its tools too. Verify the token with `auth.jwt`.
+
 An OpenAPI / Swagger server with no authentication settings forwards the caller's token upstream, so it is not rejected. If its upstream requires no authentication (an API that only the internal network can reach, for example), web pages can call its tools too. Verify the token with `auth.jwt`.
 
 To call such a server from your own browser-based client, set `auth.jwt`, or allow the origin of the page:
