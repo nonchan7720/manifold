@@ -179,6 +179,27 @@ func TestPairingService_ExchangeCode_WithInvalidExistingToken_IssuesNewToken(t *
 	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keys)
 }
 
+// ストアの障害で新しい token を発行しない。拡張が使える token を置き換えてしまうため。
+func TestPairingService_ExchangeCode_StoreFailureOnExistingToken_IssuesNothing(t *testing.T) {
+	s := newTestPairingService(t)
+	token, err := s.ExchangeCode(t.Context(), seedPairingCode(t, s, "jwt:a"), "")
+	require.NoError(t, err)
+	inner := s.store
+	for _, key := range []string{edgeTokenKey(token), revokedTokenKey(token)} {
+		code := seedPairingCode(t, s, "jwt:b")
+		s.store = &failingGetStore{Client: inner, keyPrefix: key, err: errors.New("redis down")}
+		got, err := s.ExchangeCode(t.Context(), code, token)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrInvalidCode)
+		require.NotContains(t, err.Error(), token)
+		require.Empty(t, got)
+		s.store = inner
+	}
+	keys, err := s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+}
+
 func TestPairingService_ExchangeCode_ConcurrentAppendBinding_BothBindingsPersist(t *testing.T) {
 	s := newTestPairingService(t)
 	firstCode, err := s.IssueCode(t.Context(), domainedge.IdentityKey("oauth:user-a"))
