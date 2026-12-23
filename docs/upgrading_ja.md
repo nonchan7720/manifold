@@ -10,8 +10,9 @@
 
 **OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.x 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 
-- 壊れた形を上流側（プロキシや API 側）で解釈して補っている場合は、その処理を外してください。
-- `explode: true` の object のプロパティ名が、baseURL に固定したクエリや同じ operation の別の query パラメータと衝突すると、リクエストを送らずエラーになります。
+- Swagger 2.x の `in: formData` の配列の要素も変わり、大きな整数を指数表記ではなく `1234567` のまま送ります。`collectionFormat: multi` の配列は変わりません。
+- 壊れた形を上流側（プロキシや API 側）で解釈して補っている場合は、アップグレードの前に、旧形式と新形式の両方を受け付けるようにしてください。旧形式の処理は、すべての Pod が新しいバージョンになり、ロールバックする予定がなくなってから外してください。
+- object のプロパティから作るクエリ名（`explode: true` の `form` の object なら `status`、`deepObject` なら `filter[status]`）が、spec のパスに書かれたクエリや同じ operation の別の query パラメータと衝突すると、リクエストを送らずエラーになります。
 - 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来の形で送ります。**ロールバック**すると従来の形に戻ります。
 
 ## 1.30.x 以前からのアップグレード
