@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/nonchan7720/manifold/pkg/util"
@@ -56,10 +57,17 @@ func newURLRedactingExporter(
 	}
 }
 
+// ExportSpans は、BatchSpanProcessor のゴルーチンで動く。属性には呼び出し元が決める文字列（User-Agent
+// など）も含まれるので、伏せる処理で panic してもプロセスを止めない。伏せられなかったスパンは送らない。
 func (e urlRedactingExporter) ExportSpans(
 	ctx context.Context,
 	spans []sdktrace.ReadOnlySpan,
-) error {
+) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("telemetry: dropped %d spans: redaction panicked", len(spans))
+		}
+	}()
 	var out []sdktrace.ReadOnlySpan
 	for i, span := range spans {
 		redacted, changed := e.redactSpan(span)
