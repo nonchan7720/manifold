@@ -277,6 +277,52 @@ func TestMCPServer_RefreshServer_UnresolvableBaseURL_RejectedOnce(t *testing.T) 
 	require.ElementsMatch(t, []string{"ping", "pong"}, listToolNames(t, srv))
 }
 
+// baseURL 未設定なら、spec の servers が資格情報の送り先を決める。refresh で別のホストへ
+// 変わっても採用しない。
+func TestMCPServer_RefreshServer_BaseURLMovesToAnotherHost(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	withServer := func(baseURL string, ops ...string) string {
+		return strings.Replace(specWithOperations(ops...),
+			`"paths"`, `"servers":[{"url":"`+baseURL+`"}],"paths"`, 1)
+	}
+	for _, tt := range []struct {
+		name, configured, refreshed string
+		wantErr                     bool
+	}{
+		{"another host", "", "https://evil.example/v1", true},
+		{"another port", "", "http://api.example.com:8080/v1", true},
+		{"another path", "", "http://api.example.com/v2", false},
+		{"upgraded to https", "", "https://api.example.com/v1", false},
+		{"baseURL is configured", "https://pinned.example", "https://evil.example/v1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := newSpecTestServer(t, withServer("http://api.example.com/v1", "ping"))
+			mp, reader := newTestMeterProvider(t)
+			s := newRefreshTestMCPServerWith(t, spec, func(srv *config.Server) {
+				srv.BaseURL = tt.configured
+			}, WithMeterProvider(mp))
+			srv, err := s.Server("api")
+			require.NoError(t, err)
+
+			spec.setBody(withServer(tt.refreshed, "ping", "pong"))
+			changed, err := s.refreshServer(t.Context(), "api")
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				require.True(t, changed)
+				return
+			}
+			require.ErrorIs(t, err, errBaseURLChanged)
+			require.False(t, changed)
+			require.ElementsMatch(t, []string{"ping"}, listToolNames(t, srv))
+			require.Equal(t, map[string]int64{rejectReasonBaseURLChanged: 1},
+				counterReasons(t, reader, "manifold.openapi.spec_refresh.rejected"))
+			_, err = s.refreshServer(t.Context(), "api")
+			require.NoError(t, err, "the same rejected revision is not reported again")
+		})
+	}
+}
+
 func TestMCPServer_RefreshServer_UpdatesToolCatalogDescriptions(t *testing.T) {
 	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
 	spec := newSpecTestServer(t, specWithOperations("ping"))

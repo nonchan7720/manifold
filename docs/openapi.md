@@ -209,6 +209,8 @@ gateway:
 
 Changes are detected by hashing the fetched spec document, so a change made only in an externally `$ref`-ed document leaves the hash unchanged and is not picked up. When a fetch or parse fails, the existing tool definitions are kept and the next interval retries.
 
+For a server without `baseURL`, the spec's `servers` (`host` in Swagger 2.0) decides where the API is called. The operator's API key and the caller's token are sent there too, so a refreshed spec that moves the API to another host (including another port, or `https` to `http`) is not adopted. The previous spec and tools keep being served, an `ERROR` is logged, and `manifold.openapi.spec_refresh.rejected` (attributes `server`, `reason` = `base_url_changed`) is incremented. If the move is legitimate, set `baseURL` or restart the gateway. The spec fetched at startup is not checked this way, so setting `baseURL` is recommended when the spec comes from somewhere other than the API (a warning is logged at startup when a fixed credential is configured without it).
+
 ### Breaking changes during refresh
 
 When a refresh fetches a spec that differs from the one currently served, Manifold diffs the two with the same [oasdiff](https://github.com/oasdiff/oasdiff) checks as [`openapi diff`](openapi-cli.md#breaking-change-detection-openapi-diff) before swapping the tools:
