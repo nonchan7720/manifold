@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
@@ -622,8 +623,19 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			require.Equal(t, presigned, res.Content[0].(*mcp.ResourceLink).URI)
 			require.Len(t, g.requests, 1)
 			require.Equal(t, []guardrail.File{want}, g.requests[0].Files)
+			require.Empty(t, g.requests[0].Texts, "the link is made by the gateway")
 		})
 	}
+	t.Run("intervened", func(t *testing.T) {
+		stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"action":"GUARDRAIL_INTERVENED"}`))
+		}))
+		t.Cleanup(stub.Close)
+		g := guardrail.NewHTTPGuardrail(config.GuardrailConfig{URL: stub.URL}, http.DefaultClient)
+		_, err := newClient(t, g, files).CallTool(t.Context(), &mcp.CallToolParams{Name: "field"})
+		require.ErrorContains(t, err, "the guardrail would rewrite a file")
+		require.NotContains(t, err.Error(), "s3.example")
+	})
 	t.Run("blocked", func(t *testing.T) {
 		g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
 			return guardrail.Result{Action: guardrail.ActionBlocked, BlockedReason: "bad"}, nil

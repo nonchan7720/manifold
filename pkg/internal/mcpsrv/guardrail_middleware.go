@@ -348,6 +348,9 @@ func guardrailPostCall(
 				copied.Content[i] = &rewritten
 			})
 		case *mcp.ResourceLink:
+			if isUploadedFile(ctx, v.Name) {
+				continue // made by the gateway for a file in uploadedFilesFrom
+			}
 			rewritten := *v
 			for _, field := range []*string{
 				&rewritten.Name, &rewritten.Title, &rewritten.Description,
