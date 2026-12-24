@@ -128,6 +128,8 @@ func (p DialPolicy) check(ip net.IP) error {
 // NewFilteredHTTPClient は接続先 IP を policy で検査する dialer を組み込んだクライアントを生成する。
 // 検査は DNS 解決後の実際の接続先 IP に対して行うため、プライベート IP に解決されるホスト名でも
 // 弾ける（DNS rebinding で解決結果が変わっても接続のたびに検査する）。
+//
+// 環境変数のプロキシが適用される宛先は、プロキシへ渡す前に検査する（proxyAwareTransport）。
 func NewFilteredHTTPClient(policy DialPolicy) *http.Client {
 	dialer := &net.Dialer{
 		ControlContext: func(ctx context.Context, network, address string, _ syscall.RawConn) error {
@@ -154,7 +156,7 @@ func NewFilteredHTTPClient(policy DialPolicy) *http.Client {
 	}
 	customTransport := CustomTransport()
 	customTransport.DialContext = dialer.DialContext
-	transport := otelhttp.NewTransport(customTransport)
+	transport := otelhttp.NewTransport(newProxyAwareTransport(policy, customTransport))
 	return &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,

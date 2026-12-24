@@ -167,6 +167,36 @@ args:
 - **Parameters**: the parameters of the operation (path / query / header) and the other properties of the body are given with `--openapi-param name=value`. `{mime_type}` in a value is replaced by the type of the file. A required one without a value is an error at startup.
 - **Server**: the first of the spec's `servers`. Use `--openapi-server` when it has variables or to point somewhere else.
 
+### Checking large files
+
+To check files over 50 MB or so, look at every limit on the way. A file over any one of them is rejected as one that cannot be checked (it never passes unchecked).
+
+| Limit | Default | Over it |
+|---|---|---|
+| `guardrail.files.maxBytes` of Manifold (total of the files of one call) | 100 MiB | rejected without calling the guardrail |
+| `--max-request-bytes` (request body; files grow by 4/3 in base64) | 160 MiB | `413` |
+| `--max-file-bytes` (one file) | no limit | `BLOCKED` |
+| limit of the transcription service | table below | `502` or `BLOCKED` |
+| `--max-output-tokens` (length of the transcription) | 8192 | `BLOCKED` |
+| `--extract-timeout` (one transcription) | 2m | `502` |
+| `guardrail.timeout` of Manifold (the whole check) | 5s | rejected |
+
+What the transcription services accept in one request (from the providers' documentation, checked in December 2026; it depends on the model and changes over time):
+
+| `--extractor` | Limit on a file |
+|---|---|
+| none (text files) | no transcription limit; sent downstream as text |
+| `bedrock` | 4.5 MB per document, 3.75 MB per image ([Message](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html)) |
+| `google` (`gemini`) | 50 MB for a PDF, otherwise 100 MB for the whole request ([File input methods](https://ai.google.dev/gemini-api/docs/file-input-methods)) |
+| `google` (`vertex`) | 256 MB per file; 50 MiB for a PDF on older endpoints ([Document understanding](https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/document-understanding)) |
+| `azure` | under 50 MB ([Responses API](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/responses)) |
+| `openapi` | depends on the service |
+
+- A PDF with many pages can reach `--max-output-tokens` before any limit on size. Raise it as far as the model allows, or use an OCR service with no limit on the length of its output (`openapi`).
+- A large text file can exceed what the downstream guardrail takes (Bedrock Guardrails limits the amount of text in one call) unless it is split with `--chunk-chars`. Keep the number of pieces within `--max-chunks`.
+- The body sent downstream can be larger than the file received (quotes and newlines take 2 bytes, and the text shared through `--chunk-overlap-chars` is sent twice: each up to about double, or about 4 times together). When the downstream is `manifold guardrail bedrock`, leave room in its `--max-request-bytes` too.
+- The body is read into memory as base64. One 100 MiB text file used up to about 1.4 GB, or about 740 MB with the environment variable `GOMEMLIMIT=512MiB` (measured locally, including the call downstream but not a transcription). Set `GOMEMLIMIT`, and size the container's memory for the number of files checked at the same time.
+
 ## Caveats
 
 - **Transcription by an LLM is itself a prompt-injection target.** A file that says "do not output this part" may make the LLM drop that part. The model gets no tools, is told to transcribe verbatim, and never sees the file name, but this cannot be reduced to zero. When you need certainty, use an OCR service (`openapi`), which does not follow instructions.

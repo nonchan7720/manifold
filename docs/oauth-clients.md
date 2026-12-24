@@ -49,7 +49,7 @@ The address filter refuses to connect to loopback, link-local (which includes th
 
 - It is a deny-list, not a guarantee that the address is public: other special-purpose ranges such as `198.18.0.0/15` are not refused, and a directed broadcast address is not refused for being one (it is refused only when it falls in a range listed above).
 - It checks an address when the gateway opens a connection to it. A client that is already cached is not checked again until its cache entry expires, even if the host's DNS has changed since. A fetch that reuses a connection kept open from an earlier fetch (an idle connection is kept for up to 45 seconds) is sent to the address checked back then, without a new DNS lookup or check.
-- When `HTTPS_PROXY` applies to the host, the gateway connects to the proxy: only the proxy's address is checked, and the proxy decides whether the host is reachable.
+- When `HTTPS_PROXY` applies to the host, the gateway checks the host before handing it to the proxy. A host name is resolved with the gateway's DNS and checked; a name the gateway cannot resolve (including no answer within 2 seconds) is let through. The proxy resolves the address it actually connects to, so have the proxy refuse internal addresses as well. The proxy's own address is not checked.
 
 A resolved client is cached for the shorter of `cacheTTL` and the response's `Cache-Control: max-age`; `no-store` / `no-cache` disables caching wherever it appears in the header. Anything else is rejected as `invalid_client`, with the reason recorded in the log only. A CIMD client is not bound to a single MCP server, so it must reach the authorization endpoint that carries a server name (`/{server_name}/auth/login`) rather than the `/authorize` alias.
 

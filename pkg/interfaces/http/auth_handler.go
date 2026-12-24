@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1630,22 +1629,11 @@ const (
 	refreshSessionKeyPrefix = "refresh_session:"
 )
 
-// secretStoreKey は秘匿値 secret をそのまま含まないストアキーを返す。
-// キーはストア層のスパン・Redis のコマンド・永続化されたデータ（RDB/AOF・SQLite ファイル）に
-// 平文で現れるため、SHA-256 にしてから使う。値はリクエストで受け取った秘匿値から毎回
-// 計算できるので、ハッシュにしても引き当てられる。
-//
-// 旧形式のキー（prefix + 秘匿値）とは先頭を変えて名前空間を分ける。prefix の後ろに
-// ハッシュを続ける形だと、ハッシュ済みキーの後半を秘匿値として送ったとき、旧形式への
-// フォールバック（getSecretKeyed）で同じキーに当たってしまう。
+// secretStoreKey は秘匿値 secret をそのまま含まないストアキーを返す。実体は
+// store.SecretKey（edge token など、ほかの層の秘匿値と共通）。
 func secretStoreKey(prefix, secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return hashedSecretKeyPrefix + prefix + hex.EncodeToString(sum[:])
+	return store.SecretKey(prefix, secret)
 }
-
-// hashedSecretKeyPrefix は secretStoreKey のキーの先頭。旧形式のキーは
-// authSessionKeyPrefix などで始まるため、これで始まることはない。
-const hashedSecretKeyPrefix = "sha256/"
 
 // getSecretKeyed は secretStoreKey のキーで値を引く。見つからなければ、秘匿値をそのまま
 // キーにしていた旧形式（1.25.0 以前）でも引く。アップグレード前に発行したリフレッシュ

@@ -219,9 +219,8 @@ type backendResources interface {
 // 書き換えは不要。
 //
 // tools/* は扱わないので newBackendPassthroughMiddleware と並べて追加する。
-// リソースは今のところツールの authz・キャッシュ・フィルタの対象外で、
-// エンドポイントの認証のみが掛かる。authz を掛ける場合は、このミドルウェアより
-// 外側にある authz ミドルウェアで authzMethodResourcesRead を判定すればよい。
+// リソースはツールのキャッシュ・フィルタの対象外。authz は、このミドルウェアより
+// 外側にある authz ミドルウェアが resources/* を判定する（NewAuthzMiddleware）。
 func newBackendResourcesMiddleware(bc backendResources) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {

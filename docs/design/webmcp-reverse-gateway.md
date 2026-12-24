@@ -149,7 +149,8 @@ sequenceDiagram
 - `create_pairing_code` is a built-in tool on each reverse server. It derives the identityKey using **that server's profile** at call time and binds the code to it
 - An edge token can hold multiple **(profile, value)** bindings. Servers sharing the same profile need only one pairing
 - Using a server with a different profile for the first time triggers an additional pairing via the not-paired error flow
-- Edge tokens: long-lived, sliding TTL, revocable from the extension (logout) and server-side. Managed in the existing store (Redis / SQLite)
+- Edge tokens: long-lived, sliding TTL. Managed in the existing store (Redis / SQLite)
+- Revoking an edge token: logging out in the extension deletes the stored token, drops the connection, and revokes the token with `POST /edge/unpair {token}` (holding the token is the authority to revoke it, and an unknown token also gets `204`). The token of a live connection is re-checked every minute, and the connection is closed with close(4401) once it is revoked. The same happens when an operator deletes the store keys. To revoke every token, make sure no pod on 1.32.x or earlier is left, then delete the keys starting with `edge:token:` first and those starting with `sha256/edge:token:` second (an `edge:token:` key left behind is copied to the latter on the next authentication, which revives the token). A key does not tell which user it belongs to
 - Codes: short-lived (5 min), single-use, rate-limited
 
 #### type: static (single user)
@@ -330,7 +331,11 @@ Validation:
 | Call timeout | Tool error (`callTimeout`, default 60s) |
 | Tab closed / generation replaced mid-call | Tool error (connection lost) |
 | `app.up` for an origin not in config | `error` frame over WS, ignored; connection stays open |
-| Edge token auth failure | WS close(4401) |
+| Edge token auth failure, or revocation while connected | WS close(4401). The extension does not reconnect |
+| Store outage during authentication | WS close(1013). The extension reconnects with backoff. If it happens during a re-check, the connection stays open until the next one |
+| Frame larger than 16 MiB on an authenticated connection (32 KiB before auth) | WS close(1009); every tab on that connection is disconnected |
+| `app.up` beyond 256 tabs on one connection, or with an `appSession` over 256 bytes | `error` frame over WS, ignored; connection stays open |
+| Frames waiting to be read exceed 32 MiB per connection (or 32 frames per tab) | The excess frame is dropped with a warning log; a call that loses its response fails at `callTimeout` |
 
 The tab-not-connected and not-paired messages are phrased so the agent can relay them to the user as-is.
 
@@ -338,10 +343,10 @@ The tab-not-connected and not-paired messages are phrased so the agent can relay
 
 - **Origin allowlist**: only origins declared in config are bridged; validated on both the extension and the server
 - **User isolation**: every registry lookup key includes the identityKey; there is no path to another user's connection
-- **Token handling**: edge tokens are sent via first-message auth, never in query strings. Raw values under `hash: true` are never stored. Edge tokens and pairing codes live in the existing store and are revocable
+- **Token handling**: edge tokens are sent via first-message auth, never in query strings. Raw values under `hash: true` are never stored. Edge tokens and pairing codes live in the existing store and are revocable; their store keys never contain the value itself, only its SHA-256
 - **Opaque to the page**: agent credentials are never forwarded to the page. Page tools run under the page's own session (cookies, etc.)
 - **Rate and size limits**: caps on pairing-code exchange attempts, WS frame size, and per-connection message rate
-- **Requests from web pages are rejected**: `/edge/ws` and `/edge/pair` are for the extension only, and `/mcp/{name}` of a reverse server under `pairing.type: static` does not authenticate its caller. A gateway on loopback or an internal network is reachable from any site the user's browser has open, so these endpoints answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). A request without `Origin` (an MCP client or a CLI) and one with an extension's `Origin` (such as `chrome-extension://`) pass. Same-origin requests are rejected too: the gateway serves no pages, and comparing against Host would not stop DNS rebinding
+- **Requests from web pages are rejected**: `/edge/ws`, `/edge/pair`, and `/edge/unpair` are for the extension only, and `/mcp/{name}` of a reverse server under `pairing.type: static` does not authenticate its caller. A gateway on loopback or an internal network is reachable from any site the user's browser has open, so these endpoints answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). A request without `Origin` (an MCP client or a CLI) and one with an extension's `Origin` (such as `chrome-extension://`) pass. Same-origin requests are rejected too: the gateway serves no pages, and comparing against Host would not stop DNS rebinding
 
 ## Out of scope for v1
 
@@ -364,7 +369,7 @@ The tab-not-connected and not-paired messages are phrased so the agent can relay
 | `pkg/config` | `transport: reverse`, `identities` profiles, validation |
 | `pkg/domain` | EdgeRegistry interface, state model for (identityKey, origin, appSession) |
 | `pkg/services` | Registry implementation (in-memory for v1), pairing & edge token management |
-| `pkg/interfaces/http` | `/edge/ws` (upgrade, first-message auth, heartbeat), `/edge/pair` |
+| `pkg/interfaces/http` | `/edge/ws` (upgrade, first-message auth, heartbeat), `/edge/pair`, `/edge/unpair` |
 | `pkg/internal/mcpsrv` | Custom `mcp.Transport` for the envelope, per-user server construction, server-resolution extension |
 
 The server-side WebSocket library is [coder/websocket](https://github.com/coder/websocket) (context-based API, `net/http` integration, actively maintained). UUIDs use the existing `google/uuid` dependency.

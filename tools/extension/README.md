@@ -26,7 +26,7 @@ protocol design; this extension implements the **pairing + `type: static`** MVP 
   server behind it — see [Native WebMCP pages](#native-webmcp-pages) below.
 - **popup/** lets you set the edge URL, exchange a pairing code for an edge token
   (`POST {edge origin}/edge/pair`), see the connection status and bridged tab origins, and log out
-  (discards the stored edge token).
+  (discards the stored edge token and revokes it with `POST {edge origin}/edge/unpair`).
 
 ## Build
 
@@ -55,7 +55,9 @@ pnpm dev         # vite watch build (no auto-reload; reload the unpacked extensi
    the pairing code, and submit. The popup exchanges the code for an edge token and stores it in
    `chrome.storage.local`.
 4. Once paired, open a tab on one of the origins the server allows and keep it open — the
-   extension bridges it automatically. "Log out" in the popup discards the stored token.
+   extension bridges it automatically. "Log out" in the popup drops the
+   connection, discards the stored token, and revokes it on the gateway. If the gateway cannot be
+   reached, the popup says so (the token expires after 30 days without use).
 
 ## Native WebMCP pages
 

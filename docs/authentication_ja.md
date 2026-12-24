@@ -48,6 +48,8 @@ OpenAPI / Swagger バックエンドには届きません。呼び出し元の�
 | `googleServiceAccount` | サービスアカウント（または Application Default Credentials）で Google の API を呼ぶ |
 | `forwardCallerToken` | MCP の `http` バックエンドが単純な Bearer 認証で OAuth を広告せず、呼び出し元自身のトークンを渡したい |
 
+どの設定でも、資格情報は設定したバックエンドのホスト（とポート）にだけ送ります。対象は OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの Agent Card の取得先（`url`）と、`message/send` の送信先（Agent Card が宣言したエンドポイント）です。バックエンドが別のホストへリダイレクトした場合、そのリクエストからは `Authorization`、`authValue` のヘッダー、`headers` のヘッダーを外します。設定が `https` のときは、同じホストへの平文の `http` にも送りません。A2A エージェントの `message/send` の送信先は Agent Card が決めます。Card を配信するホストを信頼できるエージェントだけを設定してください。
+
 ### 静的ヘッダー（`authValue`）
 
 バックエンドへのすべてのリクエストに、固定のヘッダーを付けます。
@@ -203,6 +205,36 @@ mcpServers:
 ADC は設定ロード時ではなく最初のリクエストで遅延して解決します（起動時にメタデータサーバーやネットワークへは接続しません）。資格情報が見つからない場合はリクエストのエラーになります。
 
 トークンは設定したバックエンドのホスト（`baseURL`、`http` トランスポートでは `url`。`prompts.url` も対象）にだけ、かつ `https` でのみ送ります（平文の `http` は loopback アドレスのみ許可。loopback 以外の `http://` URL は設定エラー）。リダイレクト先など他のホストへのリクエストは `Authorization` ヘッダーを付けずに転送します。
+
+## Web ページからの要求
+
+`/mcp/<name>` は、既定では Bearer トークンがあることしか確かめません。そのトークンを誰も検証しないサーバーでは、利用者のブラウザが開いた任意のサイトが、適当なトークンを付けるだけで、運用者の資格情報を使うツールを呼べてしまいます。そのため、次のサーバーでは、Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否します。
+
+- MCP の `stdio` バックエンド
+- MCP の `http` バックエンドと A2A エージェントで、`oauth2`（MCP の自動検出を含む）・`tokenExchange`・`forwardCallerToken` のどれも無いもの
+- OpenAPI / Swagger で、`authValue`・`googleServiceAccount`・`headers` のどれかがあるもの
+- `oauth2` も `tokenExchange` も無い A2A エージェントを、`agents` でぶら下げたサーバー
+- static ペアリングの `reverse` サーバーと、identity が `source: header` で `hash` を付けない `reverse` サーバー（ヘッダーの値をページが推測して付けられるため）
+
+`GET /mcp/list?tools=true` も、運用者の資格情報でバックエンドへ問い合わせるので同じく拒否します（`server` で上記以外のサーバーを指定した場合を除く）。DNS rebinding を使うページの `GET` には `Origin` が付かないので、ループバックアドレスで受けた要求は、`Host` が `localhost` かループバックアドレスでなければ `403` にします。社内網のアドレスで待ち受けるゲートウェイでは、この方法で一覧（名前と説明）を読むページを防げません。前段のリバースプロキシで `Host` を制限するか、`authz` を有効にしてください。
+
+`auth.jwt` でトークンを検証するサーバーは対象外です。`Origin` を送らないクライアント（Claude Code などの MCP クライアントや CLI）と、ブラウザ拡張の要求も拒否しません。
+
+OAuth 2.1 を自動検出する MCP の `http` バックエンドは、検出が済むまで（ログインを処理していない Pod と、再起動の後を含む）対象になります。トークンの無い要求には従来どおり `401` を返すので、ブラウザのクライアントからログインを始められます。ログイン後に `403` を受けるのを避けるには、ページの Origin を許可してください。
+
+`forwardCallerToken`・`oauth2`・`tokenExchange` と一緒に `headers` へ固定の API キーを書いたサーバーも、呼び出し元のトークンを上流が確かめる前提なので拒否しません。上流が API キーだけで要求を受け付けるなら、Web ページからもツールを呼べます。`auth.jwt` でトークンを検証してください。
+
+認証の設定が無い OpenAPI / Swagger のサーバーは、呼び出し元のトークンを上流へ渡すので拒否しません。上流が認証を求めない API（社内網からだけ届く API など）の場合、Web ページからもツールを呼べます。`auth.jwt` でトークンを検証してください。
+
+ブラウザで動く自前のクライアントから呼ぶ場合は、`auth.jwt` を設定するか、そのページの Origin を許可します。
+
+```yaml
+gateway:
+  allowedOrigins:
+    - https://chat.example.com
+```
+
+`"*"` を指定すると、すべての Origin を許可します。ゲートウェイへ届くブラウザで開いたどのサイトからもツールを呼べるようになるので、通常は使わないでください。
 
 ## クライアントの JWT をゲートウェイで検証する（`auth.jwt`）
 

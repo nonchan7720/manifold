@@ -378,7 +378,13 @@ func (s *MCPServer) refreshLoop(ctx context.Context, name string, interval time.
 			return
 		case <-ticker.C:
 			// 取得・パースに失敗しても既存のツール定義は残したまま次回に持ち越す。
-			changed, err := s.refreshServer(ctx, name)
+			// このゴルーチンは HTTP ハンドラの外で動く。取得した spec の処理で panic しても
+			// プロセスを落とさず、失敗として次回に持ち越す。
+			var changed bool
+			err := recoverToError(ctx, "spec refresh", func() (err error) {
+				changed, err = s.refreshServer(ctx, name)
+				return err
+			})
 			switch {
 			case errors.Is(err, errBaseURLUnresolved):
 				slog.ErrorContext(ctx, "spec refresh rejected; keeping the previous spec and tools",

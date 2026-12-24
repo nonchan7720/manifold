@@ -395,11 +395,19 @@ func TestAuthzMiddleware_ToolsList_MissingIdentityHeader_DeniesWithoutCallingDec
 // --- other methods pass through ---
 
 func TestAuthzMiddleware_OtherMethod_PassesThrough(t *testing.T) {
+	// tools / prompts / resources 以外のメソッドは、識別ヘッダーが無くても判定せずに通す。
+	// resources/* は判定の対象（authz_resources_test.go）。
 	d := &fakeDecider{}
-	session := newAuthzTestServer(t, newBillingServer(t), d, http.Header{})
+	want := &mcp.CompleteResult{}
+	handler := NewAuthzMiddleware("billing-svc", "billing", d, testAuthzHeaders(), nil)(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) { return want, nil },
+	)
 
-	_, err := session.ListResources(t.Context(), nil)
-	require.NoError(t, err)
+	for _, method := range []string{"completion/complete", "logging/setLevel", "initialize"} {
+		res, err := handler(t.Context(), method, &mcp.CompleteRequest{})
+		require.NoError(t, err, method)
+		require.Same(t, want, res, method)
+	}
 	require.Equal(t, 0, d.allowCallCount())
 	require.Equal(t, 0, d.allowedToolsCallCount())
 }
@@ -467,6 +475,7 @@ func TestAuthzMiddleware_ToolsList_BypassHeaderTrue_ReturnsUnfilteredListWithout
 	require.NoError(t, err)
 	require.Len(t, result.Tools, 2)
 	require.Equal(t, 0, d.allowedToolsCallCount())
+	require.Equal(t, "private", result.CacheScope, "other users must not get the unfiltered list")
 }
 
 func TestAuthzMiddleware_ToolCall_BypassHeaderTrue_LogsBypassDecision(t *testing.T) {

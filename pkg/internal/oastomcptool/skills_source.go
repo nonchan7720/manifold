@@ -121,10 +121,6 @@ func (s *SpecSource) skillRefClient(target string) *http.Client {
 	return c
 }
 
-func sameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
-}
-
 // fetchLimited は c で target を GET し、limit バイトまでを読む。超えるなら errRefTooLarge。
 func fetchLimited(ctx context.Context, c *http.Client, target string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

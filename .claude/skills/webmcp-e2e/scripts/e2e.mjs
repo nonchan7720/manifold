@@ -46,6 +46,19 @@ async function issuePairingCode() {
   return match[1];
 }
 
+// Authenticates with token the way the extension does, and returns the close code.
+async function closeCodeForToken(token) {
+  const ws = new WebSocket(EDGE_WS_URL);
+  return new Promise((resolve) => {
+    ws.onopen = () => ws.send(JSON.stringify({ v: 1, type: "auth", token }));
+    ws.onmessage = (event) => {
+      ws.close();
+      resolve(`accepted: ${event.data}`);
+    };
+    ws.onclose = (event) => resolve(event.code);
+  });
+}
+
 async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -184,6 +197,33 @@ async function main() {
     }
     assertExpected(!threw, "increment_counter after tab close should return isError, not throw");
   }
+
+  // --- Step: log out while a tab is connected ---
+  const demoPage2 = await context.newPage();
+  await demoPage2.goto(DEMO_URL);
+  // The last known tools stay listed without a tab, so call one to see whether it is reachable.
+  async function callEcho() {
+    const client = await newMcpClient();
+    const result = await client.callTool({ name: "echo", arguments: { message: "still there?" } });
+    await client.close();
+    return result;
+  }
+  for (let i = 0; i < 10 && (await callEcho()).isError; i++) await sleep(1000);
+  assertExpected(!(await callEcho()).isError, "the reopened tab should be connected");
+  const { edgeToken } = await popup.evaluate(() => chrome.storage.local.get("edgeToken"));
+
+  await popup.click("#logout-button");
+  await sleep(1000);
+  const logoutError = await popup.textContent("#error");
+  assertExpected(!logoutError, `logging out should revoke the token, got: ${logoutError}`);
+  const echoAfterLogout = await callEcho();
+  log("echo after logout:", JSON.stringify(echoAfterLogout));
+  results.echoAfterLogout = echoAfterLogout;
+  assertExpected(echoAfterLogout.isError, "logging out should disconnect the tab");
+  const closeCode = await closeCodeForToken(edgeToken);
+  log("close code for the logged-out token:", closeCode);
+  results.closeCodeAfterLogout = closeCode;
+  assertExpected(closeCode === 4401, `the old token should be rejected with 4401, got: ${closeCode}`);
 
   await popup.screenshot({ path: path.join(SHOT_DIR, "06-popup-final.png") });
 

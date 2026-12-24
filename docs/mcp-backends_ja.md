@@ -36,7 +36,7 @@ sqlite:
 
 ## MCP Apps（`apps`）
 
-MCP バックエンド（`http` / `stdio`）は [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) を提供できます。ツールの `_meta.ui.resourceUri` に `ui://` リソース（`text/html;profile=mcp-app`）を指定し、ホストがそれを描画する仕組みです。Manifold は `resources/list`・`resources/templates/list`・`resources/read` をバックエンドへ転送し、これらのエンドポイントで `resources` capability を広告します。
+MCP バックエンド（`http` / `stdio`）は [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps) を提供できます。ツールの `_meta.ui.resourceUri` に `ui://` リソース（`text/html;profile=mcp-app`）を指定し、ホストがそれを描画する仕組みです。Manifold は `resources/list`・`resources/templates/list`・`resources/read` をバックエンドへ転送し、これらのエンドポイントで `resources` capability を広告します。 [認可](authorization_ja.md)を有効にしている場合、リソースもポリシーで判定します。ホストが UI を描画できるよう、`<server>/resource:ui://**` を許可してください。
 
 呼び出し元が MCP Apps に対応しているかで返す内容が変わります。
 
@@ -56,7 +56,7 @@ mcpServers:
 
 バックエンドに対しては、`http` バックエンドには呼び出し元を対応とみなしたときだけ（`initialize` で）MCP Apps 対応を伝えます。`stdio` バックエンドは全呼び出し元で1セッションを共有するため常に伝え、非対応の呼び出し元には Manifold が UI を取り除きます。そうした呼び出し元のために、UI 付きのツールもテキストの内容を返すようにしてください。
 
-リソースはツールの認可・`tools.include` / `exclude` の対象外で、エンドポイントの認証のみが掛かります。
+リソースは `tools.include` / `exclude` の対象外です。掛かるのはエンドポイントの認証と、有効にしている場合は[認可](authorization_ja.md)です。
 
 ## Skills over MCP（`skill://`）
 

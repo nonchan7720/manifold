@@ -3,6 +3,7 @@ package guardrail
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,8 +19,10 @@ import (
 // APIPath は Generic Guardrail API のエンドポイントのパス。
 const APIPath = "/beta/litellm_basic_guardrail_api"
 
-// maxRequestSize は BedrockHandler が受け付けるリクエストの最大バイト数。
-const maxRequestSize = 16 << 20
+// DefaultBedrockMaxRequestBytes は BedrockHandler が受け付けるリクエストの最大バイト数の
+// 既定値。ファイルは検査しないが、本文には含まれるので、guardrail.files.maxBytes の既定
+// （100MiB。base64 で約 134MiB）とテキストが収まる大きさにしている。
+const DefaultBedrockMaxRequestBytes = 160 << 20
 
 // bedrockApplyConcurrency は1リクエストの texts を並行して ApplyGuardrail する数。
 const bedrockApplyConcurrency = 4
@@ -42,15 +45,20 @@ type BedrockApplier interface {
 // （BLOCKED のポリシーがある）なら全体を BLOCKED、書き換えがあれば
 // GUARDRAIL_INTERVENED、どれも変更が無ければ NONE を返す。
 type BedrockHandler struct {
-	client  BedrockApplier
-	id      string
-	version string
+	client          BedrockApplier
+	id              string
+	version         string
+	maxRequestBytes int64
 }
 
 // NewBedrockHandler は guardrail id / version の Bedrock Guardrail を使う
-// BedrockHandler を返す。
-func NewBedrockHandler(client BedrockApplier, id, version string) *BedrockHandler {
-	return &BedrockHandler{client: client, id: id, version: version}
+// BedrockHandler を返す。maxRequestBytes を超えるリクエストは 413 で断る。
+func NewBedrockHandler(
+	client BedrockApplier, id, version string, maxRequestBytes int64,
+) *BedrockHandler {
+	return &BedrockHandler{
+		client: client, id: id, version: version, maxRequestBytes: maxRequestBytes,
+	}
 }
 
 func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,10 +67,8 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req apiRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestSize)).
-		Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	req, ok := h.readRequest(w, r)
+	if !ok {
 		return
 	}
 	res, err := h.apply(r.Context(), req)
@@ -75,6 +81,24 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
+// readRequest はリクエストの本文を読む。読めなければ、エラーの応答を書いて false を返す。
+func (h *BedrockHandler) readRequest(
+	w http.ResponseWriter, r *http.Request,
+) (req bedrockRequest, ok bool) {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.maxRequestBytes)).Decode(&req)
+	if err == nil {
+		return req, true
+	}
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return req, false
+	}
+	slog.WarnContext(r.Context(), "bedrock guardrail refused a request over the size limit",
+		slog.Int64("limit", h.maxRequestBytes))
+	writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+	return req, false
+}
+
 // bedrockTextResult は texts の1件を ApplyGuardrail した結果。
 type bedrockTextResult struct {
 	intervened bool
@@ -83,7 +107,14 @@ type bedrockTextResult struct {
 	text       string
 }
 
-func (h *BedrockHandler) apply(ctx context.Context, req apiRequest) (apiResponse, error) {
+// bedrockRequest は、リクエストのうち ApplyGuardrail に使うフィールド。検査しないファイルは
+// 読み捨てる。残すと、Bedrock の応答を待つ間、大きな base64 がメモリに残る。
+type bedrockRequest struct {
+	Texts     []string  `json:"texts"`
+	InputType InputType `json:"input_type"`
+}
+
+func (h *BedrockHandler) apply(ctx context.Context, req bedrockRequest) (apiResponse, error) {
 	source := types.GuardrailContentSourceInput
 	if req.InputType == InputTypeResponse {
 		source = types.GuardrailContentSourceOutput

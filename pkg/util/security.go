@@ -3,7 +3,6 @@ package util
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net/url"
 	"strings"
 )
 
@@ -18,7 +17,8 @@ func SanitizeLog(s string) string {
 const redactedValue = "REDACTED"
 
 // sensitiveQueryParams はログに残してはいけないクエリパラメータ名（小文字）。
-// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報を含む。
+// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報と、署名付き URL
+// （S3・GCS・CloudFront・Azure Blob）の署名を含む。key は Google の API などの API キー。
 var sensitiveQueryParams = map[string]struct{}{
 	"code":             {},
 	"state":            {},
@@ -34,27 +34,37 @@ var sensitiveQueryParams = map[string]struct{}{
 	"device_code":      {},
 	"user_code":        {},
 	"password":         {},
-	"api_key":          {},
+	"key":              {},
+
+	"x-amz-signature":      {},
+	"x-amz-credential":     {},
+	"x-amz-security-token": {},
+	"x-goog-signature":     {},
+	"x-goog-credential":    {},
+	"signature":            {},
+	"sig":                  {},
+}
+
+// isSensitiveQueryParam は、クエリパラメータ name の値をマスクするかを返す。API キーの表記は
+// API ごとに違うので（api_key、apikey、X-Api-Key など）、区切りを無視して末尾で判定する。
+func isSensitiveQueryParam(name string) bool {
+	name = strings.ToLower(name)
+	if _, ok := sensitiveQueryParams[name]; ok {
+		return true
+	}
+	return strings.HasSuffix(strings.NewReplacer("-", "", "_", "").Replace(name), "apikey")
 }
 
 // RedactRequestURI は RequestURI のクエリ文字列のうち機密パラメータの値を
-// マスクした文字列を返す。パスやその他のパラメータはそのまま残す。
-// クエリが解析できない場合はクエリ全体をマスクする。
+// マスクした文字列を返す。パスやその他のパラメータはそのまま残す（値が絶対 URL なら、
+// その中の機密値もマスクする）。クエリが解析できない場合はクエリ全体をマスクする。
 func RedactRequestURI(requestURI string) string {
 	path, rawQuery, found := strings.Cut(requestURI, "?")
 	if !found || rawQuery == "" {
 		return SanitizeLog(requestURI)
 	}
-	values, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return SanitizeLog(path) + "?" + redactedValue
-	}
-	for k := range values {
-		if _, ok := sensitiveQueryParams[strings.ToLower(k)]; ok {
-			values[k] = []string{redactedValue}
-		}
-	}
-	return SanitizeLog(path + "?" + values.Encode())
+	redacted, _ := redactQuery(rawQuery, 0)
+	return SanitizeLog(path + "?" + redacted)
 }
 
 // Fingerprint は機密値そのものを記録せずにログ上で相関を取るための識別子を返す。

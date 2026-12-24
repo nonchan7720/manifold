@@ -149,7 +149,8 @@ sequenceDiagram
 - `create_pairing_code` は各 reverse サーバーの組み込みツール。呼ばれた時点の**そのサーバーのプロファイル**で identityKey を導出してコードに紐づける
 - edge token は複数のバインディング **(プロファイル, 値)** を保持できる。同じプロファイルを参照するサーバー同士はペアリング 1 回で済む
 - 別プロファイルのサーバーを初めて使うときは、未ペアリングエラーの導線で追加ペアリングが走る
-- edge token: 長命・sliding TTL・拡張からのログアウトおよびサーバー側で失効可能。既存の store（Redis / SQLite）で管理
+- edge token: 長命・sliding TTL。既存の store（Redis / SQLite）で管理
+- edge token の失効: 拡張でログアウトすると、保存した token を消して接続を切り、`POST /edge/unpair {token}` で token を失効させる（token を持っていることを権限とみなし、知らない token にも `204` を返す）。接続中の token は 1 分ごとに確かめ直し、失効していれば close(4401) で切る。運用者がストアのキーを消した場合も同じ。すべての token を失効させるには、1.32.x 以前の Pod が無いことを確かめ、`edge:token:` で始まるキー、`sha256/edge:token:` で始まるキーの順に消す（前者を残すと、次の認証で後者へ引き継がれて生き返る）。キーから利用者は特定できない
 - コード: 短命（5 分）・一回限り・レート制限付き
 
 #### type: static（単一ユーザー）
@@ -330,7 +331,11 @@ mcpServer:
 | 呼び出しタイムアウト | ツールエラー（`callTimeout`、既定 60s） |
 | 呼び出し中のタブクローズ / 世代交代 | ツールエラー（接続喪失） |
 | config に無い origin の `app.up` | WS 上で `error` フレームを返し無視。接続は維持 |
-| edge token 認証失敗 | WS close(4401) |
+| edge token 認証失敗、接続中の失効 | WS close(4401)。拡張は再接続しない |
+| 認証時のストア障害 | WS close(1013)。拡張は間隔を空けて再接続する。接続中の確かめ直しで起きた場合は、接続を維持して次の回に確かめ直す |
+| 認証済みの接続から 16MiB を超えるフレーム（認証前は 32KiB） | WS close(1009)。その接続のすべてのタブが切れる |
+| 1 接続のタブが 256 を超える、または `appSession` が 256 バイトを超える `app.up` | WS で `error` フレームを返し無視。接続は維持 |
+| 読み取り待ちのフレームが 1 接続で 32MiB（または 1 タブで 32 件）を超える | 超えたフレームを捨てて警告ログに記録。応答を失った呼び出しは `callTimeout` で失敗する |
 
 タブ未接続・未ペアリングの文言は、エージェントがそのままユーザーへの案内に使える形にする。
 
@@ -338,10 +343,10 @@ mcpServer:
 
 - **origin 許可リスト**: config に宣言された origin のみブリッジ対象。拡張・サーバー双方で検証する
 - **ユーザー分離**: レジストリの検索キーは常に identityKey を含む。他ユーザーの接続へ到達する経路を持たない
-- **トークンの扱い**: edge token はクエリ文字列に載せず first-message で送る。`hash: true` の生値は保存しない。edge token・ペアリングコードは既存 store で管理し失効可能
+- **トークンの扱い**: edge token はクエリ文字列に載せず first-message で送る。`hash: true` の生値は保存しない。edge token・ペアリングコードは既存 store で管理し失効可能。ストアのキーには値そのものを含めず、SHA-256 にして使う
 - **ページへの非透過**: エージェントのクレデンシャルをページへ転送しない。ページのツールはページ自身のセッション（cookie 等）で動作する
 - **レート制限・サイズ制限**: ペアリングコード交換の試行、WS フレームサイズ、接続あたりのメッセージレートに上限を設ける
-- **Web ページからの要求の拒否**: `/edge/ws` と `/edge/pair` は拡張専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアントや CLI）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
+- **Web ページからの要求の拒否**: `/edge/ws`・`/edge/pair`・`/edge/unpair` は拡張専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアントや CLI）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
 
 ## v1 のスコープ外
 
@@ -364,7 +369,7 @@ mcpServer:
 | `pkg/config` | `transport: reverse`、`identities` プロファイル、バリデーション |
 | `pkg/domain` | EdgeRegistry インターフェース、(identityKey, origin, appSession) の状態モデル |
 | `pkg/services` | レジストリ実装（v1 インメモリ）、ペアリング・edge token 管理 |
-| `pkg/interfaces/http` | `/edge/ws`（upgrade、first-message auth、heartbeat）、`/edge/pair` |
+| `pkg/interfaces/http` | `/edge/ws`（upgrade、first-message auth、heartbeat）、`/edge/pair`、`/edge/unpair` |
 | `pkg/internal/mcpsrv` | envelope 用カスタム `mcp.Transport`、per-user サーバー構築、サーバー解決関数の拡張 |
 
 WebSocket ライブラリはサーバー側に [coder/websocket](https://github.com/coder/websocket) を採用する（context ベースの API、`net/http` 統合、メンテ活発）。UUID は既存依存の `google/uuid` を使う。

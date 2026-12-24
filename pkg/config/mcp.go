@@ -213,7 +213,7 @@ var errSpecBaseURLUnresolved = errors.New(
 )
 
 // validateLocalSpecBaseURL checks that a local spec file names an absolute
-// http(s) base URL (OpenAPI 3 servers[0].url, or Swagger 2 host), which is
+// http(s) base URL (the url of OpenAPI 3's first server, or Swagger 2 host), which is
 // what the gateway derives baseURL from when it is omitted. Remote specs
 // (http(s), configmap://) are not fetched during validation and an
 // unreadable or unparsable file is left to surface at startup, so both pass.
@@ -226,17 +226,20 @@ func validateLocalSpecBaseURL(spec string) error {
 	if err != nil {
 		return nil //nolint:nilerr // reported when the gateway loads the spec
 	}
+	type server struct {
+		URL string `yaml:"url"`
+	}
 	var doc struct {
-		Swagger string `yaml:"swagger"`
-		Host    string `yaml:"host"`
-		Servers []struct {
-			URL string `yaml:"url"`
-		} `yaml:"servers"`
+		Swagger string    `yaml:"swagger"`
+		Host    string    `yaml:"host"`
+		Servers []*server `yaml:"servers"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil //nolint:nilerr // reported when the gateway loads the spec
 	}
-	if len(doc.Servers) == 0 {
+	// Null entries are skipped, as oastomcptool.GetBaseUrlFromOpenAPI3 does.
+	i := slices.IndexFunc(doc.Servers, func(s *server) bool { return s != nil })
+	if i < 0 {
 		// host is Swagger 2's base URL; an OpenAPI 3 spec's is servers only
 		// (oastomcptool.GetBaseUrlFromOpenAPI3 ignores host).
 		if doc.Swagger != "" && doc.Host != "" {
@@ -244,11 +247,12 @@ func validateLocalSpecBaseURL(spec string) error {
 		}
 		return errSpecBaseURLUnresolved
 	}
-	if u, err := url.Parse(doc.Servers[0].URL); err == nil &&
+	serverURL := doc.Servers[i].URL
+	if u, err := url.Parse(serverURL); err == nil &&
 		(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (servers[0].url is %q)", errSpecBaseURLUnresolved, doc.Servers[0].URL)
+	return fmt.Errorf("%w (servers[%d].url is %q)", errSpecBaseURLUnresolved, i, serverURL)
 }
 
 // validateDerivableBaseURL checks that an omitted baseURL can be derived from
@@ -665,6 +669,37 @@ func (s *Server) RequiresCallerAuth() bool {
 func (s *Server) HasNonOAuth2BackendAuth() bool {
 	return s.AuthValue != nil || s.TokenExchange != nil || s.GoogleServiceAccount != nil ||
 		s.ForwardCallerToken || s.HasStaticAuthorizationHeader()
+}
+
+// AcceptsUnverifiedCaller は、有効なトークンを持たない呼び出し元でも、運用者の資格情報や権限で
+// 上流を使えるかを返す。/mcp/{server} は Bearer トークンがあることしか確かめないので、トークンを
+// ゲートウェイで検証せず（auth.jwt）、上流へも渡さないサーバーでは、呼び出し元を誰も確かめない。
+//
+// OpenAPI モードは、ほかの設定が無ければ呼び出し元のトークンを上流へ渡すが、headers に固定の
+// API キーがあると、上流がそれだけで受け付け得るので真を返す。認証を求めない上流も同じだが、
+// トークンを検証する上流と設定からは見分けられないので、偽を返す（docs/authentication_ja.md）。
+// oauth2 は実行時に後付けされうるので、結果は呼び出し時点の値を反映する。
+func (s *Server) AcceptsUnverifiedCaller() bool {
+	if s.Auth != nil && s.Auth.JWT != nil {
+		return false
+	}
+	// stdio のバックエンドは、oauth2 などを設定しても呼び出し元のトークンを受け取らない。
+	if s.IsMCPBackend() && s.Transport == MCPTransportStdio {
+		return true
+	}
+	// ぶら下げたエージェントは、サーバー自身とは別の資格情報で呼ぶ。
+	for _, agent := range s.Agents {
+		if agent.OAuth2 == nil && agent.TokenExchange == nil {
+			return true
+		}
+	}
+	if s.ForwardCallerToken || s.TokenExchange != nil || s.EffectiveOAuth2() != nil {
+		return false
+	}
+	if s.IsOpenAPI() {
+		return s.AuthValue != nil || s.GoogleServiceAccount != nil || len(s.ExtraHeaders) > 0
+	}
+	return true
 }
 
 // HasStaticAuthorizationHeader は headers に Authorization が設定されているかを返す。

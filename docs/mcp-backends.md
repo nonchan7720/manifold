@@ -36,7 +36,7 @@ One request to a backend (`tools/call`, `tools/list`, and so on) is bounded by `
 
 ## MCP Apps (`apps`)
 
-An MCP backend (`http` / `stdio`) can serve [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): tools carrying `_meta.ui.resourceUri`, whose `ui://` resource (`text/html;profile=mcp-app`) the host renders. Manifold forwards `resources/list`, `resources/templates/list` and `resources/read` to the backend, and advertises the `resources` capability on these endpoints.
+An MCP backend (`http` / `stdio`) can serve [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): tools carrying `_meta.ui.resourceUri`, whose `ui://` resource (`text/html;profile=mcp-app`) the host renders. Manifold forwards `resources/list`, `resources/templates/list` and `resources/read` to the backend, and advertises the `resources` capability on these endpoints. With [authorization](authorization.md) enabled, resources are decided by the policy too: grant `<server>/resource:ui://**` so the host can render the UI.
 
 Whether a caller supports MCP Apps decides what it gets:
 
@@ -56,7 +56,7 @@ mcpServers:
 
 Toward the backend, an `http` backend is told the caller supports MCP Apps (in its `initialize`) only when Manifold treats the caller as supporting them. A `stdio` backend shares one session between every caller, so it is always told so; Manifold strips the UI for callers that don't support it. Tools with a UI should still return text content, for those callers.
 
-Resources are not subject to tool authorization or `tools.include` / `exclude`; only the endpoint's authentication applies.
+Resources are not subject to `tools.include` / `exclude`; the endpoint's authentication applies, and so does [authorization](authorization.md) when it is enabled.
 
 ## Skills over MCP (`skill://`)
 

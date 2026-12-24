@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/memory"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/stretchr/testify/require"
@@ -284,7 +286,7 @@ func connectFakeTabToSession(t *testing.T, sess *edgeConnSession, origin, appSes
 	pageTransport := &mcpsrv.EdgeTransport{
 		Origin:     origin,
 		AppSession: appSession,
-		Sender:     &pushFrameSender{to: toGateway},
+		Sender:     &pushFrameSender{to: toGateway.ch},
 		Incoming:   toPage,
 	}
 	_, err := page.Connect(t.Context(), pageTransport, nil)
@@ -303,7 +305,7 @@ func TestEdgeWSHandler_AppUp_MultipleIdentityKeys_BindsEachKey(t *testing.T) {
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 
@@ -329,7 +331,7 @@ func TestEdgeWSHandler_AppDown_MultipleIdentityKeys_UnbindsAllKeys(t *testing.T)
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -361,7 +363,7 @@ func TestEdgeWSHandler_Disconnect_MultipleIdentityKeys_UnbindsAllKeys(t *testing
 		connID:       "conn-1",
 		identityKeys: authedKeys,
 		gateway:      handler.gateway,
-		channels:     map[string]chan json.RawMessage{},
+		channels:     map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -391,7 +393,7 @@ func TestEdgeWSHandler_ZeroBindingToken_Closed4401(t *testing.T) {
 	// exercise the defensive rejection path.
 	require.NoError(t, storeClient.Set(
 		t.Context(),
-		"edge:token:zero-binding",
+		store.SecretKey("edge:token:", "zero-binding"),
 		[]byte(`{"identityKeys":[],"revoked":false}`),
 		time.Hour,
 	))
@@ -416,9 +418,9 @@ func TestEdgeWSHandler_ZeroBindingToken_Closed4401(t *testing.T) {
 
 func TestEdgeConnSession_CloseAllChannels_ClosesAndClearsEveryEntry(t *testing.T) {
 	sess := &edgeConnSession{
-		channels: map[string]chan json.RawMessage{
-			"a": make(chan json.RawMessage, 1),
-			"b": make(chan json.RawMessage, 1),
+		channels: map[string]*edgeTabChannel{
+			"a": {ch: make(chan json.RawMessage, 1)},
+			"b": {ch: make(chan json.RawMessage, 1)},
 		},
 	}
 	sess.closeAllChannels()
@@ -428,11 +430,11 @@ func TestEdgeConnSession_CloseAllChannels_ClosesAndClearsEveryEntry(t *testing.T
 func TestEdgeConnSession_RouteMCPFrame_DropsWhenChannelFull(t *testing.T) {
 	// Sending must never block the read loop that drives every dispatch; a
 	// full buffer drops the frame instead.
-	sess := &edgeConnSession{channels: map[string]chan json.RawMessage{}}
+	sess := &edgeConnSession{channels: map[string]*edgeTabChannel{}}
 	key := bindingChanKey("https://app1.example.com", "session-1")
 	ch := make(chan json.RawMessage, 1)
 	ch <- json.RawMessage(`{"already":"buffered"}`)
-	sess.channels[key] = ch
+	sess.channels[key] = &edgeTabChannel{ch: ch}
 
 	require.NotPanics(t, func() {
 		sess.routeMCPFrame(mcpsrv.EdgeEnvelope{
@@ -495,4 +497,83 @@ func TestEdgeWSHandler_ExtensionOrigin_Accepted(t *testing.T) {
 	var ready mcpsrv.EdgeEnvelope
 	require.NoError(t, wsjson.Read(ctx, conn, &ready))
 	require.Equal(t, mcpsrv.EdgeFrameReady, ready.Type)
+}
+
+// ストアの障害を 4401 で返すと、拡張は token が無効だと判断して再接続をやめる。
+func TestEdgeWSHandler_StoreOutage_ClosesWithRetryableStatus(t *testing.T) {
+	storeClient, err := memory.NewClient(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storeClient.Close() })
+	pairing := edgeservices.NewPairingService(&failingGetStore{
+		Client: storeClient, keyPrefix: "sha256/edge:token:", err: errors.New("store down"),
+	})
+	edgeCfg := staticEdgeConfigForWS().WithDefaults()
+	gateway := mcpsrv.NewReverseGateway(
+		edgeservices.NewInMemoryRegistry(), pairing, edgeCfg, staticReverseServersForWS(),
+	)
+	server := httptest.NewServer(NewEdgeWSHandler(edgeCfg, pairing, gateway))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAuth, Token: "some-token",
+	}))
+
+	_, _, err = conn.Read(ctx)
+	require.Equal(t, websocket.StatusTryAgainLater, websocket.CloseStatus(err))
+}
+
+// 接続中に token が失効したら接続を閉じる。ストアの障害では切らない。
+func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		authErr   error
+		elapsed   time.Duration
+		wantClose bool
+	}{
+		{"revoked", edgeservices.ErrInvalidToken, edgeReauthInterval, true},
+		{"unpaired", edgeservices.ErrNotPaired, edgeReauthInterval, true},
+		{"store outage", errors.New("store down"), edgeReauthInterval, false},
+		{"still valid", nil, edgeReauthInterval, false},
+		{"checked recently", edgeservices.ErrInvalidToken, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, _ := newTestEdgeWSHandler(t, staticEdgeConfigForWS())
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer conn.CloseNow() //nolint: errcheck
+					session := newEdgeConnSession("conn", conn, nil, handler.gateway)
+					session.reauthenticate = func(context.Context) error { return tt.authErr }
+					session.authenticatedAt = time.Now().Add(-tt.elapsed)
+					session.run(r.Context())
+				}),
+			)
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+			require.NoError(t, err)
+			defer conn.CloseNow()
+
+			require.NoError(t, wsjson.Write(
+				ctx, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing},
+			))
+			var frame mcpsrv.EdgeEnvelope
+			err = wsjson.Read(ctx, conn, &frame)
+			if tt.wantClose {
+				require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, mcpsrv.EdgeFramePong, frame.Type)
+		})
+	}
 }

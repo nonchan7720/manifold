@@ -154,6 +154,18 @@ func TestGetBaseUrlFromOpenAPI3_NoServers(t *testing.T) {
 	require.Equal(t, "https://example.com", got)
 }
 
+// null の server は読み飛ばして、残りの server を使う。
+func TestGetBaseUrlFromOpenAPI3_NullServer_IsSkipped(t *testing.T) {
+	const specPath = "https://docs.example.com/openapi.json"
+	spec := &openapi3.T{Servers: openapi3.Servers{nil, {URL: "https://api.example.com/v2"}}}
+	require.Equal(t, "https://api.example.com/v2",
+		GetBaseUrlFromOpenAPI3(t.Context(), spec, specPath))
+
+	spec = &openapi3.T{Servers: openapi3.Servers{nil}}
+	require.Equal(t, "https://docs.example.com",
+		GetBaseUrlFromOpenAPI3(t.Context(), spec, specPath))
+}
+
 func TestGetBaseUrlFromOpenAPI3_NoServersNoPath(t *testing.T) {
 	spec := &openapi3.T{}
 	got := GetBaseUrlFromOpenAPI3(t.Context(), spec, "")

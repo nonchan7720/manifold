@@ -94,6 +94,18 @@ prompts にはツールの使い方の指示が含まれうるため、ツール
 - 同じ名前のツールと区別できるよう、prompt 名には `prompt:` を付けて渡します（prompt `summarize_pet` は `prompt:summarize_pet` として判定されます）。`:` は MCP がツール名に推奨する文字に含まれないため、ツール名と衝突しにくくなっています。
 - ポリシーでは、`<server>/prompt:<name>` のルールで prompt を許可します（例: `petstore` の全 prompt なら `petstore/prompt:*`）。
 
+MCP バックエンドのリソースも、同じ 2 つの判定に掛けます。Manifold は `resources/*` を URI を問わずバックエンドへ転送するため、判定しないと、ツールを 1 つも許可されていない利用者がバックエンドのリソース（ファイルやデータベースの行など）を読めてしまいます。
+
+- `resources/read` は、URI を `tool` として `decisionPath.call` へ問い合わせます。
+- `resources/list` は各リソースの URI を、`resources/templates/list` は各テンプレートの URI テンプレートを、`tools` の要素として `decisionPath.list` へ問い合わせます。
+- 名前には `resource:` を付けて渡します（`file:///reports/q1.csv` は `resource:file:///reports/q1.csv` として判定されます）。
+- ポリシーでは、`<server>/resource:<uri>` のルールで許可します。URI は `/` を含むので、[`examples/opa/`](../examples/opa/) のように `/` を区切りにした glob では、`*` ではなく `**` を使います（例: `petstore` の [MCP Apps](mcp-backends_ja.md#mcp-appsapps) の UI だけなら `petstore/resource:ui://**`、全リソースなら `petstore/resource:**`）。
+- `.` か `..` だけのセグメントを含む URI（`file:///public/../secrets/x` など。パーセントエンコードを含む）の `resources/read` は、ポリシーに問い合わせずに拒否します。`file:///public/**` のようなルールに一致したまま、許可の外を指せるためです。制御文字（パーセントエンコードを含む）や前後の空白を含む URI と、エンコードを重ねすぎて戻し切れない URI も同じです。
+- `/`・`\`・`;` か、エンコードの要らない文字（英数字と `-._~`）をパーセントエンコードした URI の `resources/read` は、それらを戻した URI でも問い合わせ、両方が許可された場合だけ通します。`file:///reports/private%2Fq1.csv` は、`resource:file:///reports/private/q1.csv` としても判定されます。`*` が `%2F` に一致したまま、許可していない階層のファイルを読めるためです。`\` はエンコードの有無によらず `/` に直すので、Windows のパスを含む URI（`file:///C:\reports\q1.csv`）を許可するルールは、`/` で書いた形（`file:///C:/reports/q1.csv`）にも一致させてください。`%20` など、ほかの文字のエンコードは戻さないので、拒否のルールを書くときは両方の表記を考慮してください。
+- `file:` の URI は、クエリとフラグメントを除いた形でも判定します。`file:///reports/*.csv` の許可で `file:///reports/salary.xlsx?.csv` を読めないようにするためです。`https:` など、ほかのスキームではクエリも含めて判定するので、**`*.csv` のような末尾のパターンでは絞り込めません**（`?.csv` を付ければ一致します）。`file:` でも、`%3F` と `%23` はファイル名の文字として扱うので、エンコードを戻してから URL を解析するバックエンドには同じ注意が要ります。階層で許可するか、URI をそのまま書いてください。
+- URI は、クエリも含めてそのままポリシーに渡します。署名付き URL など、秘匿値を含む URI を公開するバックエンドでは、OPA の decision log に残らないよう、`input` の名前を [decision log のマスク](https://www.openpolicyagent.org/docs/management-decision-logs#masking-sensitive-data)で伏せてください。Manifold のログでは、クエリとフラグメントを伏せます。
+- `resources/list` と `resources/templates/list` も同じ基準で絞ります。`resources/read` が拒否する URI は一覧に載せません。
+
 以下の例は、既定の `authz.input` のキー名を使っています。各キーは変更できます（[設定](#設定)の表を参照）。
 
 ```jsonc
@@ -118,6 +130,13 @@ prompts にはツールの使い方の指示が含まれうるため、ツール
 > - サーバー全体を許可するルール（`*` は `prompt:summarize_pet` にも一致するので、例えば `petstore/*`）や名前を見ないルール（「このグループは全部許可」など）は、そのサーバーの prompts も許可します。ツール名を列挙したルール（`petstore/getpetbyid`、`*/getpetbyid` など）はどの prompt も許可しないため、`<server>/prompt:<name>` のルールで許可するまで prompts は見えません。
 > - MCP バックエンドが prompts を広告するようになり、クライアントが `prompts/list` / `prompts/get` を呼ぶため、OPA への問い合わせが増えます（prompt を持たないバックエンドでは増えません）。
 > - prompt 名は `prompt:<name>` として `tool` / `tools[].name` に現れます。OPA の decision log にも同じ名前で記録されます。
+
+> **注意: 既存のポリシーとリソース**
+> 1.32.x 以前は、`resources/*` を判定せずに転送していました。今後は既存のポリシーがリソースも判定します。
+>
+> - 名前を見ないルール（「このグループは全部許可」など）は、リソースも許可します。`/` を区切りにした glob の `petstore/*` は、URI の `/` をまたげないので `file:///...` や `ui://...` を許可しませんが、**`/` を含まない URI（`memo:today`、`urn:isbn:...` など）は許可します**。リソースを見せたくない場合は、`resource:` で始まる名前を除くルールにしてください。ツール名を列挙したルールは、どのリソースも許可しません。許可されていないリソースは一覧に出ず、読めません。`<server>/resource:<uri>` のルールで許可します。
+> - [MCP Apps](mcp-backends_ja.md#mcp-appsapps) を使うバックエンドでは、ホストが `ui://` リソースを読めないと UI を描画できません。`<server>/resource:ui://**` を許可してください。
+> - 識別ヘッダーの無いリクエストは、ツールと同じく拒否します。
 
 OPA 側の `data` の形は Manifold が規定しません。ポリシー側で自由に構成できます。[`examples/opa/`](../examples/opa/) に動作する `policy.rego` と `data.json`（`data.policies[<group id>].tools` を `<server>/<tool>` の glob パターン一覧、`data.policies[<group id>].catalog` を真偽値とする例）があります。
 

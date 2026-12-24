@@ -300,30 +300,9 @@ func (c *MCPBackendClient) withStatelessSession(
 func (c *MCPBackendClient) ListTools(
 	ctx context.Context,
 	params *mcp.ListToolsParams,
-) (_ *mcp.ListToolsResult, rErr error) {
-	ctx = trace.StartSpan(ctx, "mcpsrv/MCPBackendClient/ListTools")
-	defer func() { trace.EndSpan(ctx, rErr) }()
-	ctx, cancel := c.withCallTimeout(ctx)
-	defer cancel()
-
-	if c.cfg.Transport == config.MCPTransportHTTP {
-		var res *mcp.ListToolsResult
-		err := c.withStatelessSession(ctx, func(session *mcp.ClientSession) (err error) {
-			res, err = session.ListTools(ctx, params)
-			return err
-		})
-		return res, err
-	}
-
-	session, err := c.ensureSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := session.ListTools(ctx, params)
-	if isDeadSessionError(err) {
-		c.invalidateSession(session)
-	}
-	return res, err
+) (*mcp.ListToolsResult, error) {
+	return callBackendWithCapability(c, ctx, "mcpsrv/MCPBackendClient/ListTools", params,
+		func(*mcp.ClientSession) bool { return true }, (*mcp.ClientSession).ListTools, nil, nil)
 }
 
 // CallTool はバックエンドへ tools/call をそのまま転送する。
@@ -457,23 +436,28 @@ func (c *MCPBackendClient) withSession(
 // で実行する。supported がセッションの capability を未広告と判定した場合は
 // call を呼ばずに unsupported と unsupportedErr をそのまま返し、広告していれば
 // call(session, ctx, params) の結果を返す。
+//
+// 結果は複製して返す。stdio のセッションは全呼び出し元で共有し、SDK はセッションごとに
+// 一覧などの結果をキャッシュして同じポインタを返すので、そのまま返すと、ミドルウェアが
+// 利用者ごとに書き換えた内容（authz の絞り込みなど）が別の利用者の結果に混ざる。スライスの
+// 要素（*mcp.Tool など）は共有したままなので、書き換えるときは要素を複製すること。
 func callBackendWithCapability[P, R any](
 	c *MCPBackendClient,
 	ctx context.Context,
 	spanName string,
 	params P,
 	supported func(*mcp.ClientSession) bool,
-	call func(*mcp.ClientSession, context.Context, P) (R, error),
-	unsupported R,
+	call func(*mcp.ClientSession, context.Context, P) (*R, error),
+	unsupported *R,
 	unsupportedErr error,
 	attrs ...attribute.KeyValue,
-) (_ R, rErr error) {
+) (_ *R, rErr error) {
 	ctx = trace.StartSpan(ctx, spanName, attrs...)
 	defer func() { trace.EndSpan(ctx, rErr) }()
 	ctx, cancel := c.withCallTimeout(ctx)
 	defer cancel()
 
-	var res R
+	var res *R
 	err := c.withSession(ctx, func(session *mcp.ClientSession) (err error) {
 		if !supported(session) {
 			res = unsupported
@@ -482,7 +466,11 @@ func callBackendWithCapability[P, R any](
 		res, err = call(session, ctx, params)
 		return err
 	})
-	return res, err
+	if err != nil || res == nil {
+		return nil, err
+	}
+	copied := *res
+	return &copied, nil
 }
 
 // backendSupportsResources は session のバックエンドが resources capability を
@@ -525,7 +513,7 @@ func (c *MCPBackendClient) ReadResource(
 	return callBackendWithCapability(c, ctx, "mcpsrv/MCPBackendClient/ReadResource", params,
 		backendSupportsResources, (*mcp.ClientSession).ReadResource,
 		nil, mcp.ResourceNotFoundError(params.URI),
-		attribute.String("resource-uri", params.URI))
+		attribute.String("resource-uri", resourceURIForLog(params.URI)))
 }
 
 // backendSupportsPrompts は session のバックエンドが prompts capability を

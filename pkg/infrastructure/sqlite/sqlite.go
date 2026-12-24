@@ -65,25 +65,55 @@ func (c *Client) Set(
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	expiresAt := time.Now().Add(expiration).Unix()
-	var strValue string
-	switch v := value.(type) {
-	case string:
-		strValue = v
-	case []byte:
-		strValue = string(v)
-	default:
-		strValue = fmt.Sprintf("%v", v)
-	}
 	_, err := c.db.ExecContext(
 		ctx,
 		`INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
-		key, strValue, expiresAt,
+		key, stringValue(value), expiresAt,
 	)
 	if err != nil {
 		return fmt.Errorf("sqlite Set: %w", err)
 	}
 	return nil
+}
+
+// SetIfAbsent はキーが存在しないか期限切れのときだけ、値をTTL付きで保存する。
+func (c *Client) SetIfAbsent(
+	ctx context.Context,
+	key string,
+	value any,
+	expiration time.Duration,
+) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "sqlite/Client/SetIfAbsent")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	now := time.Now()
+	res, err := c.db.ExecContext(
+		ctx,
+		`INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+		 WHERE kv_store.expires_at <= ?`,
+		key, stringValue(value), now.Add(expiration).Unix(), now.Unix(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("sqlite SetIfAbsent: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("sqlite SetIfAbsent: %w", err)
+	}
+	return n > 0, nil
+}
+
+func stringValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
 }
 
 // Get はキーに対応する値を返す。キーが存在しないか期限切れの場合はエラーを返す。
