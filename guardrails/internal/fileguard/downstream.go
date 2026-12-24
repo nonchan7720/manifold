@@ -33,9 +33,12 @@ func maxDownstreamResponseSize(sent int) int64 {
 	return 16<<20 + 6*int64(sent)
 }
 
+// anyTexts は、書き換えたテキストの数を問わないことを表す。
+const anyTexts = -1
+
 // Apply は body を下流へ送り、判定を返す。texts は body に入れたテキストの数で、
 // 下流が不正な応答（未知の action、書き換えたテキストの数の不一致）を返した場合は
-// エラーにする。
+// エラーにする。書き換えたテキストを使わないときは anyTexts を渡す（数を確かめない）。
 func (d *Downstream) Apply(
 	ctx context.Context, body map[string]json.RawMessage, texts int,
 ) (apiResponse, error) {
@@ -57,6 +60,14 @@ func (d *Downstream) Apply(
 		return apiResponse{}, fmt.Errorf("downstream: call: %s", extract.RequestFailure(err))
 	}
 	defer resp.Body.Close() //nolint: errcheck
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		// 大きさはファイルの送り手が決められる。障害（502）として返すと、障害のときは通す設定の
+		// 呼び出し側で、ファイルを大きくするだけで検査を外せてしまう。
+		return apiResponse{
+			Action:        actionBlocked,
+			BlockedReason: "the content is too large for the guardrail check",
+		}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return apiResponse{}, fmt.Errorf("downstream: returned status %d", resp.StatusCode)
 	}
@@ -79,7 +90,7 @@ func (d *Downstream) Apply(
 	case actionNone:
 		return apiResponse{Action: actionNone}, nil
 	case actionIntervened:
-		if len(out.Texts) != texts {
+		if texts != anyTexts && len(out.Texts) != texts {
 			return apiResponse{}, fmt.Errorf(
 				"downstream: GUARDRAIL_INTERVENED returned %d texts for %d inputs",
 				len(out.Texts), texts,
