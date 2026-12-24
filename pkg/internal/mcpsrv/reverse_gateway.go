@@ -275,7 +275,9 @@ func (g *ReverseGateway) HandleAppUp(
 	}
 
 	// The tab's list may have changed after the tools/list above was answered.
-	runRebuilds()
+	// Do not wait for it: a tab that keeps sending tools/list_changed would keep
+	// this app.up, and the next one of the same tab, from ever finishing.
+	go runRebuilds()
 	return nil
 }
 
