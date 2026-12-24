@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,14 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testConnCounter はテスト用バックエンドが受けた接続の開始・終了数。
+// testConnCounter はテスト用バックエンドが受けた接続の開始・終了数と、リクエスト数。
 type testConnCounter struct {
-	opened atomic.Int32
-	closed atomic.Int32
+	opened   atomic.Int32
+	closed   atomic.Int32
+	requests atomic.Int32
 }
-
-// Load は新規接続数を返す。
-func (c *testConnCounter) Load() int32 { return c.opened.Load() }
 
 // newTestMCPHTTPBackend は slow ツールを持つ MCP バックエンドを起動し、
 // 接続数を数えるカウンタを返す。
@@ -45,9 +44,15 @@ func newTestMCPHTTPBackend(t *testing.T) (*httptest.Server, *testConnCounter) {
 		return &mcp.CallToolResult{}, nil, nil
 	})
 	var conns testConnCounter
-	hs := httptest.NewUnstartedServer(mcp.NewStreamableHTTPHandler(
+	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true},
+	)
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			conns.requests.Add(1)
+			handler.ServeHTTP(w, r)
+		},
 	))
 	hs.Config.ConnState = func(_ net.Conn, s http.ConnState) {
 		if s == http.StateNew {
@@ -62,8 +67,22 @@ func newTestMCPHTTPBackend(t *testing.T) (*httptest.Server, *testConnCounter) {
 	return hs, &conns
 }
 
-// TestMCPBackendClient_HTTP_ReusesTransport は、呼び出しを繰り返しても
-// コネクションプールが共有され、新規 TCP 接続が増え続けないことを検証する。
+// countingRoundTripper は、base へ渡したリクエストを数える。
+type countingRoundTripper struct {
+	base     http.RoundTripper
+	requests atomic.Int32
+}
+
+func (rt *countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.requests.Add(1)
+	return rt.base.RoundTrip(req)
+}
+
+// TestMCPBackendClient_HTTP_ReusesTransport は、呼び出しを繰り返しても、すべての
+// リクエストが共有のトランスポート（コネクションプール）を通ることを検証する。
+//
+// 新規接続の数では確かめない。共有していても、応答を読み切る前に閉じた接続は再利用されず、
+// その回数は負荷によって変わる。
 func TestMCPBackendClient_HTTP_ReusesTransport(t *testing.T) {
 	hs, conns := newTestMCPHTTPBackend(t)
 	c := &MCPBackendClient{name: "b", cfg: &config.Server{
@@ -71,6 +90,9 @@ func TestMCPBackendClient_HTTP_ReusesTransport(t *testing.T) {
 		URL:       hs.URL,
 	}}
 	t.Cleanup(c.Close)
+	base, _ := c.sharedTransport()
+	shared := &countingRoundTripper{base: base}
+	c.baseRT = shared
 
 	for range 10 {
 		_, err := c.ListTools(t.Context(), nil)
@@ -78,14 +100,13 @@ func TestMCPBackendClient_HTTP_ReusesTransport(t *testing.T) {
 		_, err = c.CallTool(t.Context(), "echo", []byte(`{}`))
 		require.NoError(t, err)
 	}
-	// 逐次呼び出しなので keep-alive 接続が再利用される（作り直しなら 20 になる）。
-	// close 直後の再接続や CI 負荷による揺らぎを許容し、作り直しの半分を上限とする。
-	t.Logf("new connections: %d", conns.Load())
-	require.LessOrEqual(t, conns.Load(), int32(10))
+	// 送る側を先に数えるので、共有のトランスポートだけを通るなら、届いた数は超えない。
+	served := conns.requests.Load()
+	require.GreaterOrEqual(t, served, int32(20))
+	require.LessOrEqual(t, served, shared.requests.Load())
 
-	first, _ := c.sharedTransport()
-	second, _ := c.sharedTransport()
-	require.Same(t, first, second)
+	after, _ := c.sharedTransport()
+	require.Same(t, shared, after)
 }
 
 // TestMCPBackendClient_HTTP_CallTimeout は CallTimeout が MCP バックエンド
@@ -116,6 +137,16 @@ func TestMCPBackendClient_Close_ClosesIdleConnections(t *testing.T) {
 	_, err := c.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, c.baseTransport)
+	// ListTools の接続は、応答を読み切る前に閉じると再利用されずに終わる。応答を読み切って、
+	// アイドル接続が必ず 1 本ある状態にする。
+	base, _ := c.sharedTransport()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, hs.URL, nil)
+	require.NoError(t, err)
+	resp, err := base.RoundTrip(req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
 	require.Positive(
 		t,
 		conns.opened.Load()-conns.closed.Load(),
