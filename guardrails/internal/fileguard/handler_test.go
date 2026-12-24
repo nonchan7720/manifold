@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -129,9 +128,7 @@ func newTestHandler(
 	cfg.Downstream = NewDownstream(
 		ds.URL,
 		map[string]string{"X-Api-Key": "k"},
-		ds.Client(),
-		DefaultMaxRequestBytes,
-	)
+		ds.Client())
 	srv := httptest.NewServer(NewHandler(cfg))
 	t.Cleanup(srv.Close)
 	return srv, d
@@ -737,7 +734,7 @@ func TestDownstream_ErrorOmitsURL(t *testing.T) {
 	url := closed.URL + "/beta/litellm_basic_guardrail_api?api_key=secret"
 	closed.Close()
 
-	d := NewDownstream(url, nil, http.DefaultClient, DefaultMaxRequestBytes)
+	d := NewDownstream(url, nil, http.DefaultClient)
 	_, err := d.Apply(
 		t.Context(),
 		map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)},
@@ -1136,7 +1133,7 @@ func TestHandler_DoesNotInflateMarkup(t *testing.T) {
 	}))
 	defer ds.Close()
 	srv := httptest.NewServer(NewHandler(Config{
-		Downstream: NewDownstream(ds.URL, nil, ds.Client(), DefaultMaxRequestBytes),
+		Downstream: NewDownstream(ds.URL, nil, ds.Client()),
 	}))
 	defer srv.Close()
 	data := bytes.Repeat([]byte("<&>"), 1000)
@@ -1147,17 +1144,36 @@ func TestHandler_DoesNotInflateMarkup(t *testing.T) {
 	require.Less(t, <-size, len(data)+500)
 }
 
-func TestDownstream_ResponseTooLarge(t *testing.T) {
-	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+// 書き換えた応答には送ったテキストがすべて載る。受け付けるリクエストの上限より大きくても、
+// エスケープの仕方が違って膨らんでも受け取れる。
+func TestHandler_LargeRewrittenResponse(t *testing.T) {
+	const size = 4 << 20
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, `{"action":"GUARDRAIL_INTERVENED","texts":["`+
+			strings.Repeat(`\u003c`, size)+`"]}`)
 	}))
 	defer ds.Close()
-	for limit, wantErr := range map[int64]bool{16: true, 17: false, math.MaxInt64: false} {
-		_, err := NewDownstream(ds.URL, nil, ds.Client(), limit).Apply(
-			t.Context(), map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)}, 1,
-		)
-		require.Equal(t, wantErr, err != nil, "limit %d: %v", limit, err)
-	}
+	srv := httptest.NewServer(NewHandler(Config{
+		MaxRequestBytes: size + 1024,
+		Downstream:      NewDownstream(ds.URL, nil, ds.Client()),
+	}))
+	defer srv.Close()
+	code, res, _ := post(t, srv, map[string]any{"texts": []string{strings.Repeat("a", size)}})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, actionIntervened, res.Action)
+	require.Len(t, res.Texts[0], size)
+}
+
+func TestDownstream_ResponseTooLarge(t *testing.T) {
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"action":"NONE"}`+strings.Repeat(" ", 17<<20))
+	}))
+	defer ds.Close()
+	_, err := NewDownstream(ds.URL, nil, ds.Client()).Apply(
+		t.Context(), map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)}, 1,
+	)
+	require.ErrorContains(t, err, "response exceeds")
 }
 
 // ファイルのせいで書き起こせないときは、障害（502）ではなく拒否にする。502 だと、
