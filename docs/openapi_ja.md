@@ -244,6 +244,8 @@ gateway:
 
 変更検知は取得した spec 本体のハッシュで行うため、外部 `$ref` 先だけが更新された場合はハッシュが変わらず検知できません。取得やパースに失敗した場合は既存のツール定義を維持し、次の間隔で再試行します。
 
+`baseURL` を設定していないサーバーでは、API の呼び先を spec の `servers`（Swagger 2.0 では `host`）が決めます。運用者の API キーや呼び出し元のトークンもそこへ送るので、再取得した spec で呼び先が別のホスト（別のポート、`https` から `http` を含む）に変わった場合は採用しません。以前の spec とツールを提供し続け、`ERROR` ログを出力し、`manifold.openapi.spec_refresh.rejected`（属性 `server`、`reason` = `base_url_changed`）を加算します。正当な移転なら、`baseURL` を設定するか、ゲートウェイを再起動してください。起動時に取得する spec はこの検査の対象外なので、spec を API とは別の場所から取得する場合は `baseURL` を設定しておくことを勧めます（固定の資格情報があるのに設定していないと、起動時に警告を出します）。
+
 ### リフレッシュ時の破壊的変更の検出
 
 再取得した spec が現在提供中のものと異なる場合、ツールを入れ替える前に [`openapi diff`](openapi-cli_ja.md#破壊的変更の検出openapi-diff) と同じ [oasdiff](https://github.com/oasdiff/oasdiff) のチェックで両者を比較します。

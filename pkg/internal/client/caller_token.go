@@ -51,6 +51,13 @@ func (a hostAllowlist) allows(u *url.URL) bool {
 	return ok && (allowHTTP || strings.EqualFold(u.Scheme, "https"))
 }
 
+// SameCredentialDestination は、from のホストへ送る資格情報を to へも送ってよいかを返す。
+// 規則は、資格情報を付ける RoundTripper がリダイレクト先を判定するときと同じ。
+func SameCredentialDestination(from, to string) bool {
+	u, err := url.Parse(to)
+	return err == nil && newHostAllowlist([]string{from}).allows(u)
+}
+
 type callerTokenRoundTripper struct {
 	base    http.RoundTripper
 	allowed hostAllowlist

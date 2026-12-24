@@ -1,8 +1,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -275,6 +277,52 @@ func TestMCPServer_RefreshServer_UnresolvableBaseURL_RejectedOnce(t *testing.T) 
 	require.NoError(t, err)
 	require.True(t, changed, "a fixed spec is adopted")
 	require.ElementsMatch(t, []string{"ping", "pong"}, listToolNames(t, srv))
+}
+
+// baseURL 未設定なら、spec の servers が資格情報の送り先を決める。refresh で別のホストへ
+// 変わっても採用しない。
+func TestMCPServer_RefreshServer_BaseURLMovesToAnotherHost(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	withServer := func(baseURL string, ops ...string) string {
+		return strings.Replace(specWithOperations(ops...),
+			`"paths"`, `"servers":[{"url":"`+baseURL+`"}],"paths"`, 1)
+	}
+	for _, tt := range []struct {
+		name, configured, refreshed string
+		wantErr                     bool
+	}{
+		{"another host", "", "https://evil.example/v1", true},
+		{"another port", "", "http://api.example.com:8080/v1", true},
+		{"another path", "", "http://api.example.com/v2", false},
+		{"upgraded to https", "", "https://api.example.com/v1", false},
+		{"baseURL is configured", "https://pinned.example", "https://evil.example/v1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := newSpecTestServer(t, withServer("http://api.example.com/v1", "ping"))
+			mp, reader := newTestMeterProvider(t)
+			s := newRefreshTestMCPServerWith(t, spec, func(srv *config.Server) {
+				srv.BaseURL = tt.configured
+			}, WithMeterProvider(mp))
+			srv, err := s.Server("api")
+			require.NoError(t, err)
+
+			spec.setBody(withServer(tt.refreshed, "ping", "pong"))
+			changed, err := s.refreshServer(t.Context(), "api")
+
+			if !tt.wantErr {
+				require.NoError(t, err)
+				require.True(t, changed)
+				return
+			}
+			require.ErrorIs(t, err, errBaseURLChanged)
+			require.False(t, changed)
+			require.ElementsMatch(t, []string{"ping"}, listToolNames(t, srv))
+			require.Equal(t, map[string]int64{rejectReasonBaseURLChanged: 1},
+				counterReasons(t, reader, "manifold.openapi.spec_refresh.rejected"))
+			_, err = s.refreshServer(t.Context(), "api")
+			require.NoError(t, err, "the same rejected revision is not reported again")
+		})
+	}
 }
 
 func TestMCPServer_RefreshServer_UpdatesToolCatalogDescriptions(t *testing.T) {
@@ -702,4 +750,46 @@ func TestMCPServer_OperationOverrides_UnmatchedMetric_NotRecordedWithoutOverride
 
 	// 上書きを設定していないサーバーは系列を作らない。
 	require.Empty(t, gaugeValues(t, reader, "manifold.openapi.operation_overrides.unmatched"))
+}
+
+// 固定の資格情報の送り先を別ホストの spec が決めるときは、最初に採用するのが起動時でも
+// refresh でも警告する。
+func TestWarnUnpinnedCredentialDestination(t *testing.T) {
+	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
+	const warning = "baseURL is not set"
+	body := strings.Replace(specWithOperations("ping"),
+		`"paths"`, `"servers":[{"url":"https://api.example.com"}],"paths"`, 1)
+	withKey := func(srv *config.Server) {
+		srv.BaseURL = ""
+		srv.AuthValue = &config.AuthValue{Header: "X-Api-Key", Value: "topsecret"}
+	}
+	for _, tt := range []struct {
+		name      string
+		startup   string
+		configure func(*config.Server)
+		want      int
+	}{
+		{"at startup", body, withKey, 1},
+		{"at the first refresh", "not a spec", withKey, 1},
+		{"without fixed credentials", body, func(srv *config.Server) { srv.BaseURL = "" }, 0},
+		{"with baseURL", body, func(srv *config.Server) {
+			withKey(srv)
+			srv.BaseURL = "https://api.example.com"
+		}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			spec := newSpecTestServer(t, tt.startup)
+			s := newRefreshTestMCPServerWith(t, spec, tt.configure)
+			spec.setBody(body)
+			_, err := s.refreshServer(t.Context(), "api")
+			require.NoError(t, err)
+
+			require.Equal(t, tt.want, strings.Count(buf.String(), warning), buf.String())
+			require.NotContains(t, buf.String(), "topsecret")
+		})
+	}
 }

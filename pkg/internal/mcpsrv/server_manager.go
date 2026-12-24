@@ -16,9 +16,11 @@ import (
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/internal/skills"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
+	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -143,6 +145,7 @@ func (s *MCPServer) registerOpenAPIServer(
 		if err := CheckCatalogBaseURL(register); err != nil {
 			return fmt.Errorf("server %q: %w", name, err)
 		}
+		warnUnpinnedCredentialDestination(ctx, name, server, register.BaseURL())
 		state.adopt(ctx, register, toolInfos)
 		register.warnTruncatedTools(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
@@ -158,6 +161,25 @@ func (s *MCPServer) registerOpenAPIServer(
 	}
 	s.openAPIStates[name] = state
 	return nil
+}
+
+// warnUnpinnedCredentialDestination は、運用者の固定の資格情報を送るホストが、API とは別の
+// ホストから取得した spec で決まっているときに警告する。API と spec の配信元が違う正当な構成も
+// 多いので、起動は止めない。
+func warnUnpinnedCredentialDestination(
+	ctx context.Context, name string, server *config.Server, baseURL string,
+) {
+	hasFixedCredentials := server.AuthValue != nil || server.GoogleServiceAccount != nil ||
+		server.TokenExchange != nil || len(server.ExtraHeaders) > 0
+	isRemoteSpec := strings.HasPrefix(server.Spec, "https://") ||
+		strings.HasPrefix(server.Spec, "http://")
+	if server.BaseURL != "" || !hasFixedCredentials || !isRemoteSpec ||
+		client.SameCredentialDestination(server.Spec, baseURL) {
+		return
+	}
+	slog.WarnContext(ctx, "baseURL is not set: the spec, fetched from another host, decides "+
+		"where the configured credentials are sent; set mcpServers.<name>.baseURL to pin it",
+		slog.String("server", name), slog.String("base-url", util.RedactURL(baseURL)))
 }
 
 // errBaseURLUnresolved reports a catalog whose tools have no absolute base
