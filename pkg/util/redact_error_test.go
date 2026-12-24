@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -40,6 +41,12 @@ func TestRedactError(t *testing.T) {
 			`parse "REDACTED": connection refused`,
 		},
 		{
+			"nested url.Error", &url.Error{Op: "Post", URL: secretURL, Err: &url.Error{
+				Op: "Get", URL: "https://idp.example/SECRET?x=SECRET", Err: refused,
+			}}, nil,
+			`Post "https://api.example.com:8443": Get "https://idp.example": connection refused`,
+		},
+		{
 			"another URL in the text", errors.New("moved to https://b.example/x?token=SECRET"), nil,
 			"moved to https://b.example/x?token=REDACTED",
 		},
@@ -70,4 +77,31 @@ func TestRedactError_HTTPClient(t *testing.T) {
 	require.NotContains(t, got.Error(), "SECRET")
 	require.Contains(t, got.Error(), "http://127.0.0.1:1")
 	require.ErrorIs(t, got, context.Canceled)
+}
+
+// 上流が壊れた Location を返すと、net/http はその値をエラーに含める。
+func TestRedactError_BrokenLocation(t *testing.T) {
+	for name, location := range map[string]string{
+		"absolute":          "https://files.example.com/s/SECRET%zz?custom=SECRET",
+		"relative":          "/s/SECRET%zz?custom=SECRET",
+		"control character": "https://files.example.com/a SECRET\x7f",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header()["Location"] = []string{location}
+					w.WriteHeader(http.StatusFound)
+				}),
+			)
+			defer srv.Close()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+			require.NoError(t, err)
+			_, err = http.DefaultClient.Do(req) //nolint:bodyclose // 失敗する
+			require.ErrorContains(t, err, "SECRET")
+
+			got := RedactError(err)
+			require.NotContains(t, got.Error(), "SECRET")
+			require.ErrorContains(t, got, srv.URL)
+		})
+	}
 }
