@@ -25,8 +25,15 @@
 **WebMCP reverse gateway が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`/edge/ws`・`/edge/pair` と、`edge.pairing.type: static` の reverse サーバーの `/mcp/{name}` が `Origin` を確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、ローカルのゲートウェイでペアリングコードを発行して edge token を取得し、タブになりすましたり、接続中のタブのツールを呼んだりできました。今後、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求に `403 forbidden_origin` を返します。あわせて、全エンドポイントの応答から `Access-Control-Allow-Credentials: true` を外します（`Access-Control-Allow-Origin: *` と併用しても、ブラウザは資格情報付きの応答を読ませないため、もともと効いていませんでした）。
 
 - `Origin` を送らないクライアント（Claude Code などの MCP クライアント、CLI、Node の `fetch`）と、同梱のブラウザ拡張（`chrome-extension://`）は影響を受けません。
-- ブラウザのページから static の reverse サーバーへ直接つなぐクライアント（MCP Inspector の直接接続など）は使えなくなります。プロキシ経由で接続するか、`Origin` を送らないクライアントを使ってください。
+- ブラウザのページから static の reverse サーバーへ直接つなぐクライアント（MCP Inspector の直接接続など）は使えなくなります。`gateway.allowedOrigins` にページの Origin を足すか、プロキシ経由で接続するか、`Origin` を送らないクライアントを使ってください。
 - 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり要求を受け付けます。**ロールバック**すると従来の挙動に戻ります。
+
+**呼び出し元を確かめないサーバーの `/mcp/{name}` が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`authValue` などの固定の資格情報で動くサーバーや `stdio` のサーバーでも、Bearer トークンがあることしか確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、適当なトークンを付けてゲートウェイのツールを呼べました。今後は、Web ページの `Origin` が付いた要求に `403 forbidden_origin` を返します。`/mcp/list?tools=true` も同じです。対象のサーバーは[認証](authentication_ja.md#web-ページからの要求)を参照してください。
+
+- ブラウザで動くクライアント（自前のチャット UI、ツール一覧を表示する画面、MCP Inspector の直接接続など）から対象のサーバーか `/mcp/list?tools=true` を呼んでいる場合は、ページの Origin を `gateway.allowedOrigins` に足してください。1.32.x は未知のキーとして無視するので、**アップグレードの前に**足せます。`auth.jwt` でトークンを検証しているサーバー、`oauth2` などで呼び出し元のトークンを使うサーバーは影響を受けません。OAuth 2.1 の自動検出に頼る MCP の `http` バックエンドは、検出の済んでいない Pod では対象になるので、Origin を足してください。
+- `Origin` を送らないクライアントは影響を受けません。
+- 同じホストのリバースプロキシが、公開用の `Host` を保ったままループバックへ転送している場合、`/mcp/list?tools=true` は `403` になります。`Host` を `localhost` に書き換えて転送してください（`/mcp/{name}` は以前から同じ制限があります）。
+- 永続データは変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり要求を受け付けます。**ロールバック**すると従来の挙動に戻ります。
 
 **edge token とペアリングコードを、値そのものを含まないストアキーで保存するようになります。** 1.32.x 以前は、WebMCP reverse gateway の edge token（`edge:token:<token>`）とペアリングコード（`edge:pairing_code:<code>`、`edge:pair_fail:<code>`）を、値をそのまま含むキーで保存していました。キーはストア層のスパン、Redis のコマンド、永続化されたデータに平文で現れます。今後は OAuth の `state` や認可コードと同じく、SHA-256 のキー（`sha256/edge:token:<hex>` など）を使います。
 

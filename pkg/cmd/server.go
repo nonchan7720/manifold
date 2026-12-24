@@ -208,14 +208,6 @@ func mcpAuthMiddleware(
 				return
 			}
 
-			// static ペアリングの reverse サーバーは呼び出し元を認証しない（ローカル専用）。
-			// ループバックには利用者のブラウザが開いた任意のサイトからも届くので、
-			// Web ページからの要求は拒否する。通さないと、ページがペアリングコードを
-			// 発行して edge ピアになったり、接続中のタブのツールを呼んだりできる。
-			if edgeCfg.IsStaticPairing() && middleware.RejectWebPageOrigin(w, r) {
-				return
-			}
-
 			identityKey, err := identityKeyFromReverseServer(
 				r.Context(), srv, edgeCfg, identityResolvers, r,
 			)
@@ -523,10 +515,20 @@ func runGatewayServer(ctx context.Context) error {
 			mcpAuthMiddleware(
 				globalConfig.MCPServer, reverseGateway, edgeCfg, identityResolvers, pathServerName,
 				middleware.WithTokenVerifiers(tokenVerifiers),
-			)(mcpHTTPSrv),
+			)(webOriginMiddleware(
+				globalConfig.MCPServer,
+				globalConfig.Gateway,
+				globalConfig.Identities,
+				pathServerName,
+			)(
+				mcpHTTPSrv,
+			)),
 		),
 	)
-	mux.Handle("/mcp/list", http.HandlerFunc(mcpHandler.MCPList))
+	mux.Handle("/mcp/list", mcpListWebOriginMiddleware(
+		globalConfig.MCPServer, globalConfig.Gateway, globalConfig.Identities,
+		http.HandlerFunc(mcpHandler.MCPList),
+	))
 	mux.Handle("/healthz", http.HandlerFunc(healthHandler.Healthz))
 	mux.Handle("/readyz", http.HandlerFunc(healthHandler.Readyz))
 	mux.Handle("GET /edge/ws", edgeWSHandler)

@@ -266,7 +266,9 @@ func newTestMCPAuthMux(
 	mux := http.NewServeMux()
 	mux.Handle(
 		"/mcp/{server_name}",
-		mcpAuthMiddleware(servers, reverseGateway, edgeCfg, identityResolvers, "server_name")(next),
+		mcpAuthMiddleware(servers, reverseGateway, edgeCfg, identityResolvers, "server_name")(
+			webOriginMiddleware(servers, config.Gateway{Edge: edgeCfg}, nil, "server_name")(next),
+		),
 	)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

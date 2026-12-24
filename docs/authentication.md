@@ -206,6 +206,36 @@ ADC is resolved lazily on the first request, not at configuration load (no metad
 
 The token is only sent to the configured backend host (`baseURL`, or `url` for the `http` transport; `prompts.url` is also allowed) and only over `https` (plain `http` is accepted for loopback addresses only; configuration with a non-loopback `http://` URL is rejected). A request to any other host, such as a redirect target, is forwarded without an `Authorization` header.
 
+## Requests from web pages
+
+By default `/mcp/<name>` only checks that a Bearer token is present. On a server where nobody verifies that token, any site open in a user's browser could attach an arbitrary token and call tools that run with the operator's credentials. The following servers therefore answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on):
+
+- MCP `stdio` backends
+- MCP `http` backends and A2A agents with none of `oauth2` (including one that was auto-discovered for MCP), `tokenExchange`, and `forwardCallerToken`
+- OpenAPI / Swagger servers with `authValue`, `googleServiceAccount`, or `headers`
+- Servers with an A2A agent attached under `agents` that has neither `oauth2` nor `tokenExchange`
+- `reverse` servers with static pairing, and `reverse` servers whose identity is `source: header` without `hash` (a page can guess the header value and send it)
+
+`GET /mcp/list?tools=true` is rejected in the same way, because it queries the backends with the operator's credentials (unless `server` names a server not listed above). A `GET` from a page that uses DNS rebinding carries no `Origin`, so a request received on a loopback address also gets `403` unless its `Host` is `localhost` or a loopback address. On a gateway listening on an internal network address, this does not stop such a page from reading the list (names and descriptions). Restrict `Host` at a reverse proxy in front of the gateway, or enable `authz`.
+
+A server that verifies the token with `auth.jwt` is not affected. Neither are clients that send no `Origin` (MCP clients such as Claude Code, CLIs) and browser extensions.
+
+An MCP `http` backend whose OAuth 2.1 is auto-discovered counts as one of these servers until discovery has run (including on a pod that has not handled a login, and after a restart). A request without a token still gets `401`, so a browser-based client can start the login. To keep it from getting `403` after logging in, allow the origin of the page.
+
+A server that puts a fixed API key in `headers` alongside `forwardCallerToken`, `oauth2`, or `tokenExchange` is not rejected either, on the assumption that the upstream verifies the caller's token. If the upstream accepts a request on the API key alone, web pages can call its tools too. Verify the token with `auth.jwt`.
+
+An OpenAPI / Swagger server with no authentication settings forwards the caller's token upstream, so it is not rejected. If its upstream requires no authentication (an API that only the internal network can reach, for example), web pages can call its tools too. Verify the token with `auth.jwt`.
+
+To call such a server from your own browser-based client, set `auth.jwt`, or allow the origin of the page:
+
+```yaml
+gateway:
+  allowedOrigins:
+    - https://chat.example.com
+```
+
+`"*"` allows every origin. Any site opened in a browser that can reach the gateway can then call the tools, so avoid it.
+
 ## Verifying client JWTs at the gateway (`auth.jwt`)
 
 By default the gateway only checks that `/mcp/<name>` requests carry a Bearer token; it does not verify the token and leaves that to the backend that receives it (see [What the backend receives](#what-the-backend-receives)). With `auth.jwt` the gateway verifies the token before forwarding, with the same verifier as `identities` (`source: jwt`): signature against the JWKS, `iss`, `aud` and `exp` (a token without `exp` is rejected). A token that fails verification gets `401` with the usual `WWW-Authenticate: Bearer resource_metadata=...` challenge. Servers without `auth.jwt` keep the pass-through behavior. The JWKS is fetched at startup (an unreachable `jwksURL` fails startup) and cached and refreshed by the verifier. `transport: reverse` servers authenticate through `identity` instead and reject `auth`. A top-level [`agents`](a2a-agents.md) entry has no `auth` field, so the gateway never verifies the token sent to it; attach the agent under `mcpServers.<name>.agents` to have that server's `auth.jwt` cover it.

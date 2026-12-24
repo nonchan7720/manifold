@@ -1103,3 +1103,77 @@ func TestServer_HasNonOAuth2BackendAuth_StaticAuthorizationHeader(t *testing.T) 
 		})
 	}
 }
+
+func TestServer_AcceptsUnverifiedCaller(t *testing.T) {
+	header := map[string]string{"x-api-key": "k"}
+	tests := []struct {
+		name string
+		srv  Server
+		want bool
+	}{
+		{"openapi forwards the caller token", Server{Spec: "s"}, false},
+		{"openapi with authValue", Server{Spec: "s", AuthValue: &AuthValue{}}, true},
+		{"openapi with headers", Server{Spec: "s", ExtraHeaders: header}, true},
+		{
+			"openapi with a service account",
+			Server{Spec: "s", GoogleServiceAccount: &GoogleServiceAccount{}},
+			true,
+		},
+		{"openapi with oauth2", Server{Spec: "s", OAuth2: &OAuth2{}, ExtraHeaders: header}, false},
+		{"http without auth", Server{Transport: MCPTransportHTTP}, true},
+		{"http with oauth2", Server{Transport: MCPTransportHTTP, OAuth2: &OAuth2{}}, false},
+		{
+			"http forwarding the caller token",
+			Server{Transport: MCPTransportHTTP, ForwardCallerToken: true},
+			false,
+		},
+		{
+			"token exchange",
+			Server{Transport: MCPTransportHTTP, TokenExchange: &TokenExchange{}},
+			false,
+		},
+		{"stdio", Server{Transport: MCPTransportStdio}, true},
+		{"stdio with oauth2", Server{Transport: MCPTransportStdio, OAuth2: &OAuth2{}}, true},
+		{"a2a", Server{Transport: MCPTransportA2A}, true},
+		{
+			"attached agent without the caller token",
+			Server{Spec: "s", Agents: Agents{"a": {AuthValue: &AuthValue{}}}},
+			true,
+		},
+		{
+			"attached agent with oauth2",
+			Server{Spec: "s", Agents: Agents{"a": {OAuth2: &OAuth2{}}}},
+			false,
+		},
+		{
+			"verified token",
+			Server{Transport: MCPTransportStdio, Auth: &ServerAuth{JWT: &DownstreamJWT{}}},
+			false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.srv.AcceptsUnverifiedCaller())
+		})
+	}
+}
+
+func TestGateway_AllowedOrigins(t *testing.T) {
+	require.False(t, Gateway{}.AllowsOrigin("https://a.example.com"))
+	g := Gateway{AllowedOrigins: []string{"https://A.example.com:443"}}
+	require.NoError(t, g.ValidateWithContext(t.Context()))
+	require.True(t, g.AllowsOrigin("https://a.example.com"))
+	require.False(t, g.AllowsOrigin("https://b.example.com"))
+	require.False(t, g.AllowsOrigin(""))
+	require.False(t, g.AllowsOrigin("null"))
+
+	require.NoError(t, Gateway{AllowedOrigins: []string{"*"}}.ValidateWithContext(t.Context()))
+	require.Error(
+		t,
+		Gateway{
+			AllowedOrigins: []string{"https://a.example.com/x"},
+		}.ValidateWithContext(
+			t.Context(),
+		),
+	)
+}

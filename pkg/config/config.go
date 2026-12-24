@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/nonchan7720/manifold/pkg/internal/telemetry"
@@ -161,6 +162,17 @@ type Gateway struct {
 	// MaxRequestBodySize は /mcp/{server} のリクエスト本文の上限（バイト）。
 	// 0（未設定）は無制限。
 	MaxRequestBodySize int64 `mapstructure:"maxRequestBodySize"`
+	// AllowedOrigins は、呼び出し元を確かめないサーバーの /mcp/{server} を呼んでよい
+	// Web ページの Origin。"*" はすべて許可する。
+	AllowedOrigins []string `mapstructure:"allowedOrigins"`
+}
+
+// anyOrigin は AllowedOrigins で、すべての Origin を許可する値。
+const anyOrigin = "*"
+
+// AllowsOrigin は origin が AllowedOrigins に含まれるかを返す。
+func (c Gateway) AllowsOrigin(origin string) bool {
+	return slices.Contains(c.AllowedOrigins, anyOrigin) || containsOrigin(c.AllowedOrigins, origin)
 }
 
 func (c Gateway) ValidateWithContext(ctx context.Context) error {
@@ -188,6 +200,11 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Shutdown),
 		validation.Field(&c.Timeouts),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
+		validation.Field(&c.AllowedOrigins, validation.By(func(any) error {
+			return validateOrigins(slices.DeleteFunc(
+				slices.Clone(c.AllowedOrigins), func(o string) bool { return o == anyOrigin },
+			))
+		})),
 	)
 }
 
