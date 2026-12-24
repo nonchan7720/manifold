@@ -150,10 +150,11 @@ func newServiceAgentsMiddleware(sa *serviceAgents) mcp.Middleware {
 					serviceNames := sa.serviceToolNames(ctx, next, req, list)
 					agentTools = sa.dropCollisions(ctx, serviceNames, agentTools)
 				}
-				// SDK 側が保持しているスライスへ書き込まないよう、複製してから足す。
-				list.Tools = append(slices.Clone(list.Tools), agentTools...)
-				normalizeCacheable(&list.Cacheable)
-				return list, nil
+				// SDK 側が保持している結果とスライスへ書き込まないよう、複製してから足す。
+				copied := *list
+				copied.Tools = append(slices.Clone(list.Tools), agentTools...)
+				normalizeCacheable(&copied.Cacheable)
+				return &copied, nil
 			case authzMethodToolsCall:
 				// 想定外の params は next（サービス側）に任せてエラーにさせる。
 				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
