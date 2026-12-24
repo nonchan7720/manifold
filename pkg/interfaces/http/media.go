@@ -83,7 +83,8 @@ func isInlineMediaType(contentType string) bool {
 	switch mediaType {
 	case "application/pdf", "text/plain":
 		return true
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp":
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+		"image/avif", "image/bmp":
 		return true // image/svg+xml はスクリプトを含み得るので入れない
 	}
 	return strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/")

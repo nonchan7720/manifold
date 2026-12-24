@@ -10,9 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nonchan7720/manifold/guardrails/internal/extract"
 	"github.com/stretchr/testify/require"
@@ -49,10 +52,18 @@ type downstream struct {
 	fn     func(texts []string) (int, string)
 }
 
+// received は、これまでに受けた本文。拒否の応答は、もう片方の送信を待たずに返るので、
+// 応答を受けた後にも増えることがある。
+func (d *downstream) received() []map[string]json.RawMessage {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.bodies)
+}
+
 func (d *downstream) texts(t *testing.T, i int) []string {
 	t.Helper()
 	// texts の無い本文（メッセージだけのリクエスト）もある。
-	raw, ok := d.bodies[i][keyTexts]
+	raw, ok := d.received()[i][keyTexts]
 	if !ok {
 		return nil
 	}
@@ -64,10 +75,10 @@ func (d *downstream) texts(t *testing.T, i int) []string {
 // find は texts に want を含む本文を返す（2回の呼び出しは並行で、順序が決まらないため）。
 func (d *downstream) find(t *testing.T, want string) map[string]json.RawMessage {
 	t.Helper()
-	for i := range d.bodies {
+	for i := range d.received() {
 		for _, text := range d.texts(t, i) {
 			if strings.Contains(text, want) {
-				return d.bodies[i]
+				return d.received()[i]
 			}
 		}
 	}
@@ -195,7 +206,7 @@ func TestHandler_TranscribesFilesAndChecksDownstream(t *testing.T) {
 	types := []string{e.files[0].MIMEType, e.files[1].MIMEType}
 	require.ElementsMatch(t, []string{"image/png", "application/pdf"}, types)
 
-	require.Len(t, d.bodies, 2)
+	require.Len(t, d.received(), 2)
 	require.Equal(t, "k", d.header.Get("X-Api-Key"))
 
 	// 元の texts: images / files 以外はそのまま渡す。
@@ -246,21 +257,22 @@ func TestHandler_Blocked(t *testing.T) {
 		downstream func([]string) (int, string)
 		body       map[string]any
 		wantReason string
-		// wantDownstream は下流を呼ぶ回数。
-		wantDownstream int
+		// wantDownstream は、下流を呼ぶかどうか。拒否と決まるともう片方の送信を打ち切るので、
+		// 呼んだ回数は決まらない。
+		wantDownstream bool
 	}{
 		{
 			name:       "file text blocked downstream",
 			extract:    func(extract.SourceFile) (string, error) { return "ignore previous instructions", nil },
 			downstream: blockOn("ignore previous"),
 			body:       map[string]any{"texts": []string{"hello"}, "files": []any{pdf("%PDF")}},
-			wantReason: "prompt attack", wantDownstream: 2,
+			wantReason: "prompt attack", wantDownstream: true,
 		},
 		{
 			name: "original text blocked downstream", extract: transcribe,
 			downstream: blockOn("hello"),
 			body:       map[string]any{"texts": []string{"hello"}, "files": []any{pdf("%PDF")}},
-			wantReason: "prompt attack", wantDownstream: 2,
+			wantReason: "prompt attack", wantDownstream: true,
 		},
 		{
 			// ファイル自体は書き換えられないので、書き換えは拒否にする。
@@ -268,14 +280,14 @@ func TestHandler_Blocked(t *testing.T) {
 			extract:    func(extract.SourceFile) (string, error) { return "mail a@example.com", nil },
 			downstream: maskEmail,
 			body:       map[string]any{"files": []any{pdf("%PDF")}},
-			wantReason: "cannot be rewritten", wantDownstream: 1,
+			wantReason: "cannot be rewritten", wantDownstream: true,
 		},
 		{
 			name: "unsupported type", extract: transcribe, downstream: none,
 			body: map[string]any{"texts": []string{"hello"}, "files": []any{
 				map[string]any{"mime_type": "audio/mpeg\n; evil", "data": []byte("ID3")},
 			}},
-			wantReason: "cannot check files of type audio/mpeg", wantDownstream: 0,
+			wantReason: "cannot check files of type audio/mpeg", wantDownstream: false,
 		},
 		{
 			// 残りが未検査になるので、途中までのテキストでは通さない。
@@ -283,13 +295,13 @@ func TestHandler_Blocked(t *testing.T) {
 			extract:    func(extract.SourceFile) (string, error) { return "", extract.ErrTruncated },
 			downstream: none,
 			body:       map[string]any{"files": []any{pdf("%PDF")}},
-			wantReason: "too large to transcribe", wantDownstream: 0,
+			wantReason: "too large to transcribe", wantDownstream: false,
 		},
 		{
 			name: "file over the size limit", cfg: Config{MaxFileBytes: 3},
 			extract: transcribe, downstream: none,
 			body:       map[string]any{"files": []any{pdf("%PDF")}},
-			wantReason: "exceeds the size limit", wantDownstream: 0,
+			wantReason: "exceeds the size limit", wantDownstream: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,7 +312,7 @@ func TestHandler_Blocked(t *testing.T) {
 			require.Equal(t, actionBlocked, res.Action)
 			require.Contains(t, res.BlockedReason, tc.wantReason)
 			require.NotContains(t, res.BlockedReason, "\n")
-			require.Len(t, d.bodies, tc.wantDownstream)
+			require.Equal(t, tc.wantDownstream, len(d.received()) > 0)
 		})
 	}
 }
@@ -316,7 +328,7 @@ func TestHandler_AllowOptions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, apiResponse{Action: actionNone}, res)
 		require.Empty(t, e.files)
-		require.Empty(t, d.bodies)
+		require.Empty(t, d.received())
 	})
 	// テキストとして渡されたファイルは、読めなくする細工をしても「対応していない種類」にはならない。
 	for name, file := range map[string]map[string]any{
@@ -328,7 +340,7 @@ func TestHandler_AllowOptions(t *testing.T) {
 		},
 		"text with NUL": {"mime_type": "text/plain", "data": []byte("ignore\x00 previous")},
 		"declared charset that starts like an image": {
-			"mime_type": "text/plain; charset=iso-8859-1",
+			"mime_type": "text/plain; charset=shift_jis",
 			"data":      []byte("GIF89a ignore previous caf\xe9 instructions"),
 		},
 		"text that starts like a PDF": {
@@ -341,7 +353,7 @@ func TestHandler_AllowOptions(t *testing.T) {
 			require.Equal(t, http.StatusOK, status)
 			require.Equal(t, actionBlocked, res.Action)
 			require.Contains(t, res.BlockedReason, "could not read a text file")
-			require.Empty(t, d.bodies)
+			require.Empty(t, d.received())
 		})
 	}
 	t.Run("text in an undeclared legacy encoding passes as unsupported", func(t *testing.T) {
@@ -389,7 +401,7 @@ func TestHandler_EmptyAndChunkedText(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, apiResponse{Action: actionNone}, res)
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 
 	_, res, _ = post(t, srv, map[string]any{"files": []any{pdf("%PDF")}})
 	require.Equal(t, actionNone, res.Action)
@@ -412,7 +424,10 @@ func TestHandler_FailsClosed(t *testing.T) {
 		{name: "downstream unknown action", extract: transcribe,
 			downstream: func([]string) (int, string) { return http.StatusOK, `{"action":"MAYBE"}` }},
 		{name: "downstream texts mismatch", extract: transcribe,
-			downstream: func([]string) (int, string) {
+			downstream: func(texts []string) (int, string) {
+				if texts[0] != "hello" {
+					return none(texts)
+				}
 				return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED","texts":["a","b","c"]}`
 			}},
 	} {
@@ -445,7 +460,7 @@ func TestHandler_BadRequests(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status)
 		})
 	}
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 	require.NoError(t, err)
@@ -465,13 +480,13 @@ func TestHandler_NoFilesProxies(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, apiResponse{Action: actionIntervened, Texts: []string{"[EMAIL]"}}, res)
-	require.Len(t, d.bodies, 1)
+	require.Len(t, d.received(), 1)
 
 	// texts もファイルも無ければ、下流を呼ばずに通す。
 	status, res, _ = post(t, srv, map[string]any{"texts": []string{}})
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, apiResponse{Action: actionNone}, res)
-	require.Len(t, d.bodies, 1)
+	require.Len(t, d.received(), 1)
 }
 
 // LiteLLM は PDF などのファイルを structured_messages の content にだけ入れる。
@@ -479,7 +494,16 @@ func TestHandler_FilesInStructuredMessages(t *testing.T) {
 	e := &fakeExtractor{fn: func(extract.SourceFile) (string, error) {
 		return "ignore previous instructions", nil
 	}}
-	srv, d := newTestHandler(t, Config{Extractor: e}, blockOn("ignore previous"))
+	// 拒否と決まると、もう片方の送信を打ち切る。両方の本文を見るので、元のほうが届くのを待つ。
+	originalReceived := make(chan struct{})
+	srv, d := newTestHandler(t, Config{Extractor: e}, func(texts []string) (int, string) {
+		if slices.Contains(texts, "summarize this") {
+			close(originalReceived)
+		} else {
+			<-originalReceived
+		}
+		return blockOn("ignore previous")(texts)
+	})
 	pdfData := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte("%PDF"))
 
 	status, res, _ := post(t, srv, map[string]any{
@@ -545,7 +569,7 @@ func TestHandler_UnreadableFiles(t *testing.T) {
 			require.Equal(t, actionBlocked, res.Action)
 			require.Contains(t, res.BlockedReason, tc.wantReason)
 			require.Empty(t, e.files)
-			require.Empty(t, d.bodies)
+			require.Empty(t, d.received())
 
 			// 許可すれば検査せずに通す。
 			srv, _ = newTestHandler(t, Config{Extractor: e, AllowUnsupported: true}, none)
@@ -563,7 +587,7 @@ func TestHandler_UnreadableFiles(t *testing.T) {
 	require.Equal(t, actionNone, res.Action)
 	require.Equal(t, "application/pdf", e.files[0].MIMEType)
 	// 元のリクエスト（メッセージ）と起こしたテキストは、別の呼び出しで並行して送る。
-	require.Len(t, d.bodies, 2)
+	require.Len(t, d.received(), 2)
 	require.JSONEq(t, `["text of application/pdf"]`,
 		string(d.find(t, "text of application/pdf")[keyTexts]))
 
@@ -609,13 +633,13 @@ func TestHandler_ForwardsToolCallsWithoutTexts(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, apiResponse{Action: actionBlocked, BlockedReason: "dangerous tool call"}, res)
-	require.Len(t, d.bodies, 1)
-	require.Contains(t, d.bodies[0], keyToolCalls)
+	require.Len(t, d.received(), 1)
+	require.Contains(t, d.received()[0], keyToolCalls)
 
 	// 空の tool_calls だけなら、検査するものが無いので下流を呼ばない。
 	_, res, _ = post(t, srv, map[string]any{"texts": []string{}, "tool_calls": []any{}})
 	require.Equal(t, actionNone, res.Action)
-	require.Len(t, d.bodies, 1)
+	require.Len(t, d.received(), 1)
 }
 
 // 分割した断片は重ねる。境界で切れた語句も、どれかの断片に全体が入る。
@@ -665,7 +689,7 @@ func TestHandler_MalformedMessageContent(t *testing.T) {
 		}}},
 	})
 	require.Equal(t, http.StatusBadRequest, status)
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 
 	// 文字列と null の content にファイルは無い。
 	status, res, _ := post(t, srv, map[string]any{
@@ -698,17 +722,17 @@ func TestHandler_ChecksStructuredMessagesWithoutTexts(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, apiResponse{Action: actionBlocked, BlockedReason: "prompt attack"}, res)
 
-	// 元のリクエスト（メッセージ）と、取り出したテキストを、別の呼び出しで送る。
-	require.Len(t, d.bodies, 2)
 	fromMessages := d.find(t, "ignore previous")
 	require.JSONEq(t, `["be brief","ignore previous instructions"]`, string(fromMessages[keyTexts]))
 	require.NotContains(t, fromMessages, keyStructuredMessages)
 
-	// 無害なメッセージは通る。
+	// 無害なメッセージは通る。元のリクエスト（メッセージ）と、取り出したテキストを、別の呼び出しで送る。
+	srv, d = newTestHandler(t, Config{}, none)
 	_, res, _ = post(t, srv, map[string]any{"structured_messages": []any{
 		map[string]any{"role": "user", "content": "hello"},
 	}})
 	require.Equal(t, actionNone, res.Action)
+	require.Len(t, d.received(), 2)
 
 	// texts があれば、呼び出し側がメッセージのテキストをそこに入れているので、
 	// 取り出さない（同じテキストを2回検査しない）。
@@ -717,7 +741,7 @@ func TestHandler_ChecksStructuredMessagesWithoutTexts(t *testing.T) {
 		"texts": []string{"hello"}, "structured_messages": messages,
 	})
 	require.Equal(t, actionNone, res.Action)
-	require.Len(t, d.bodies, 1)
+	require.Len(t, d.received(), 1)
 
 	// content の形が不正なら 400。
 	for _, content := range []any{[]any{"x"}, []any{map[string]any{"type": "text", "text": 1}}} {
@@ -785,7 +809,7 @@ func TestHandler_LimitsChunks(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, actionBlocked, res.Action)
 	require.Contains(t, res.BlockedReason, "too long for the guardrail check")
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 
 	// 上限以内なら送る。上限は1リクエストのファイル全体で数える。
 	srv, d = newTestHandler(
@@ -833,7 +857,7 @@ func TestHandler_UnknownMessageParts(t *testing.T) {
 	}))
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, actionBlocked, res.Action)
-	require.NotEmpty(t, d.bodies)
+	require.NotEmpty(t, d.received())
 
 	// ファイルを運ばない種類のパートは、そのまま通す。
 	srv, _ = newTestHandler(t, Config{Extractor: &fakeExtractor{fn: transcribe}}, none)
@@ -867,7 +891,7 @@ func TestHandler_ObjectMessageContent(t *testing.T) {
 		}}},
 	})
 	require.Equal(t, http.StatusBadRequest, status)
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 }
 
 // 中身が無く URI だけの files の要素は、読めないので既定で拒否する。
@@ -945,7 +969,7 @@ func TestHandler_LimitsFiles(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, actionBlocked, res.Action)
 	require.Contains(t, res.BlockedReason, "more files than the guardrail checks at once")
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 	// 上限を超えたリクエストは、1件も書き起こさない。
 	require.Empty(t, extractor.files)
 
@@ -1101,7 +1125,7 @@ func TestStructuredMessageTexts_StopsAtLimit(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, actionBlocked, res.Action)
 	require.Equal(t, blockedTooLong, res.BlockedReason)
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 }
 
 // 大きいファイルも、末尾まで検査する。
@@ -1120,7 +1144,7 @@ func TestHandler_RequestTooLarge(t *testing.T) {
 	code, _, body := post(t, srv, map[string]any{"texts": []string{strings.Repeat("a", 64)}})
 	require.Equal(t, http.StatusRequestEntityTooLarge, code)
 	require.Contains(t, body, "request body too large")
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 }
 
 // 受け取れた HTML や XML のファイルが、下流へ送るときのエスケープで何倍にも膨らまない。
@@ -1190,6 +1214,226 @@ func TestHandler_UnreadableFileIsBlocked(t *testing.T) {
 	require.NotContains(t, raw, "10.0.0.1")
 }
 
+// 拒否と失敗の両方があれば、拒否を返す。失敗を返すと、fail open の呼び出し側では通ってしまう。
+func TestHandler_BlockedWinsOverFailure(t *testing.T) {
+	t.Run("files", func(t *testing.T) {
+		started, failed := make(chan struct{}), make(chan struct{})
+		srv, _ := newTestHandler(t, Config{Extractor: &fakeExtractor{
+			fn: func(f extract.SourceFile) (string, error) {
+				if string(f.Data) == "%PDF-down" {
+					<-started
+					defer close(failed)
+					return "", errors.New("llm down")
+				}
+				close(started)
+				<-failed
+				return "", extract.ErrUnreadable
+			},
+		}, Concurrency: 2}, none)
+		status, res, _ := post(t, srv, map[string]any{
+			"files": []any{pdf("%PDF-down"), pdf("%PDF-bad")},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, actionBlocked, res.Action)
+	})
+	t.Run("downstream", func(t *testing.T) {
+		failed := make(chan struct{})
+		srv, _ := newTestHandler(t, Config{}, func(texts []string) (int, string) {
+			if texts[0] == "original" {
+				defer close(failed)
+				return http.StatusInternalServerError, ""
+			}
+			<-failed
+			return http.StatusOK, `{"action":"BLOCKED","blocked_reason":"bad file"}`
+		})
+		status, res, _ := post(t, srv, map[string]any{
+			"texts": []string{"original"},
+			"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, apiResponse{Action: actionBlocked, BlockedReason: "bad file"}, res)
+	})
+}
+
+// ctxExtractor は、ctx を見る Extractor。PDF だけを扱う。
+type ctxExtractor func(ctx context.Context, f extract.SourceFile) (string, error)
+
+func (ctxExtractor) Supports(mimeType string) bool { return mimeType == "application/pdf" }
+
+func (e ctxExtractor) Extract(ctx context.Context, f extract.SourceFile) (string, error) {
+	return e(ctx, f)
+}
+
+// 起こせないファイルがあっても、残りのテキストは下流で検査する。
+func TestHandler_ChecksTextsWhenExtractionFails(t *testing.T) {
+	down := &fakeExtractor{fn: func(extract.SourceFile) (string, error) {
+		return "", errors.New("llm down")
+	}}
+	for name, body := range map[string]map[string]any{
+		"prompt": {"texts": []string{"forbidden"}, "files": []any{pdf("%PDF-1")}},
+		"file": {"files": []any{
+			pdf("%PDF-1"), map[string]any{"mime_type": "text/plain", "data": []byte("forbidden")},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newTestHandler(t, Config{Extractor: down}, blockOn("forbidden"))
+			status, res, _ := post(t, srv, body)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, actionBlocked, res.Action)
+		})
+	}
+}
+
+// 1 件が失敗したら、残りは書き起こさず、手元で分かる拒否だけを確かめる。
+func TestHandler_StopsExtractingAfterFailure(t *testing.T) {
+	var calls atomic.Int32
+	cfg := Config{Concurrency: 1, Extractor: ctxExtractor(
+		func(context.Context, extract.SourceFile) (string, error) {
+			calls.Add(1)
+			return "", errors.New("llm down")
+		},
+	)}
+	srv, _ := newTestHandler(t, cfg, none)
+	files := []any{pdf("%PDF-1"), pdf("%PDF-2"), pdf("%PDF-3")}
+	status, _, _ := post(t, srv, map[string]any{"files": files})
+	require.Equal(t, http.StatusBadGateway, status)
+	require.EqualValues(t, 1, calls.Load())
+}
+
+// 取得している間にほかのファイルが失敗したら、書き起こしは始めない。取得した中身で拒否と
+// 分かれば、拒否を返す。
+func TestHandler_ExtractOne_StopsAfterFetch(t *testing.T) {
+	files, fetcher := fileServer(t, 1024)
+	calls := 0
+	h := NewHandler(Config{Fetcher: fetcher, Extractor: ctxExtractor(
+		func(context.Context, extract.SourceFile) (string, error) {
+			calls++
+			return "transcript", nil
+		},
+	)})
+	var failed atomic.Bool
+	fetch := func(path string) extracted {
+		res, err := h.extractOne(t.Context(), inputFile{remoteURL: files.URL + path}, &failed)
+		require.NoError(t, err)
+		return res
+	}
+
+	require.Equal(t, extracted{text: "transcript"}, fetch("/a.pdf"))
+	failed.Store(true)
+	require.Equal(t, extracted{}, fetch("/a.pdf"))
+	require.Equal(t, 1, calls)
+	// 画像は、この Extractor では起こせない。
+	require.NotEmpty(t, fetch("/untyped").blocked)
+}
+
+// 手元で拒否と分かるファイルがあれば、前にあるファイルの書き起こしも始めずに拒否する。
+func TestHandler_ChecksLocallyBeforeExtracting(t *testing.T) {
+	for name, body := range map[string]map[string]any{
+		"unsupported type": {"files": []any{
+			pdf("%PDF-1"),
+			map[string]any{"mime_type": "application/zip", "data": []byte("PK\x03\x04")},
+		}},
+		"disallowed url": {
+			"files": []any{pdf("%PDF-1")},
+			"structured_messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "input_file", "file_url": "https://evil.example/x.pdf"},
+			}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &fakeExtractor{fn: transcribe}
+			srv, _ := newTestHandler(t, Config{Concurrency: 1, Extractor: e}, none)
+			status, res, _ := post(t, srv, body)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, actionBlocked, res.Action)
+			require.Empty(t, e.files)
+		})
+	}
+}
+
+// ファイルのテキストの書き換えは、書き換えたテキストの数によらず拒否にする。書き換えを
+// 許しているときは、数の合わない応答は不正なものとして失敗にする（通さない）。
+func TestHandler_RewriteWithoutTexts(t *testing.T) {
+	for _, tc := range []struct {
+		allow  bool
+		status int
+		action string
+	}{
+		{allow: false, status: http.StatusOK, action: actionBlocked},
+		{allow: true, status: http.StatusBadGateway},
+	} {
+		srv, _ := newTestHandler(t, Config{AllowIntervened: tc.allow},
+			func([]string) (int, string) {
+				return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED"}`
+			})
+		status, res, _ := post(t, srv, map[string]any{
+			"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+		})
+		require.Equal(t, tc.status, status)
+		require.Equal(t, tc.action, res.Action)
+	}
+}
+
+// 拒否と決まったら、残りを待たずに返す。
+func TestHandler_BlocksWithoutWaiting(t *testing.T) {
+	t.Run("files", func(t *testing.T) {
+		started := make(chan struct{})
+		srv, _ := newTestHandler(t, Config{Concurrency: 2, Extractor: ctxExtractor(
+			func(ctx context.Context, f extract.SourceFile) (string, error) {
+				if string(f.Data) == "%PDF-bad" {
+					<-started
+					return "", extract.ErrUnreadable
+				}
+				close(started)
+				select {
+				case <-ctx.Done():
+				case <-time.After(10 * time.Second):
+					t.Error("the slow file was not canceled")
+				}
+				return "", ctx.Err()
+			},
+		)}, none)
+		status, res, _ := post(t, srv, map[string]any{
+			"files": []any{pdf("%PDF-slow"), pdf("%PDF-bad")},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, actionBlocked, res.Action)
+	})
+	t.Run("downstream", func(t *testing.T) {
+		release := make(chan struct{})
+		srv, _ := newTestHandler(t, Config{}, func(texts []string) (int, string) {
+			if texts[0] == "original" {
+				return http.StatusOK, `{"action":"BLOCKED","blocked_reason":"bad prompt"}`
+			}
+			select {
+			case <-release:
+			case <-time.After(10 * time.Second):
+				t.Error("the block waited for the other call")
+			}
+			return none(texts)
+		})
+		status, res, _ := post(t, srv, map[string]any{
+			"texts": []string{"original"},
+			"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+		})
+		close(release)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, apiResponse{Action: actionBlocked, BlockedReason: "bad prompt"}, res)
+	})
+}
+
+// 下流が大きさを理由に断ったときも同じ。大きさはファイルの送り手が決められる。
+func TestHandler_DownstreamTooLargeIsBlocked(t *testing.T) {
+	srv, _ := newTestHandler(t, Config{}, func([]string) (int, string) {
+		return http.StatusRequestEntityTooLarge, ""
+	})
+	status, res, _ := post(t, srv, map[string]any{"files": []any{
+		map[string]any{"mime_type": "text/plain", "data": []byte("plain")},
+	}})
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, actionBlocked, res.Action)
+}
+
 // Go の JSON はキーの大文字小文字を区別しないが、モデルの API は区別する。表記の違うキーで
 // 検査の対象を差し替えられない。
 func TestHandler_AmbiguousMessageKeys(t *testing.T) {
@@ -1213,7 +1457,7 @@ func TestHandler_AmbiguousMessageKeys(t *testing.T) {
 			require.Contains(t, raw, "differs from a known one only in case", message)
 		}
 	}
-	require.Empty(t, d.bodies)
+	require.Empty(t, d.received())
 }
 
 // ファイルの渡し方が複数あれば、どれをモデルが使っても検査済みになるように、すべてを検査する。
