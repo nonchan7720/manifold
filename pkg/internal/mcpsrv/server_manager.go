@@ -2,7 +2,6 @@ package mcpsrv
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -714,11 +713,6 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			if !encoded && !utf8.Valid(data) && !storage.LooksLikeText(data) {
-				// PDF などをテキストに入れると、JSON にするときに壊れるので base64 にする。
-				// 読めない文字が混じっただけのテキストは、テキストとして検査できるようにそのまま返す。
-				data, encoded = []byte(base64.URLEncoding.EncodeToString(data)), true
-			}
 			return textContent(), nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)

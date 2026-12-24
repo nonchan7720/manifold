@@ -50,17 +50,6 @@ func ResolveRawContentType(declared string, data []byte) string {
 	return mimetype.Detect(data).String()
 }
 
-// LooksLikeText は、data の先頭バイトから判定した型がテキストの一種（NDJSON や CSV を含む）か
-// どうかを返す。UTF-8 でない文字が混じっていても、テキストと判定できれば true を返す。
-func LooksLikeText(data []byte) bool {
-	for m := mimetype.Detect(data); m != nil; m = m.Parent() {
-		if m.Is("text/plain") {
-			return true
-		}
-	}
-	return false
-}
-
 // isUndeterminedContentType は Content-Type が型を特定できていない値かどうかを返す。
 func isUndeterminedContentType(contentType string) bool {
 	base := strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])

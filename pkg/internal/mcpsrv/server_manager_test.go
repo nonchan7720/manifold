@@ -86,23 +86,6 @@ func TestGenerateContent_UnencodedMedia_NoopUploader(t *testing.T) {
 	require.Equal(t, png, contents[0].(*mcp.TextContent).Text)
 }
 
-// そのまま渡された文書（A2A の Raw パートなど）も、UTF-8 でなければ base64 のテキストで返し、
-// ファイルとして記録する。
-func TestGenerateContent_UnencodedDocument_RecordsFile(t *testing.T) {
-	const pdf = "%PDF-1.7\n\xff"
-	for _, contentType := range []string{"application/pdf", "application/octet-stream"} {
-		ctx := withUploadedFiles(t.Context())
-		contents, err := generateContent(
-			ctx, contentType, []byte(pdf), false, storage.NewNoopUploader(),
-		)
-		require.NoError(t, err)
-		require.Equal(t, base64.URLEncoding.EncodeToString([]byte(pdf)),
-			contents[0].(*mcp.TextContent).Text)
-		require.Equal(t, []guardrail.File{{MIMEType: "application/pdf", Data: []byte(pdf)}},
-			uploadedFilesFrom(ctx))
-	}
-}
-
 // 画像と音声以外は base64 のテキストで返すので、中身を検査できるように別に記録する。
 func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
 	for contentType, tc := range map[string]struct {
