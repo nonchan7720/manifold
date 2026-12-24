@@ -311,6 +311,24 @@ func (s *edgeConnSession) closeTabLocked(tab *edgeTabChannel) {
 	s.pruneClosingLocked()
 }
 
+// discardTab は、登録に失敗した tab を閉じ、未読の payload を捨てる。
+//
+// channels から外すと closeAllChannels の対象でなくなるので、ここで閉じる。閉じないと、
+// HandleAppUp が止められなかった SDK の読み取りゴルーチンがこのチャネルを待ち続けて残る。
+// 読むセッションがいないこともあるので、未読分は自分で読み捨てる。残すと、接続が切れるまで
+// edgeMaxBufferedBytes の枠を使い続ける。
+func (s *edgeConnSession) discardTab(key string, tab *edgeTabChannel) {
+	s.mu.Lock()
+	// A later app.up for the same key may have already replaced (and closed) it.
+	if s.channels[key] == tab {
+		delete(s.channels, key)
+		s.closeTabLocked(tab)
+	}
+	s.mu.Unlock()
+	for range tab.ch { // tab は必ず閉じているので終わる
+	}
+}
+
 // pruneClosingLocked は、読み終わったチャネルを closing から外す。s.mu を持って呼ぶこと。
 func (s *edgeConnSession) pruneClosingLocked() {
 	s.closing = slices.DeleteFunc(s.closing, func(tab *edgeTabChannel) bool {
@@ -364,7 +382,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
 	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
-	incoming := make(chan json.RawMessage, edgeIncomingBuffer)
+	tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
 	s.mu.Lock()
 	// A second app.up for the same (origin, appSession) replaces the
 	// binding; close the entry it displaces so its HandleAppUp goroutine
@@ -382,13 +400,13 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	if replaced {
 		s.closeTabLocked(previous)
 	}
-	s.channels[key] = &edgeTabChannel{ch: incoming}
+	s.channels[key] = tab
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
 	// 塞がないよう非同期に実行する。
 	go func() {
-		err := s.runAppUp(ctx, frame, incoming)
+		err := s.runAppUp(ctx, frame, tab.ch)
 		if err != nil {
 			slog.ErrorContext(ctx, "edge app.up failed",
 				slog.String("origin", frame.Origin), slog.Any("error", err))
@@ -396,17 +414,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 				Type:    mcpsrv.EdgeFrameError,
 				Message: err.Error(),
 			})
-			s.mu.Lock()
-			// Only remove this binding's own entry: a later app.up for the
-			// same key may have already replaced (and closed) it.
-			// map から消すと closeAllChannels の対象から外れるので、ここで閉じる。
-			// 閉じないと、HandleAppUp が止められなかった SDK の読み取りゴルーチンが
-			// このチャネルを待ち続けて残る。
-			if current, ok := s.channels[key]; ok && current.ch == incoming {
-				delete(s.channels, key)
-				s.closeTabLocked(current)
-			}
-			s.mu.Unlock()
+			s.discardTab(key, tab)
 		}
 	}()
 }
