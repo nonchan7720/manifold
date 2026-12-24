@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -34,7 +35,7 @@ type proxyAwareTransport struct {
 }
 
 func newProxyAwareTransport(policy DialPolicy, direct *http.Transport) *proxyAwareTransport {
-	proxyFor := httpproxy.FromEnvironment().ProxyFunc()
+	proxyFor := proxyConfigFromEnvironment().ProxyFunc()
 	direct.Proxy = nil
 	proxied := CustomTransport()
 	proxied.Proxy = func(req *http.Request) (*url.URL, error) { return proxyFor(req.URL) }
@@ -45,6 +46,22 @@ func newProxyAwareTransport(policy DialPolicy, direct *http.Transport) *proxyAwa
 		direct:   direct,
 		proxied:  proxied,
 	}
+}
+
+// proxyConfigFromEnvironment は、環境変数のプロキシ設定を、http.ProxyFromEnvironment と同じ
+// 優先順位（大文字が先）で読む。httpproxy.FromEnvironment は小文字を先に見るので、両方に違う
+// 値があると、バックエンドを呼ぶクライアントと別のプロキシを使ってしまう。
+// http.ProxyFromEnvironment を使わないのは、最初に読んだ値をプロセスの終わりまで使い回すため。
+func proxyConfigFromEnvironment() *httpproxy.Config {
+	cfg := httpproxy.FromEnvironment()
+	for name, value := range map[string]*string{
+		"HTTP_PROXY": &cfg.HTTPProxy, "HTTPS_PROXY": &cfg.HTTPSProxy, "NO_PROXY": &cfg.NoProxy,
+	} {
+		if v := os.Getenv(name); v != "" {
+			*value = v
+		}
+	}
+	return cfg
 }
 
 func (t *proxyAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
