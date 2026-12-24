@@ -79,7 +79,7 @@ func newIntrospectionResolver(
 		credentialHeader: p.CredentialHeader,
 		url:              p.URL,
 		cacheTTL:         p.CacheTTLOrDefault(),
-		httpClient:       client.HTTPClient(),
+		httpClient:       client.WithSameHostRedirect(client.HTTPClient()),
 		cache:            make(map[string]introspectionCacheEntry),
 	}
 }
@@ -180,7 +180,7 @@ func (r *introspectionResolver) introspect(
 
 	if resp.StatusCode != http.StatusOK {
 		return introspectionResponse{}, fmt.Errorf(
-			"introspection endpoint %q returned status %d", r.url, resp.StatusCode,
+			"introspection endpoint returned status %d", resp.StatusCode,
 		)
 	}
 	var out introspectionResponse
