@@ -33,7 +33,8 @@ func TestMCPBackendClient_ConnectError_RedactsURL(t *testing.T) {
 
 func TestA2ABackendClient_ConnectError_RedactsURL(t *testing.T) {
 	stub := newStubA2AAgent(t, false)
-	stub.rpcQuery = "?custom=SECRET"
+	// クエリは SDK も伏せるので、パスにも入れる。
+	stub.rpcSuffix = "/SECRET?custom=SECRET"
 	server := stubAgentServer(stub)
 	c := NewA2ABackendClient("translator", server, nil)
 	t.Cleanup(c.Close)

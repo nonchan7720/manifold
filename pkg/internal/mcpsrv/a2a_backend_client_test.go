@@ -28,9 +28,9 @@ import (
 // /rpc をエンドポイントとする Agent Card（v1.0 または v0.3 形式）を公開し、受け取った
 // message/send をすべて記録して、設定されたイベントを返す。
 type stubA2AAgent struct {
-	rpcQuery string // カードに載せる送信先の URL のクエリ
-	srv      *httptest.Server
-	legacy   bool // serve a v0.3 card and speak the v0.3 JSON-RPC wire format
+	rpcSuffix string // カードに載せる送信先の URL の末尾に足す文字列
+	srv       *httptest.Server
+	legacy    bool // serve a v0.3 card and speak the v0.3 JSON-RPC wire format
 
 	mu       sync.Mutex
 	result   a2a.Event
@@ -66,7 +66,7 @@ func (s *stubA2AAgent) card() *a2a.AgentCard {
 		DefaultInputModes:  []string{"text/plain"},
 		DefaultOutputModes: []string{"text/plain"},
 		SupportedInterfaces: []*a2a.AgentInterface{{
-			URL:             s.srv.URL + "/rpc" + s.rpcQuery,
+			URL:             s.srv.URL + "/rpc" + s.rpcSuffix,
 			ProtocolBinding: a2a.TransportProtocolJSONRPC,
 			ProtocolVersion: a2a.Version,
 		}},
