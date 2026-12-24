@@ -24,8 +24,6 @@ With none of the [backend authentication](#backend-authentication) settings:
 
 Discovery does not run on `tools/list` or `tools/call`. It runs when a client logs in through the gateway (`/{server_name}/auth/login`), and the gateway process that handled the login keeps the result in memory. Until then, and again after that process restarts, a Bearer token sent to `/mcp/<name>` is not forwarded to the backend.
 
-The login requests the scopes the backend needs: the `scope` of the `WWW-Authenticate` header on its `401`, together with `scopes_supported` in its Protected Resource Metadata. Only when neither is present does it request every scope in the authorization server's `scopes_supported`. `offline_access` is added when the authorization server supports it. If you need other scopes, configure [`oauth2`](#oauth-20-oauth2) with `scopes`.
-
 With `forwardCallerToken: true`, the caller's token is sent to an MCP `http` backend on every request, with no discovery. This is for a backend that uses plain Bearer authentication and does not advertise OAuth.
 
 With `oauth2` set, the caller's token is also sent to an MCP `http` backend (the configured endpoints are used and nothing is auto-discovered) and to a top-level `agents` entry (on `message/send` only, not when fetching the Agent Card).

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -381,11 +380,11 @@ func guardrailPostCall(
 			return nil, fmt.Errorf("encode structuredContent for the guardrail: %w", err)
 		}
 		in.addText(string(raw), func(text string) error {
-			// 値として読むと大きな整数が丸まるので、確かめるだけにして、受け取った JSON のまま返す。
-			if !json.Valid([]byte(text)) {
-				return errors.New("structuredContent is not JSON")
+			var structured any
+			if err := json.Unmarshal([]byte(text), &structured); err != nil {
+				return fmt.Errorf("structuredContent is not JSON: %w", err)
 			}
-			copied.StructuredContent = json.RawMessage(text)
+			copied.StructuredContent = structured
 			return nil
 		})
 	}

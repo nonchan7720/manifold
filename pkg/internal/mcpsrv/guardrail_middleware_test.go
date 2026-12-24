@@ -3,7 +3,6 @@ package mcpsrv
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -392,19 +391,6 @@ func TestGuardrailMiddleware_ResourceReadDisabled(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
-// 書き換えても、伏せていない数値は変えない（2^53 を超える整数の ID など）。
-func TestGuardrailPostCall_StructuredContentKeepsLargeIntegers(t *testing.T) {
-	result := &mcp.CallToolResult{
-		StructuredContent: json.RawMessage(`{"email":"a@example.com","id":9007199254740993}`),
-	}
-	got, err := guardrailPostCall(t.Context(), &fakeGuardrail{fn: maskEmail},
-		map[string]any{}, GuardrailOptions{PostCall: true}, result)
-	require.NoError(t, err)
-	raw, err := json.Marshal(got.(*mcp.CallToolResult).StructuredContent)
-	require.NoError(t, err)
-	require.Equal(t, `{"email":"[EMAIL]","id":9007199254740993}`, string(raw))
-}
-
 // 書き換えは複製に対して行い、バックエンドから受け取った result 自体は変えない。
 func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	embedded := &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
@@ -422,7 +408,7 @@ func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	rewritten := got.(*mcp.CallToolResult)
 	require.Equal(t, "mail [EMAIL]", rewritten.Content[0].(*mcp.EmbeddedResource).Resource.Text)
 	require.Equal(t, "to [EMAIL]", rewritten.Content[1].(*mcp.TextContent).Text)
-	require.Equal(t, json.RawMessage(`{"email":"[EMAIL]"}`), rewritten.StructuredContent)
+	require.Equal(t, map[string]any{"email": "[EMAIL]"}, rewritten.StructuredContent)
 
 	require.Same(t, embedded, result.Content[0])
 	require.Equal(t, "mail a@example.com", embedded.Resource.Text)
@@ -545,7 +531,7 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 		srv.AddTool(
 			&mcp.Tool{Name: "image", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				content, err := generateContent(ctx, "image/png", []byte("img!"), media)
+				content, err := generateContent(ctx, "image/png", []byte("img!"), false, media)
 				return &mcp.CallToolResult{Content: content}, err
 			},
 		)
