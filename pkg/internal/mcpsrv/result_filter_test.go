@@ -861,6 +861,27 @@ func TestResultFilterRun_WaitsForMemory(t *testing.T) {
 	_, _, err = run.filter([]byte(`{"id": 1}`))
 	require.ErrorIs(t, err, context.Canceled)
 
+	// 待ち始めてから切断したときも同じ。
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	canceled := make(chan error, 1)
+	go func() {
+		_, _, err := (&resultFilterRun{ctx: ctx, query: query}).filter([]byte(`{"id": 1}`))
+		canceled <- err
+	}()
+	select {
+	case err := <-canceled:
+		t.Fatalf("returned without waiting for memory: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-canceled:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("kept waiting for memory after the caller disconnected")
+	}
+
 	done := make(chan string, 1)
 	go func() {
 		run := &resultFilterRun{ctx: t.Context(), query: query}
@@ -883,6 +904,23 @@ func TestResultFilterRun_WaitsForMemory(t *testing.T) {
 	}
 	require.True(t, resultFilterMemory.TryAcquire(resultFilterMemoryBudget))
 	resultFilterMemory.Release(resultFilterMemoryBudget)
+}
+
+// テキストと structuredContent の比較で読み込む分には、式が元の JSON より大きくした結果も含める。
+func TestResultFilterRun_ComparisonMemoryCoversTheResults(t *testing.T) {
+	query, err := jmespath.Compile("a"+strings.Repeat(" | [@,@][]", 10), jmespath.Features{})
+	require.NoError(t, err)
+	run := &resultFilterRun{ctx: t.Context(), query: query}
+	source, raw := `{"a":1}`, []byte(`{"a":2}`)
+	content := []mcp.Content{&mcp.TextContent{Text: source}}
+	require.NoError(t, run.filterTexts(content, slices.Clone(content)))
+	out, ok, err := run.filter(raw)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	decoded := jmespath.EstimateDecodeMemory
+	require.GreaterOrEqual(t, run.comparisonMemory(raw, out),
+		decoded(run.texts[0])+decoded(out)+decoded([]byte(source))+decoded(raw))
 }
 
 // 1 回の見積もりが合計の上限を超えても、待ち続けずに単独で走る。

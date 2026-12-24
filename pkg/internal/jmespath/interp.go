@@ -69,12 +69,12 @@ const decodedBytesPerNode = 128
 // EstimateMemory は、doc を Decode して式を適用するときに使うメモリの上限の見積もり（バイト）を、
 // 読み込まずに返す。同時に走る評価の合計を呼び出し側が抑えるためのもの。
 func EstimateMemory(doc []byte) int {
-	return EstimateDecodeMemory(doc) + evaluationMemory(len(doc), maxNodes(doc))
+	return EstimateDecodeMemory(doc) + evaluationMemory(decodedSize(doc), maxNodes(doc))
 }
 
 // EstimateDecodeMemory は、doc を Decode するときに使うメモリの上限の見積もり（バイト）を返す。
 func EstimateDecodeMemory(doc []byte) int {
-	return len(doc) + maxNodes(doc)*decodedBytesPerNode
+	return decodedSize(doc) + maxNodes(doc)*decodedBytesPerNode
 }
 
 // maxNodes は、doc の値の個数を超えない範囲で見積もる。どの値も、直前に "[" "," ":" のどれかが
