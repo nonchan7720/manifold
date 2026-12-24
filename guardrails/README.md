@@ -91,7 +91,7 @@ How fetching behaves:
 - A message part of a type other than `file` / `input_file` that is not known to carry no file (audio, video, documents and images in the shape of other APIs) cannot be read. It counts as a file whose content cannot be checked, like the ones below. `image_url` parts are not read here: the caller sends those images in `images`.
 - URLs of other hosts and files given by `file_id` are not fetched. They count as files whose content cannot be checked and are `BLOCKED` by default (`--allow-unsupported-files` lets them through).
 - A redirect is followed only when its target is an allowed host too.
-- A file larger than `--fetch-max-bytes` (default 20MiB) is `BLOCKED`; a failed fetch (timeout, a status other than 200) answers `502`. `--fetch-timeout` defaults to 30s.
+- A file larger than `--fetch-max-bytes` (default 20MiB) is `BLOCKED`, and so is a failure caused by the URL (a redirect to a host that is not allowed, or a 4xx other than 408 and 429). An outage of the source (a timeout, a failed connection, a 5xx, and so on) answers `502`. `--fetch-timeout` defaults to 30s.
 - What address an allowed host resolves to is not checked (so that hosts such as in-cluster storage can be allowed). Allow only hosts you trust, name resolution included.
 - URLs are never logged or put in error messages (they may carry signed tokens). Only the host name is.
 - **What was checked is not necessarily what the model reads later.** A server that can answer each fetch differently can get past the check. Allow only trusted hosts whose content cannot be swapped.
@@ -121,7 +121,7 @@ Point the `api_base` of LiteLLM's `generic_guardrail_api` at it. How LiteLLM beh
 ## How a request is handled
 
 1. The original request is sent downstream as it came (without `images` / `files`) and the decision is returned as is. What the downstream guardrail rewrites (masked `texts`, and `tools`, `tool_calls`, `structured_messages`, ...) goes back to the caller unchanged. A request without text is still sent when it has tool calls (`tool_calls`) or messages (`structured_messages`). When a request has no `texts`, the text inside its messages is taken out and checked like the text of a file (pass or block only), so that it does not go unchecked through a downstream guardrail that looks at `texts` alone.
-2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid UTF-8) are used as text directly. Everything else goes through `--extractor`.
+2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. A file declared as text whose content is recognizably an image, a PDF, and so on is transcribed as that type. Everything else goes through `--extractor`.
 3. The transcribed text is sent downstream in a call of its own. Its `input_type` is `request` by default: the content of a file is untrusted input from outside, and prompt-injection filters often apply to the input side only (change it with `--extracted-input-type`).
 4. A downstream rejection returns `BLOCKED`. When the downstream guardrail would rewrite the transcribed text (mask PII, ...), the file itself cannot be rewritten, so that is `BLOCKED` by default too (`--allow-intervened` lets it through).
 
@@ -130,8 +130,12 @@ These also return `BLOCKED`, because what cannot be checked does not go through:
 - A file of a type that cannot be transcribed (`--allow-unsupported-files` passes it unchecked).
 - A file whose transcription was cut off at the output limit (`--max-output-tokens`): the rest would go unchecked.
 - A file larger than `--max-file-bytes`.
+- A file whose content makes it impossible to transcribe: it is corrupt or encrypted, the service answered 400, 413, 415, or 422, or the LLM refused to transcribe it or output nothing.
+- A file declared as text that cannot be read as text: its declared `charset` is unknown or does not match the content, or the content has NUL characters or starts like a PDF. `--allow-unsupported-files` does not let these through. When the extractor supports the type, the file is transcribed instead.
 
-When the transcription or the downstream call fails it answers `502`, which the caller treats as a failure (Manifold rejects the call with `guardrail check failed`). An LLM that refuses to transcribe, or that outputs nothing, counts as a failure too (it is not passed as "a file without text"). The content of a file and its transcription are never logged.
+Misreading the structure of a message would leave a part unchecked, so a request with keys that differ only in case, such as `content` and `Content`, is answered with `400`. When a part passes a file in several ways (such as `file_data` and `file_url`), all of them are checked.
+
+When an outage of the transcription service or the downstream guardrail makes a decision impossible, it answers `502`, which the caller treats as a failure (Manifold rejects the call with `guardrail check failed`). If the caller is configured to let calls through when the guardrail is unreachable (fail open), a `502` passes unchecked. The content of a file and its transcription are never logged.
 
 ## Transcription (`--extractor`)
 

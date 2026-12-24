@@ -4,6 +4,7 @@ package google
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/nonchan7720/manifold/guardrails/internal/extract"
@@ -64,12 +65,18 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 			Temperature:     genai.Ptr[float32](0),
 		},
 	)
+	if apiErr, ok := errors.AsType[genai.APIError](err); ok && extract.FileRejected(apiErr.Code) {
+		return "", fmt.Errorf("google: generate content: %w: %w", extract.ErrUnreadable, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("google: generate content: %w", err)
 	}
 	// 候補が無いのは、入力が安全性フィルタ等で拒否されたとき。
 	if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0] == nil {
-		return "", fmt.Errorf("google: generate content returned no candidate")
+		return "", fmt.Errorf(
+			"google: generate content returned no candidate: %w",
+			extract.ErrUnreadable,
+		)
 	}
 	// STOP 以外では、書き起こしが最後まで得られていない。
 	switch reason := resp.Candidates[0].FinishReason; {
@@ -77,7 +84,11 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 		return "", extract.ErrTruncated
 	case reason != genai.FinishReasonStop:
 		// SAFETY・RECITATION など。
-		return "", fmt.Errorf("google: generate content finished with %q", reason)
+		return "", fmt.Errorf(
+			"google: generate content finished with %q: %w",
+			reason,
+			extract.ErrUnreadable,
+		)
 	}
 	return extract.Transcript(resp.Text())
 }

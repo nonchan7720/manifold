@@ -24,6 +24,9 @@ var errFetchTooLarge = errors.New("fetch: the file exceeds the size limit")
 var (
 	errFetchTooManyRedirects = errors.New("too many redirects")
 	errFetchRedirectDenied   = errors.New("redirected to a host that is not allowed")
+	// errFetchRefused は、取得できない原因が URL にあること（許可していないリダイレクト先、
+	// 4xx の応答）を表す。取得先の障害とは分ける（理由は extract.ErrUnreadable と同じ）。
+	errFetchRefused = errors.New("the file cannot be fetched")
 )
 
 // allowedHost は URL の取得を許可するホスト1件。
@@ -179,6 +182,11 @@ func (f *Fetcher) Fetch(
 		return extract.SourceFile{}, true, fetchFailure(u.Hostname(), err)
 	}
 	defer resp.Body.Close() //nolint: errcheck
+	if isClientError(resp.StatusCode) {
+		return extract.SourceFile{}, true, fmt.Errorf(
+			"fetch: %s returned status %d: %w", u.Hostname(), resp.StatusCode, errFetchRefused,
+		)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return extract.SourceFile{}, true, fmt.Errorf(
 			"fetch: %s returned status %d", u.Hostname(), resp.StatusCode,
@@ -191,9 +199,7 @@ func (f *Fetcher) Fetch(
 	if int64(len(data)) > f.maxBytes {
 		return extract.SourceFile{}, true, errFetchTooLarge
 	}
-	return extract.SourceFile{
-		MIMEType: extract.NormalizeMIME(resp.Header.Get("Content-Type"), data), Data: data,
-	}, true, nil
+	return extract.NewSourceFile("", resp.Header.Get("Content-Type"), data), true, nil
 }
 
 // fetchFailure は取得の失敗 err を、ホスト名と失敗の種類だけのエラーにする。
@@ -202,12 +208,17 @@ func (f *Fetcher) Fetch(
 // 失敗したときは内側のエラーにも Location の値（署名付きのトークンを含みうる）が
 // 入るため。
 func fetchFailure(host string, err error) error {
-	kind := extract.RequestFailure(err)
-	switch {
-	case errors.Is(err, errFetchRedirectDenied):
-		kind = errFetchRedirectDenied.Error()
-	case errors.Is(err, errFetchTooManyRedirects):
-		kind = errFetchTooManyRedirects.Error()
+	for _, refused := range []error{errFetchRedirectDenied, errFetchTooManyRedirects} {
+		if errors.Is(err, refused) {
+			return fmt.Errorf("fetch: %s: %w: %w", host, errFetchRefused, refused)
+		}
 	}
-	return fmt.Errorf("fetch: %s: %s", host, kind)
+	return fmt.Errorf("fetch: %s: %s", host, extract.RequestFailure(err))
+}
+
+// isClientError は、status が要求した URL に原因のあるエラー（4xx）かを返す。待てば直る
+// 408 と 429 は除く。
+func isClientError(status int) bool {
+	return status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
