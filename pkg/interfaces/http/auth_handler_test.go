@@ -392,17 +392,26 @@ func TestRegisterClientEndpoint_InvalidJSON(t *testing.T) {
 
 // 登録は未認証で受け付けて長く保存するので、大きな登録は保存しない。
 func TestRegisterClientEndpoint_OversizedBody_Rejected(t *testing.T) {
-	st := newMockStore(map[string]string{})
-	h := &AuthHandler{store: st}
-	body := `{"redirect_uris":["https://client.example.com/cb"],"client_name":"` +
-		strings.Repeat("x", maxDCRBodyBytes) + `"}`
-	req := httptest.NewRequestWithContext(
-		t.Context(), http.MethodPost, "/myserver/auth/clients", strings.NewReader(body),
-	)
-	rw := httptest.NewRecorder()
-	h.RegisterClientEndpoint(rw, req, &config.Server{Name: "myserver"})
-	require.Equal(t, http.StatusBadRequest, rw.Code)
-	require.Empty(t, st.data)
+	const valid = `{"redirect_uris":["https://client.example.com/cb"]}`
+	for name, body := range map[string]string{
+		"long value": `{"redirect_uris":["https://client.example.com/cb"],"client_name":"` +
+			strings.Repeat("x", maxDCRBodyBytes) + `"}`,
+		"trailing spaces": valid + strings.Repeat(" ", maxDCRBodyBytes),
+		"trailing value":  valid + valid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newMockStore(map[string]string{})
+			h := &AuthHandler{store: st}
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, "/myserver/auth/clients", strings.NewReader(body),
+			)
+			rw := httptest.NewRecorder()
+			h.RegisterClientEndpoint(rw, req, &config.Server{Name: "myserver"})
+			require.Equal(t, http.StatusBadRequest, rw.Code)
+			require.Contains(t, rw.Body.String(), "invalid_client_metadata")
+			require.Empty(t, st.data)
+		})
+	}
 }
 
 func TestRegisterClientEndpoint_NoRedirectURIs(t *testing.T) {
