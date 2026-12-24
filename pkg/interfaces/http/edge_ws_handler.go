@@ -112,7 +112,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
-	err = wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+	err = writeEdgeFrame(ctx, conn, mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
 		Origins:      h.gateway.Origins(),
