@@ -174,3 +174,33 @@ func TestEdgeTransport_RoundTrip_ClientCallsServerTool(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "pong", text.Text)
 }
+
+// タブが不正な JSON-RPC を送るとセッションは終わるが、WebSocket は生きている。以後に届く
+// フレームは読み捨て、チャネルに溜めない。
+func TestEdgeTransport_SessionEndedByMalformedFrame_DrainsIncoming(t *testing.T) {
+	toClient := make(chan json.RawMessage, 1)
+	toServer := make(chan json.RawMessage, 16)
+	server := mcp.NewServer(&mcp.Implementation{Name: "page", Version: "0.0.1"}, nil)
+	_, err := server.Connect(t.Context(), &EdgeTransport{
+		Sender: &bridgedSender{peerIncoming: toClient}, Incoming: toServer,
+	}, nil)
+	require.NoError(t, err)
+	client := mcp.NewClient(&mcp.Implementation{Name: "manifold", Version: "0.0.1"}, nil)
+	session, err := client.Connect(t.Context(), &EdgeTransport{
+		Sender: &bridgedSender{peerIncoming: toServer}, Incoming: toClient,
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { close(toServer) })
+
+	toClient <- json.RawMessage(`{"not":"json-rpc"}`)
+	_ = session.Wait()
+
+	for i := range 10 {
+		select {
+		case toClient <- json.RawMessage(`{}`):
+		case <-time.After(5 * time.Second):
+			t.Fatalf("frame %d stayed in the channel after the session ended", i)
+		}
+	}
+	close(toClient)
+}

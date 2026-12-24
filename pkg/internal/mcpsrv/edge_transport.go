@@ -73,7 +73,18 @@ func (c *edgeConnection) Write(ctx context.Context, msg jsonrpc.Message) error {
 	})
 }
 
+// Close は接続を閉じ、以後に届くフレームを読み捨てる。
+//
+// セッションは WebSocket が生きたまま終わることがある（タブが不正な JSON-RPC を送った
+// ときなど）。Incoming を読む者がいなくなると、届いたフレームがチャネルに溜まって残る。
+// 読み捨ては、edge 接続が Incoming を閉じる（app.down、置き換え、切断）まで続く。
 func (c *edgeConnection) Close() error {
-	c.closeOnce.Do(func() { close(c.closed) })
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		go func() {
+			for range c.transport.Incoming {
+			}
+		}()
+	})
 	return nil
 }
