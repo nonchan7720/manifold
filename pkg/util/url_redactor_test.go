@@ -35,7 +35,7 @@ func TestURLRedactor(t *testing.T) {
 			"longest configured url wins", "https://api.example.com/botSECRETKEY/v2/SECRETSUB/x",
 			"https://api.example.com/REDACTED/v2/REDACTED/x",
 		},
-		{"configured query", "https://q.example.com/mcp?k=SECRETKEY", "https://q.example.com/mcp?REDACTED"},
+		{"configured query", "https://q.example.com/mcp?k=SECRETKEY", "https://q.example.com/mcp?k=REDACTED"},
 		{"plain path", "https://plain.example.com/api/v1/users", "https://plain.example.com/api/v1/users"},
 		{"another path", "https://api.example.com/botSECRETKEY2/x", "https://api.example.com/botSECRETKEY2/x"},
 		{
@@ -93,6 +93,7 @@ func TestURLRedactor_RewrittenURLs(t *testing.T) {
 		"https://q.example/mcp?k=SECRET%4bEY&z=SECRETSUB",
 		"https://flag.example/mcp?SECRET%4bEY",
 		"https://[2001:db8::1]:8080/SECRETKEY",
+		"http://:8181/v1/SECRETKEY",
 	)
 	nest := func(base, inner string) string { return base + "?u=" + url.QueryEscape(inner) }
 	hidden := "https://b.example:8080/s/REDACTED/mcp"
@@ -128,6 +129,19 @@ func TestURLRedactor_RewrittenURLs(t *testing.T) {
 		{"host that ends with a configured host", "https://ab.example/SECRETKEY", "https://ab.example/SECRETKEY"},
 		{"subdomain of a configured host", "https://x.b.example/SECRETKEY", "https://x.b.example/SECRETKEY"},
 		{"no scheme", "xb.example/SECRETKEY", "xb.example/REDACTED"},
+		{"list of backends", "https://b.example/SECRETKEY,https://q.example/mcp?k=SECRETKEY,https://a.example/SECRETSUB",
+			"https://b.example/REDACTED,https://q.example/mcp?k=REDACTED"},
+		{"secret of the outer host after another host", "https://a.example/x/https://b.example/SECRETKEY/SECRETSUB?u=1",
+			"https://a.example/x/https://b.example/REDACTED/REDACTED?u=1"},
+		{"printed as a list", "[https://b.example/SECRETKEY]", "[https://b.example/REDACTED]"},
+		{"not escaped before another parameter", "https://f.example/?u=https://b.example/SECRETKEY&v=1",
+			"https://f.example/?u=https://b.example/REDACTED&v=1"},
+		{"escaped slash after the secret", "https://b.example/SECRETKEY%2Fitems", "https://b.example/REDACTED%2Fitems"},
+		{"longer segment", "https://b.example/SECRETKEY-2/SECRETKEY_2", "https://b.example/SECRETKEY-2/SECRETKEY_2"},
+		{"absolute host name", "https://b.example.:8080/SECRETKEY", "https://b.example.:8080/REDACTED"},
+		{"no host name", "Post \"http://:8181/v1/SECRETKEY\": EOF", "Post \"http://:8181/v1/REDACTED\": EOF"},
+		{"port of another host", "http://other.example:8181/SECRETKEY", "http://other.example:8181/SECRETKEY"},
+		{"message without a URL", "http request method=POST", "http request method=POST"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, r.Text(tt.in))
@@ -145,7 +159,7 @@ func TestURLRedactor_RewrittenURLs(t *testing.T) {
 func TestURLRedactor_LongInput(t *testing.T) {
 	backends := []string{"https://a.example/SECRETKEY?k=SECRETSUB", "https://b.example/SECRETKEY"}
 	manyHosts := ""
-	for i := range 30 {
+	for i := range 50 {
 		backends = append(backends, fmt.Sprintf("https://h%d.example/SECRETKEY", i))
 		manyHosts += fmt.Sprintf("h%d.example%%2F", i)
 	}
@@ -154,12 +168,36 @@ func TestURLRedactor_LongInput(t *testing.T) {
 		manyHosts,
 		"a.example", "a.example/", "a.example?u=", "a.example/?b.example%2F", "%25", "a.example%25",
 		"a.example%2F", "https://a.example/x?u=https%3A%2F%2F",
+		"a.example/?" + strings.Repeat("%2B", 1<<10), "a.example/" + strings.Repeat("x/", 1<<10),
 	} {
 		start := time.Now()
 		out := r.Text(strings.Repeat(unit, (16<<10)/len(unit)) + "a.example/SECRETKEY")
 		require.Less(t, time.Since(start), 10*time.Second, unit)
 		require.NotContains(t, out, "SECRETKEY", unit)
 	}
+}
+
+// 文章に現れる設定済みのホストの数だけ、全体を調べ直さない。
+func TestURLRedactor_ManyHosts(t *testing.T) {
+	const hosts = 50
+	var backends []string
+	manyHosts := ""
+	for i := range hosts {
+		backends = append(backends, fmt.Sprintf("https://h%02d.example/SECRETKEY", i))
+		manyHosts += fmt.Sprintf("h%02d.example/x ", i)
+	}
+	r := NewURLRedactor(backends...)
+	fastest := func(text string) time.Duration {
+		best := time.Hour
+		for range 5 {
+			start := time.Now()
+			r.Text(text)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	oneHost := fastest(strings.Repeat("h00.example/x ", 20*hosts))
+	require.Less(t, fastest(strings.Repeat(manyHosts, 20)), 3*oneHost)
 }
 
 // 正規表現の (?i) は "ſ"（U+017F）と "K"（U+212A）を "s"・"k" と同じとみなすが、strings.ToLower は
@@ -170,10 +208,32 @@ func TestURLRedactor_HostCaseFolding(t *testing.T) {
 		"mcp.ſentry.dev":            "mcp.ſentry.dev",
 		"mcp.ſentry.dev/SECRETKEY":  "mcp.ſentry.dev/REDACTED",
 		"MCP.SENTRY.DEV/SECRETKEY":  "MCP.SENTRY.DEV/REDACTED",
-		"SK.example/SECRETSUB?q=1":  "SK.example/REDACTED?REDACTED",
+		"SK.example/SECRETSUB?q=1":  "SK.example/REDACTED?q=REDACTED",
 		"s\u212a.example/SECRETSUB": "s\u212a.example/REDACTED",
 	} {
 		require.Equal(t, want, r.Text(in))
+	}
+}
+
+// net/http は、ASCII でないホスト名を、設定に書かれた大文字小文字のままエスケープして記録する。
+func TestURLRedactor_NonASCIIHost(t *testing.T) {
+	for _, host := range []string{
+		"bücher.example", "BÜCHER.example", "Пример.example", "日本語.example", "ſk.example",
+		"b%C3%BCcher.example",
+	} {
+		t.Run(host, func(t *testing.T) {
+			backend := "https://" + host + ":8080/s/SECRETKEY/mcp"
+			r := NewURLRedactor(backend)
+			u, err := url.Parse(backend)
+			require.NoError(t, err)
+			for _, in := range []string{
+				backend, u.String(), "https://f.example/?u=" + url.QueryEscape(backend),
+				"https://f.example/?u=" + url.QueryEscape(u.String()),
+				"https://f.example/?u=" + url.QueryEscape("https://g.example/?u="+url.QueryEscape(u.String())),
+			} {
+				require.Equal(t, strings.ReplaceAll(in, "SECRETKEY", "REDACTED"), r.Text(in))
+			}
+		})
 	}
 }
 
