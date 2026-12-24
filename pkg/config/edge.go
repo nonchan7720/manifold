@@ -103,10 +103,29 @@ func NormalizeOrigin(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("origin must be a valid URL")
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("origin must use http or https")
 	}
+	return bareOrigin(u)
+}
+
+// normalizePageOrigin は、ブラウザや WebView が Origin ヘッダーに付ける値を正規化する。
+// NormalizeOrigin と違い、デスクトップやモバイルのアプリの画面が使う独自のスキーム
+// （tauri://localhost、app://obsidian.md など）も受け付ける。
+func normalizePageOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("origin must be a valid URL")
+	}
+	if u.Scheme == "" {
+		return "", fmt.Errorf("origin must include a scheme")
+	}
+	return bareOrigin(u)
+}
+
+// bareOrigin は、u がスキームとホストだけなら、正規化した Origin を返す。
+func bareOrigin(u *url.URL) (string, error) {
+	scheme := strings.ToLower(u.Scheme)
 	if u.Host == "" {
 		return "", fmt.Errorf("origin must include a host")
 	}

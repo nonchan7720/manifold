@@ -47,6 +47,16 @@ func TestRedactURL(t *testing.T) {
 			"https://example.com/@scope/pkg?q=a%40b",
 		},
 		{"unparsable", "https://user:p%zz/x@example.com/", "https://REDACTED@example.com/"},
+		{
+			"userinfo and an at sign in the query",
+			"https://user:pass@as.example/token?login_hint=a@b.example&code=S",
+			"https://REDACTED",
+		},
+		{
+			"unparsable with an at sign in the query",
+			"https://h/%zz?email=a@b.example&code=S",
+			"https://REDACTED",
+		},
 		{"unescaped slash in password", "https://user:12/34@host/x", "https://REDACTED@host/x"},
 		{
 			"unescaped at sign and slash in password",

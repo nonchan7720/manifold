@@ -110,7 +110,7 @@ func redactText(text string, depth int) (_ string, masked bool) {
 
 // redactUserinfo は、URL の userinfo をまとめてマスクする。ユーザー名だけを残さないのは、
 // "https://TOKEN@host" や "https://TOKEN:x-oauth-basic@host" のように、ユーザー名の側が
-// トークンの形式があるため。
+// トークンの形式があるため。"@" がクエリより後ろにしか無ければ、残りもすべてマスクする。
 func redactUserinfo(rawURL string) (_ string, masked bool) {
 	scheme, rest, ok := strings.Cut(rawURL, "://")
 	if !ok {
@@ -119,6 +119,11 @@ func redactUserinfo(rawURL string) (_ string, masked bool) {
 	at := strings.LastIndex(rest[:userinfoSearchEnd(rawURL, rest)], "@")
 	if at <= 0 {
 		return rawURL, false
+	}
+	if strings.ContainsAny(rest[:at], "?#") {
+		// この "@" は、userinfo ではなくクエリの値の中かもしれない。その場合、後ろはホストでは
+		// なく、値の残りとほかのパラメータなので、残さない。
+		return scheme + "://" + redactedValue, true
 	}
 	return scheme + "://" + redactedValue + rest[at:], true
 }
