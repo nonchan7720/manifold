@@ -2,9 +2,12 @@ package util
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -78,6 +81,84 @@ func TestURLRedactor(t *testing.T) {
 			require.Equal(t, tt.want, r.Text(tt.in))
 			require.Equal(t, tt.want, r.Text(r.Text(tt.in)), "redacting twice changes nothing")
 		})
+	}
+}
+
+// 設定の URL は、別の URL の中に入ったり、クエリを組み立て直したりした形でも記録される。
+func TestURLRedactor_RewrittenURLs(t *testing.T) {
+	const backend = "https://b.example:8080/s/SECRETKEY/mcp"
+	r := NewURLRedactor(
+		backend,
+		"https://a.example/bot/SECRETSUB",
+		"https://q.example/mcp?k=SECRET%4bEY&z=SECRETSUB",
+		"https://flag.example/mcp?SECRET%4bEY",
+		"https://[2001:db8::1]:8080/SECRETKEY",
+	)
+	nest := func(base, inner string) string { return base + "?u=" + url.QueryEscape(inner) }
+	hidden := "https://b.example:8080/s/REDACTED/mcp"
+	for _, tt := range []struct{ name, in, want string }{
+		{"in the query of another host", nest("https://f.example/", backend), nest("https://f.example/", hidden)},
+		{"nested twice", nest("https://f.example/", nest("https://g.example/", backend)),
+			nest("https://f.example/", nest("https://g.example/", hidden))},
+		{"in a relative URL", nest("/authorize", backend), nest("/authorize", hidden)},
+		{"in the query of the same host", nest("https://b.example/x", backend), nest("https://b.example/x", hidden)},
+		{"in the query of a configured host", nest("https://a.example/x", backend), nest("https://a.example/x", hidden)},
+		{"not escaped in a query", "https://b.example/x?u=" + backend, "https://b.example/x?u=" + hidden},
+		{"not escaped in a path", "https://a.example/x/" + backend, "https://a.example/x/" + hidden},
+		{"escaped in a path", "https://b.example/x/" + url.QueryEscape(backend) + "/y",
+			"https://b.example/x/" + url.QueryEscape(hidden) + "/y"},
+		{"in a comma-separated list", "https://a.example/x," + backend, "https://a.example/x," + hidden},
+		{"IPv6 host", nest("https://f.example/", "https://[2001:db8::1]:8080/SECRETKEY"),
+			nest("https://f.example/", "https://[2001:db8::1]:8080/REDACTED")},
+		{"IPv6 host nested twice",
+			nest("https://f.example/", nest("https://g.example/", "https://[2001:db8::1]:8080/SECRETKEY")),
+			nest("https://f.example/", nest("https://g.example/", "https://[2001:db8::1]:8080/REDACTED"))},
+		{"broken escape", "f?u=b.example%2FSECRETKEY%2", "f?u=b.exampleREDACTED"},
+		{"re-encoded query", "https://q.example/mcp?k=SECRETKEY&z=SECRETSUB",
+			"https://q.example/mcp?k=REDACTED&z=REDACTED"},
+		{"re-encoded query with other parameters", "https://q.example/mcp?a=1&k=SECRETKEY&m=2&z=SECRETSUB.",
+			"https://q.example/mcp?a=1&k=REDACTED&m=2&z=REDACTED."},
+		{"path appended to the query", "https://q.example/mcp?k=SECRETKEY&z=SECRETSUB%2Fitems",
+			"https://q.example/mcp?k=REDACTED&z=REDACTED"},
+		{"query parameter without a value", "https://flag.example/mcp?SECRETKEY=&a=1",
+			"https://flag.example/mcp?REDACTED&a=1"},
+		{"re-encoded query in another URL", nest("https://f.example/", "https://q.example/mcp?k=SECRETKEY"),
+			nest("https://f.example/", "https://q.example/mcp?k=REDACTED")},
+		{"other values of the same parameter", "https://q.example/mcp?k=SECRETKEY2", "https://q.example/mcp?k=SECRETKEY2"},
+		{"host that ends with a configured host", "https://ab.example/SECRETKEY", "https://ab.example/SECRETKEY"},
+		{"subdomain of a configured host", "https://x.b.example/SECRETKEY", "https://x.b.example/SECRETKEY"},
+		{"no scheme", "xb.example/SECRETKEY", "xb.example/REDACTED"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, r.Text(tt.in))
+			require.Equal(t, tt.want, r.Text(r.Text(tt.in)), "redacting twice changes nothing")
+		})
+	}
+	require.Equal(
+		t,
+		"resource="+url.QueryEscape(hidden),
+		r.Query("resource="+url.QueryEscape(backend)),
+	)
+}
+
+// 記録する文字列には、呼び出し元が決める長いもの（User-Agent など）も含まれる。
+func TestURLRedactor_LongInput(t *testing.T) {
+	backends := []string{"https://a.example/SECRETKEY?k=SECRETSUB", "https://b.example/SECRETKEY"}
+	manyHosts := ""
+	for i := range 30 {
+		backends = append(backends, fmt.Sprintf("https://h%d.example/SECRETKEY", i))
+		manyHosts += fmt.Sprintf("h%d.example%%2F", i)
+	}
+	r := NewURLRedactor(backends...)
+	for _, unit := range []string{
+		manyHosts,
+		"a.example", "a.example/", "a.example?u=", "a.example/?b.example%2F", "%25", "a.example%25",
+		"a.example%2F", "https://a.example/x?u=https%3A%2F%2F",
+	} {
+		start := time.Now()
+		out := r.Text(strings.Repeat(unit, (16<<10)/len(unit)) + "a.example/SECRETKEY")
+		require.Less(t, time.Since(start), 10*time.Second, unit)
+		require.NotContains(t, out, "SECRETKEY", unit)
 	}
 }
 
