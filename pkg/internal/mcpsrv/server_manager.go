@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -680,6 +681,11 @@ func generateContent(
 		if contentType != declaredType {
 			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
 		}
+		if encodesText(data) {
+			recordUploadedFile(ctx, func() guardrail.File {
+				return guardrail.File{MIMEType: contentType, Data: data}
+			})
+		}
 		return []mcp.Content{
 			&mcp.TextContent{
 				Text: string(data),
@@ -738,10 +744,16 @@ func binaryTextContent(ctx context.Context, fileType string, data []byte) mcp.Co
 	baseType = strings.TrimSpace(baseType)
 	isText := oastomcptool.IsTextContentType(baseType) ||
 		slices.Contains(lineTextTypes, baseType) || json.Valid(data)
-	if len(data) > 0 && !isText {
+	if encodesText(data) || len(data) > 0 && !isText {
 		recordUploadedFile(ctx, file)
 	}
 	return &mcp.TextContent{Text: string(data)}
+}
+
+// encodesText は、data が、テキストとして読めても中の文章を符号化できる形式（RTF と PDF）かを返す。
+// 種類の申告や判定（RTF は text/rtf になる）ではテキストと区別できないので、中身で決める。
+func encodesText(data []byte) bool {
+	return guardrail.IsRTF(data) || bytes.HasPrefix(data, []byte("%PDF-"))
 }
 
 // warnAuthValueProblem は、認証に使えない authValue を警告する。警告が無いと、バックエンドの 401 や
