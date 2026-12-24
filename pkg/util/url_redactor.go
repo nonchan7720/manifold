@@ -95,7 +95,8 @@ func (r *URLRedactor) add(host string, u *url.URL) (found bool) {
 			found = true
 		}
 	}
-	if u.RawQuery != "" {
+	// 短いクエリ（"v=1" など）は、ほかの引数の一部（"rev=12"）にも当たる。引数ごとの照合に任せる。
+	if len(u.RawQuery) > maxPlainSegmentLen {
 		r.queries = append(r.queries, querySecret{host, u.RawQuery})
 	}
 	for param := range strings.SplitSeq(u.RawQuery, "&") {
