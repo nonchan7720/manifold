@@ -48,7 +48,8 @@ func (u *ContentManagementService) SaveContent(
 	return id, respURL.String(), nil
 }
 
-// StoredContent は、SaveContent に data を渡したときに実際に保存される内容を返す。
+// StoredContent は、SaveContent に data を渡したときに実際に保存される内容（base64 なら
+// デコードしたもの）を返す。
 func StoredContent(data []byte) []byte { return decodeBase64(data) }
 
 func decodeBase64(v []byte) (raw []byte) {

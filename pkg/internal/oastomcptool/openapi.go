@@ -2767,7 +2767,7 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
 		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return []byte(base64.URLEncoding.EncodeToString(respBody)), contentType, nil
+			return encodeResponse(ctx, respBody), contentType, nil
 		}
 		return respBody, contentType, nil
 	}

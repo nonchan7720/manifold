@@ -226,6 +226,10 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 		// 送った画像と同じものを返しただけなら、書き換えではない。images を返したのに
 		// 送ったものと違えば、空（すべて取り除いた）でも書き換えとして扱う。
 		filesRewritten := out.Images != nil && !slices.Equal(out.Images, images)
+		if len(req.Texts) == 0 && (len(files) > 0 || len(images) > 0 && out.Images == nil) {
+			// 送ったのがファイルだけなら、書き換えたいのはファイルしかない。
+			filesRewritten = true
+		}
 		return Result{
 			Action: ActionIntervened, Texts: out.Texts, FilesRewritten: filesRewritten,
 		}, nil
