@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // errGuardrailUnavailable is returned when the guardrail could not decide
@@ -357,8 +360,9 @@ func guardrailPostCall(
 				if *field == "" || *field == v.URI {
 					continue
 				}
-				in.addText(*field, func(text string) error {
-					*field = text
+				sent, restore := hideLinkURI(*field, v.URI)
+				in.addText(sent, func(text string) error {
+					*field = restore(text)
 					copied.Content[i] = &rewritten
 					return nil
 				})
@@ -396,6 +400,26 @@ func guardrailPostCall(
 		return result, nil
 	}
 	return &copied, nil
+}
+
+// hideLinkURI returns text with the path and query of every occurrence of uri
+// removed, so that a credential in them does not reach the guardrail, and a
+// function that puts uri back into the text the guardrail returned. The host
+// stays. A uri without a host is left alone: it is not a link to download from,
+// and removing it could hide any part of text from the check.
+func hideLinkURI(text, uri string) (sent string, restore func(string) string) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme == "" || u.Host == "" || !strings.Contains(text, uri) {
+		return text, func(s string) string { return s }
+	}
+	hidden := util.URLOrigin(uri) + "/REDACTED"
+	sent = strings.ReplaceAll(text, uri, hidden)
+	return sent, func(s string) string {
+		if s == sent {
+			return text
+		}
+		return strings.ReplaceAll(s, hidden, uri)
+	}
 }
 
 func logGuardrailDecision(
