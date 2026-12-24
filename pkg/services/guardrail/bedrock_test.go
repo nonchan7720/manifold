@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -22,15 +23,20 @@ type fakeBedrock struct {
 	mu     sync.Mutex
 	inputs []*bedrockruntime.ApplyGuardrailInput
 	fn     func(text string) (*bedrockruntime.ApplyGuardrailOutput, error)
+	// ctxFn は、ctx を見るときに fn の代わりに使う。
+	ctxFn func(ctx context.Context, text string) (*bedrockruntime.ApplyGuardrailOutput, error)
 }
 
 func (f *fakeBedrock) ApplyGuardrail(
-	_ context.Context, in *bedrockruntime.ApplyGuardrailInput, _ ...func(*bedrockruntime.Options),
+	ctx context.Context, in *bedrockruntime.ApplyGuardrailInput, _ ...func(*bedrockruntime.Options),
 ) (*bedrockruntime.ApplyGuardrailOutput, error) {
 	f.mu.Lock()
 	f.inputs = append(f.inputs, in)
 	f.mu.Unlock()
 	text := in.Content[0].(*types.GuardrailContentBlockMemberText).Value.Text
+	if f.ctxFn != nil {
+		return f.ctxFn(ctx, aws.ToString(text))
+	}
 	return f.fn(aws.ToString(text))
 }
 
@@ -137,6 +143,69 @@ func TestBedrockHandler_Blocked(t *testing.T) {
 			require.Equal(t, Result{Action: ActionBlocked, BlockedReason: tc.wantReason}, res)
 		})
 	}
+}
+
+// 拒否と失敗の両方があれば、拒否を返す。拒否と決まったら、残りを待たない。
+func TestBedrockHandler_BlockedWins(t *testing.T) {
+	blocked := &bedrockruntime.ApplyGuardrailOutput{
+		Action: types.GuardrailActionGuardrailIntervened,
+	}
+	apply := func(
+		t *testing.T,
+		fn func(ctx context.Context, text string) (*bedrockruntime.ApplyGuardrailOutput, error),
+	) {
+		t.Helper()
+		res, err := bedrockClient(t, &fakeBedrock{ctxFn: fn}).Apply(t.Context(), Request{
+			Texts: []string{"other", "bad"}, InputType: InputTypeRequest,
+		})
+		require.NoError(t, err)
+		require.Equal(t, ActionBlocked, res.Action)
+	}
+	t.Run("over a failure", func(t *testing.T) {
+		started, failed := make(chan struct{}), make(chan struct{})
+		apply(t, func(
+			_ context.Context, text string,
+		) (*bedrockruntime.ApplyGuardrailOutput, error) {
+			if text == "bad" {
+				close(started)
+				<-failed
+				return blocked, nil
+			}
+			<-started
+			defer close(failed)
+			return nil, errors.New("ThrottlingException")
+		})
+	})
+	t.Run("without waiting", func(t *testing.T) {
+		started := make(chan struct{})
+		apply(t, func(
+			ctx context.Context, text string,
+		) (*bedrockruntime.ApplyGuardrailOutput, error) {
+			if text == "bad" {
+				<-started
+				return blocked, nil
+			}
+			close(started)
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Second):
+				t.Error("the other text was not canceled")
+			}
+			return nil, ctx.Err()
+		})
+	})
+}
+
+// 1 件が失敗したら、残りは送らない。
+func TestBedrockHandler_StopsAfterFailure(t *testing.T) {
+	f := &fakeBedrock{fn: func(string) (*bedrockruntime.ApplyGuardrailOutput, error) {
+		return nil, errors.New("ThrottlingException")
+	}}
+	_, err := bedrockClient(t, f).Apply(t.Context(), Request{
+		Texts: make([]string, 100), InputType: InputTypeRequest,
+	})
+	require.Error(t, err)
+	require.LessOrEqual(t, len(f.inputs), bedrockApplyConcurrency)
 }
 
 func TestBedrockHandler_Errors(t *testing.T) {

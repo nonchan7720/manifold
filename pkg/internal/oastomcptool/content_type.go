@@ -1,8 +1,11 @@
 package oastomcptool
 
 import (
+	"context"
+	"encoding/base64"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 // textualApplicationTypes はテキストとして扱う application/* の Content-Type。
@@ -51,4 +54,22 @@ func IsTextContentType(contentType string) bool {
 // エラー応答、JSON/テキストの応答（202 のステータス等）は生のまま返す。
 func shouldBase64EncodeResponse(isBinaryResponse bool, statusCode int, contentType string) bool {
 	return isBinaryResponse && statusCode < 300 && !IsTextContentType(contentType)
+}
+
+type encodedReportKey struct{}
+
+// WithEncodedReport は、ToolFunc に渡す ctx と、ToolFunc が応答を base64 にして返したかどうかを
+// 返す関数を返す。Content-Type や中身からは、base64 にしたかどうかを正しく決められない
+// （3xx は base64 にしない、呼び出し側が Content-Type を書き換えることがある）。
+func WithEncodedReport(ctx context.Context) (_ context.Context, encoded func() bool) {
+	var report atomic.Bool
+	return context.WithValue(ctx, encodedReportKey{}, &report), report.Load
+}
+
+// encodeResponse は body を base64 にし、そのことを WithEncodedReport の呼び出し側へ伝える。
+func encodeResponse(ctx context.Context, body []byte) []byte {
+	if report, ok := ctx.Value(encodedReportKey{}).(*atomic.Bool); ok {
+		report.Store(true)
+	}
+	return []byte(base64.URLEncoding.EncodeToString(body))
 }

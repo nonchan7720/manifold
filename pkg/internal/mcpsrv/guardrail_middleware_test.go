@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/stretchr/testify/require"
@@ -441,6 +446,74 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
+// storage が無いとき、文書は base64 のテキストで返る。中身はファイルとして検査し、同じ中身の
+// base64 はテキストとして送らない（ガードレールが受け付ける大きさを超えやすくなる）。
+// base64 にしないで返した応答は、これまでどおりテキストとして検査する。
+func TestGuardrailMiddleware_PostCallChecksEncodedFiles(t *testing.T) {
+	t.Setenv("TEST", "true")
+	spec := filepath.Join(t.TempDir(), "spec.json")
+	require.NoError(t, os.WriteFile(spec, []byte(`{"openapi":"3.0.0",
+		"info":{"title":"t","version":"1"},
+		"paths":{"/doc":{"get":{"operationId":"doc","responses":{"200":{"description":"ok",
+		"content":{"application/pdf":{"schema":{"type":"string","format":"binary"}}}}}}}}}`), 0o600))
+	const pdfBody = "%PDF-1.7\xff"
+	encoded := base64.URLEncoding.EncodeToString([]byte(pdfBody))
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		noFiles     bool
+		wantTexts   []string
+		wantFiles   []guardrail.File
+	}{
+		{
+			name: "encoded", status: http.StatusOK, contentType: "application/pdf", body: pdfBody,
+			wantFiles: []guardrail.File{{MIMEType: "application/pdf", Data: []byte(pdfBody)}},
+		},
+		{
+			name: "files disabled", status: http.StatusOK, contentType: "application/pdf",
+			body: pdfBody, noFiles: true, wantTexts: []string{encoded},
+		},
+		{
+			name: "not encoded on 3xx", status: http.StatusMultipleChoices,
+			contentType: "application/x-ndjson", body: `{"a":"b"}`, wantTexts: []string{`{"a":"b"}`},
+		},
+		{
+			name: "json with a profile", status: http.StatusAccepted,
+			contentType: `application/json; profile="https://example.com/schema"`,
+			body:        `{"a":"b"}`, wantTexts: []string{`{"a":"b"}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+			defer upstream.Close()
+			srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+			_, _, err := registerAPI(
+				t.Context(), spec, upstream.URL, nil, srv, storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			g := &fakeGuardrail{fn: maskEmail}
+			srv.AddReceivingMiddleware(NewGuardrailMiddleware("svc", "svc", g,
+				GuardrailOptions{PostCall: true, Files: !tc.noFiles, MaxFileBytes: 1024}))
+
+			res, err := connectTestClient(t, t.Context(), srv).
+				CallTool(t.Context(), &mcp.CallToolParams{Name: "doc"})
+			require.NoError(t, err)
+			require.False(t, res.IsError)
+			require.Len(t, g.requests, 1)
+			require.Equal(t, tc.wantTexts, g.requests[0].Texts)
+			require.Equal(t, tc.wantFiles, g.requests[0].Files)
+		})
+	}
+}
+
 // メディアストレージへ保存したファイルは、結果に resource_link としてだけ現れる。
 // それでも files が有効なら、保存した中身をガードレールで検査する。
 func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
@@ -457,7 +530,7 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 		srv.AddTool(
 			&mcp.Tool{Name: "image", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				content, err := generateContent(ctx, "image/png", []byte("img!"), media)
+				content, err := generateContent(ctx, "image/png", []byte("img!"), false, media)
 				return &mcp.CallToolResult{Content: content}, err
 			},
 		)
