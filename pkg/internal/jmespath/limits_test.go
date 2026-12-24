@@ -312,6 +312,7 @@ func TestEstimateMemory_IsAnUpperBound(t *testing.T) {
 		"empty objects": "[" + strings.Repeat("{},", n) + "0]",
 		"small objects": "[" + strings.Repeat(`{"a":0},`, n) + "0]",
 		"nested arrays": strings.Repeat("[", 1000) + strings.Repeat("]", 1000),
+		"invalid UTF-8": `["` + strings.Repeat("\xff", 4<<20) + `"]`,
 		"spaces":        `{ "a" : [ 1 , 2 ] , "b" : { "c" : null } }`,
 	}
 	var keys strings.Builder
