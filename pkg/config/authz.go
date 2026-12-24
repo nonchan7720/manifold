@@ -293,7 +293,8 @@ func validateHTTPURL(value any) error {
 	s, _ := value.(string)
 	u, err := url.Parse(s)
 	if err != nil {
-		return fmt.Errorf("must be a valid URL: %w", err)
+		// url.Parse のエラーは入力をそのまま含む。URL には資格情報が書かれうるので出さない。
+		return fmt.Errorf("must be a valid URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {

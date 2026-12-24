@@ -34,14 +34,16 @@ type OPADecider struct {
 var _ Decider = (*OPADecider)(nil)
 
 // NewOPADecider builds an OPADecider for cfg. When httpClient is nil, one is
-// built from the shared internal transport with cfg.Timeout — callers that
+// built from the shared internal transport with cfg.Timeout that does not
+// follow redirects to another host — callers that
 // need a different transport (e.g. for tests) pass their own client.
 func NewOPADecider(cfg config.AuthzConfig, httpClient *http.Client) *OPADecider {
 	cfg = cfg.WithDefaults()
 	if httpClient == nil {
 		httpClient = &http.Client{
-			Transport: client.CustomTransport(),
-			Timeout:   cfg.Timeout,
+			Transport:     client.CustomTransport(),
+			Timeout:       cfg.Timeout,
+			CheckRedirect: client.SameHostRedirect,
 		}
 	}
 	return &OPADecider{

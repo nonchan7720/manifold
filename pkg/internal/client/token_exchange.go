@@ -185,7 +185,7 @@ type baseTokenRegistry struct {
 func NewBaseTokenRegistry(url string, sources BaseTokenRegister) TokenSource {
 	return &baseTokenRegistry{
 		url:     url,
-		client:  HTTPClient(),
+		client:  WithSameHostRedirect(HTTPClient()),
 		sources: sources,
 	}
 }
