@@ -34,6 +34,8 @@ type bedrockGuardrailOptions struct {
 	id      string
 	version string
 	region  string
+	// maxRequestBytes は受け付けるリクエストの最大バイト数。
+	maxRequestBytes int64
 }
 
 func newGuardrailBedrockCmd() *cobra.Command {
@@ -60,12 +62,19 @@ func newGuardrailBedrockCmd() *cobra.Command {
 		"Bedrock guardrail version, e.g. 1 or DRAFT (env BEDROCK_GUARDRAIL_VERSION)")
 	cmd.Flags().StringVar(&opts.region, "region", "",
 		"AWS region (default: resolved by the AWS SDK, e.g. AWS_REGION)")
+	cmd.Flags().Int64Var(&opts.maxRequestBytes, "max-request-bytes",
+		guardrail.DefaultBedrockMaxRequestBytes,
+		"size limit of a request body; files are sent as base64, so it must be larger than "+
+			"4/3 of the caller's limit on files (guardrail.files.maxBytes)")
 	return cmd
 }
 
 func runBedrockGuardrail(ctx context.Context, opts bedrockGuardrailOptions) error {
 	if opts.id == "" || opts.version == "" {
 		return fmt.Errorf("--guardrail-id and --guardrail-version are required")
+	}
+	if opts.maxRequestBytes <= 0 {
+		return fmt.Errorf("--max-request-bytes must be positive")
 	}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
@@ -81,18 +90,19 @@ func runBedrockGuardrail(ctx context.Context, opts bedrockGuardrailOptions) erro
 
 	mux := http.NewServeMux()
 	mux.Handle("POST "+guardrail.APIPath, guardrail.NewBedrockHandler(
-		bedrockruntime.NewFromConfig(awsCfg), opts.id, opts.version,
+		bedrockruntime.NewFromConfig(awsCfg), opts.id, opts.version, opts.maxRequestBytes,
 	))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	// 1リクエストは最大 16MiB の本文を読み、texts を ApplyGuardrail してから応答する。
+	// 本文（最大 --max-request-bytes）を読み、texts を ApplyGuardrail してから応答する。
+	// 呼び出し元が待つのをやめれば処理も止まるので、WriteTimeout は長めにしている。
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", opts.port),
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		ReadTimeout:       time.Minute,
+		WriteTimeout:      5 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 	return runServer(ctx, srv, "guardrail-bedrock", opts.port, "", "", shutdownOptions{})
