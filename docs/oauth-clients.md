@@ -32,9 +32,11 @@ The URL used in the OAuth metadata and in the callback URL given to the upstream
 
 Set it if you use OAuth where untrusted parties can reach the gateway. A caller can send any `Host`. A server whose upstream OAuth is auto-discovered takes the callback URL from the `Host` of the first login, registers a client with the upstream using it, and uses that client for everyone's logins until the process exits. If that first request carried a forged `Host`, other users cannot log in, and an authorization code could reach the forged host. Manifold logs a warning when it registers a client with a non-loopback `Host` and this setting is unset.
 
+Once it is set, `resource` in the metadata is always this URL as well. Many clients check that `resource` matches the URL they connect to. Point clients that connect through an internal URL or an alias to `<publicURL>/mcp/{server_name}`.
+
 ## Dynamic client registration (DCR)
 
-`POST /{server_name}/auth/clients` and `POST /register` accept registrations without authentication and keep them for 90 days. The body is limited to 64 KiB. The number of registrations is not limited, so where untrusted parties can reach the gateway, rate-limit these two paths in the proxy in front of it.
+`POST /{server_name}/auth/clients` and `POST /register` accept registrations without authentication and keep them for up to 90 days. With the in-memory store (the default), a restart also loses them; use SQLite or Redis to keep them (see [Session and token store](configuration.md#session-and-token-store)). The body is limited to 64 KiB. The number of registrations is not limited, so where untrusted parties can reach the gateway, rate-limit these two paths in the proxy in front of it.
 
 ## Client ID metadata documents
 
