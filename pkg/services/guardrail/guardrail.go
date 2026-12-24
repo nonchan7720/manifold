@@ -41,12 +41,20 @@ const (
 	InputTypeResponse InputType = "response"
 )
 
-// maxResponseSize は sent バイトの本文を送ったときの、ガードレールの応答の最大バイト数を返す。
-// 書き換えた応答には送ったテキストがすべて、画像もそのまま載ることがあり、その大きさは
-// 設定した上限からは決まらないので、送った量から決める。JSON のエスケープの仕方が違うと、
-// 同じ文字列でも最大 6 倍になる（1 バイトの文字が \u003c のような 6 バイトになる）。
-func maxResponseSize(sent int) int64 {
-	return 16<<20 + 6*int64(sent)
+// maxResponseSize は body（images と files を含む本文）を送ったときの、ガードレールの応答の
+// 最大バイト数を返す。書き換えた応答には送ったテキストがすべて、画像もそのまま載ることが
+// あり、その大きさは設定した上限からは決まらないので、送った量から決める。テキストは、JSON の
+// エスケープの仕方が違うと最大 6 倍になる（1 バイトの文字が \u003c のような 6 バイトになる）。
+// 画像の base64 は膨らまず、files は応答に載らない。
+func maxResponseSize(body []byte, images []string, files []apiFile) int64 {
+	var imageBytes, fileBytes int
+	for _, image := range images {
+		imageBytes += len(image)
+	}
+	for _, f := range files {
+		fileBytes += base64.StdEncoding.EncodedLen(len(f.Data))
+	}
+	return 16<<20 + 6*int64(len(body)-imageBytes-fileBytes) + int64(imageBytes)
 }
 
 // File は検査するファイル（画像・音声・リソースの blob）。
@@ -191,7 +199,7 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 	if resp.StatusCode != http.StatusOK {
 		return Result{}, fmt.Errorf("guardrail: returned status %d", resp.StatusCode)
 	}
-	limit := maxResponseSize(len(body))
+	limit := maxResponseSize(body, images, files)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return Result{}, fmt.Errorf("guardrail: read response: %w", err)
