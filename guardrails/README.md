@@ -194,7 +194,7 @@ What the transcription services accept in one request (from the providers' docum
 
 - A PDF with many pages can reach `--max-output-tokens` before any limit on size. Raise it as far as the model allows, or use an OCR service with no limit on the length of its output (`openapi`).
 - A large text file can exceed what the downstream guardrail takes (Bedrock Guardrails limits the amount of text in one call) unless it is split with `--chunk-chars`. Keep the number of pieces within `--max-chunks`.
-- The body sent downstream can be larger than the file received (quotes and newlines take 2 bytes, and the text shared through `--chunk-overlap-chars` is sent twice: up to about double when splitting). When the downstream is `manifold guardrail bedrock`, leave room in its `--max-request-bytes` too.
+- The body sent downstream can be larger than the file received (quotes and newlines take 2 bytes, and the text shared through `--chunk-overlap-chars` is sent twice: each up to about double, or about 4 times together). When the downstream is `manifold guardrail bedrock`, leave room in its `--max-request-bytes` too.
 - The body is read into memory as base64. One 100 MiB text file used up to about 1.4 GB, or about 740 MB with the environment variable `GOMEMLIMIT=512MiB` (measured locally, including the call downstream but not a transcription). Set `GOMEMLIMIT`, and size the container's memory for the number of files checked at the same time.
 
 ## Caveats
