@@ -151,7 +151,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - Path segments of five or more characters in a configured URL become `REDACTED` (see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs)). If you search or aggregate traces by the path in `url.full`, update the conditions.
 - Traces and logs already stored are not changed. If you used a URL with a key in its path, consider reissuing the key.
-- Logs written during startup (fetching a spec, for example) now go to standard output as JSON, like the logs after startup. They used to go to standard error as text.
+- Logs written during startup after telemetry is initialized (fetching a spec, for example) now go to standard output as JSON, like the logs after startup, and to OTLP as well if `telemetry` exports logs. They used to go to standard error as text. Logs written before that point (the warning that `gateway.encryptKey` is not set, for example) are unchanged.
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
 
 ## Upgrading from 1.32.0 or earlier
