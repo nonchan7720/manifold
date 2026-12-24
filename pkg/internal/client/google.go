@@ -51,7 +51,10 @@ func (s *googleTokenSource) resolve() (oauth2.TokenSource, error) {
 		return s.source, nil
 	}
 	// トークン取得はリクエスト ctx に紐づけず、ソースの寿命で使う ctx を渡す。
-	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, HTTPClient())
+	// 本文に署名済みのアサーションが載るので、別のホストへのリダイレクトはたどらない。
+	ctx := context.WithValue(
+		context.Background(), oauth2.HTTPClient, WithSameHostRedirect(HTTPClient()),
+	)
 	if s.cfg.UseADC() {
 		// ADC の解決（メタデータサーバー等）は設定ロード時ではなく、ここで遅延して行う。
 		creds, err := google.FindDefaultCredentials(ctx, s.cfg.Scopes...)
