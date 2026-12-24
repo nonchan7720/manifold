@@ -59,6 +59,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - Even when `spec` is a file or `configmap://`, an `http(s)` document it references can no longer reference a local file, or a loopback or link-local address on another origin. Files and origins referenced directly by the `spec` or by local documents are still read.
 - Servers started from `tools.file` (a generated catalog) are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
 
+**The destinations of file input URLs, CIMD `client_id`s, OAuth upstreams, and cross-origin `$ref`s are now checked behind a proxy too.** In 1.32.x and earlier, when `HTTP_PROXY` / `HTTPS_PROXY` applied to the destination, only the proxy's address was checked, so a URL such as the metadata endpoint (`169.254.169.254`) was handed to the proxy. The destination is now checked first.
+
+- URLs that point at internal addresses and were fetched through the proxy are now refused, by the same rules as without a proxy (see [Downloading files](files.md#downloading-files-from-urls-filefetch)).
+- This includes URLs the operator configures: an `http(s)` `spec`, JWKS (`jwksURL` of `auth.jwt` and of an identity), and token introspection. If these are on an internal host and are fetched through the proxy without `SKIP_SECURE_CLIENT`, **the gateway no longer starts** in the case of JWKS, and the server starts with no tools in the case of `spec`. Set the environment variable `SKIP_SECURE_CLIENT=true` **before upgrading** (the official Docker image already sets it).
+- A proxy at a private or loopback address now works without `SKIP_SECURE_CLIENT`. Connecting to such a proxy used to be refused.
+- Deployments without a proxy are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.
