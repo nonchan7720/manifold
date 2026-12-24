@@ -3718,7 +3718,7 @@ func TestTokenEndpoint_RefreshAcceptsServerWithSameUpstreamClient(t *testing.T) 
 		status int
 	}{
 		{"same upstream client", &config.OAuth2{ClientID: "c", TokenURL: upstream.URL}, http.StatusOK},
-		{"not discovered yet", nil, http.StatusOK},
+		{"no upstream oauth2", nil, http.StatusBadRequest},
 		{
 			"another client",
 			&config.OAuth2{ClientID: "d", TokenURL: upstream.URL}, http.StatusBadRequest,

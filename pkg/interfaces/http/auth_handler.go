@@ -765,14 +765,16 @@ func grantIsForServer(name string, srv *config.Server) bool {
 // 返す。上流は、同じ利用者とクライアントに同じリフレッシュトークンを返すことがある。そのとき
 // 保存データは最後にログインしたサーバーの名前で上書きされるので、名前が違っても、srv が同じ上流の
 // クライアントを使うなら受け付ける（srv にログインしても同じトークンが得られる）。
-// srv の上流の設定がまだ分からない（自動検出の前）なら、区別できないので受け付ける。
+// srv に上流の OAuth 設定が無ければ拒否する。srv がこのトークンを発行したはずがなく、受け付けると、
+// 呼び出し元のトークンを転送するだけのサーバーへ、別のサーバーの上流のトークンが渡る。自動検出の
+// 前（再起動の直後など）も同じで、srv にログインし直せば検出される。
 func (h *AuthHandler) refreshIsForServer(session RefreshTokenSession, srv *config.Server) bool {
 	if grantIsForServer(session.MCPServerName, srv) {
 		return true
 	}
 	upstream := srv.EffectiveOAuth2()
 	if upstream == nil {
-		return true
+		return false
 	}
 	clientID, _, err := h.resolveUpstreamClient(srv, session.ClientID)
 	return err == nil && clientID == session.OAuth2ClientID &&
