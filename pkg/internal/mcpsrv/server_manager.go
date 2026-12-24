@@ -1,7 +1,6 @@
 package mcpsrv
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -522,7 +521,8 @@ func attachTools(
 						return &result, nil
 					}
 				}
-				content, err := generateContent(ctx, contentType, resp, mediaUploader)
+				encoded := oastomcptool.EncodesResponse(tool.isBinaryResponse, contentType)
+				content, err := generateContent(ctx, contentType, resp, encoded, mediaUploader)
 				content = append(content, extraLinks...)
 				if err != nil {
 					result.SetError(err)
@@ -644,10 +644,14 @@ func newResourceLink(
 	}, nil
 }
 
+// generateContent は、data を結果の content にする。encoded は、data が中身を base64 にしたものか
+// どうか。base64 として読めるかどうかでは決めない（4 文字の音声や "null" のような、そのままの
+// 中身を読み違える）。
 func generateContent(
 	ctx context.Context,
 	contentType string,
 	data []byte,
+	encoded bool,
 	mediaService storage.MediaService,
 ) ([]mcp.Content, error) {
 	// 上流が octet-stream しか返さない場合に備え、実体から型を判定し直す。
@@ -656,21 +660,31 @@ func generateContent(
 	baseType, _, _ := strings.Cut(contentType, ";")
 	baseType = strings.TrimSpace(baseType)
 	isEnabled := mediaService.Enabled()
+	// raw は中身。画像と音声の Data は go-sdk が base64 にするので、base64 のまま渡さない。
+	// 二重にすると、クライアントは画像を開けず、ガードレールは画像と判定できない。
+	raw := func() []byte {
+		if encoded {
+			return storage.StoredContent(data)
+		}
+		return data
+	}
+	// textContent は、テキストで返す content。base64 のテキストは中身を検査できないので、ファイルとして
+	// 記録する。読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
+	textContent := func() []mcp.Content {
+		text := string(data)
+		if encoded && text != "" {
+			recordEncodedFile(ctx, text, func() guardrail.File {
+				return guardrail.File{MIMEType: contentType, Data: raw()}
+			})
+		}
+		return []mcp.Content{&mcp.TextContent{Text: text}}
+	}
 	switch {
 	case oastomcptool.IsTextContentType(baseType):
-
-		return []mcp.Content{
-			&mcp.TextContent{
-				Text: string(data),
-			},
-		}, nil
+		return textContent(), nil
 	case strings.HasPrefix(baseType, "image/"):
 		if !isEnabled {
-			// Data は go-sdk が base64 にする。ツールの結果はすでに base64 なので、戻してから渡す。
-			// 二重にすると、クライアントは画像を開けず、ガードレールは画像と判定できない。
-			return []mcp.Content{&mcp.ImageContent{
-				Data: storage.StoredContent(data), MIMEType: contentType,
-			}}, nil
+			return []mcp.Content{&mcp.ImageContent{Data: raw(), MIMEType: contentType}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -679,9 +693,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	case strings.HasPrefix(baseType, "audio/"):
 		if !isEnabled {
-			return []mcp.Content{&mcp.AudioContent{
-				Data: storage.StoredContent(data), MIMEType: contentType,
-			}}, nil
+			return []mcp.Content{&mcp.AudioContent{Data: raw(), MIMEType: contentType}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -690,14 +702,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			// base64 のテキストとしてしか現れないファイルは、結果を見ても中身を検査できない。
-			// 読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
-			if raw := storage.StoredContent(data); !bytes.Equal(raw, data) {
-				recordUploadedFile(ctx, func() guardrail.File {
-					return guardrail.File{MIMEType: contentType, Data: raw}
-				})
-			}
-			return []mcp.Content{&mcp.TextContent{Text: string(data)}}, nil
+			return textContent(), nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {

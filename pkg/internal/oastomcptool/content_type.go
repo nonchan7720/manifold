@@ -50,5 +50,11 @@ func IsTextContentType(contentType string) bool {
 // ResponseIsBinary が 2xx の応答だけを binary と判定するのに合わせ、3xx（304 等）や
 // エラー応答、JSON/テキストの応答（202 のステータス等）は生のまま返す。
 func shouldBase64EncodeResponse(isBinaryResponse bool, statusCode int, contentType string) bool {
-	return isBinaryResponse && statusCode < 300 && !IsTextContentType(contentType)
+	return statusCode < 300 && EncodesResponse(isBinaryResponse, contentType)
+}
+
+// EncodesResponse は、2xx で contentType の応答を、ツールの関数が base64 にして返すかを返す。
+// isBinaryResponse は、ボディ全体が binary の 2xx 応答を持つ operation かどうか。
+func EncodesResponse(isBinaryResponse bool, contentType string) bool {
+	return isBinaryResponse && !IsTextContentType(contentType)
 }

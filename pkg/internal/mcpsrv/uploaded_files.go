@@ -16,6 +16,8 @@ import (
 type uploadedFiles struct {
 	mu    sync.Mutex
 	files []guardrail.File
+	// encoded は、files のうち base64 のテキストで返すものの、そのテキスト。
+	encoded []string
 }
 
 type uploadedFilesKey struct{}
@@ -34,6 +36,28 @@ func recordUploadedFile(ctx context.Context, file func() guardrail.File) {
 		defer u.mu.Unlock()
 		u.files = append(u.files, f)
 	}
+}
+
+// recordEncodedFile は、base64 のテキスト text で返すファイルを記録する。
+func recordEncodedFile(ctx context.Context, text string, file func() guardrail.File) {
+	recordUploadedFile(ctx, file)
+	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.encoded = append(u.encoded, text)
+	}
+}
+
+// isEncodedFile は、text が、ファイルとして記録したものの base64 かどうかを返す。テキストとしても
+// 検査に送ると、同じ中身が 2 回分になり、ガードレールが受け付ける大きさを超えやすい。
+func isEncodedFile(ctx context.Context, text string) bool {
+	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
+	if !ok {
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Contains(u.encoded, text)
 }
 
 // uploadedFilesFrom は、ctx に集めたファイルを返す。

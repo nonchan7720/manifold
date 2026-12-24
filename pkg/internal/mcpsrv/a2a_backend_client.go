@@ -679,7 +679,9 @@ func (c *A2ABackendClient) partsToContent(
 				MIMEType: part.MediaType,
 			})
 		case a2a.Raw:
-			generated, err := generateContent(ctx, part.MediaType, []byte(v), c.mediaService)
+			generated, err := generateContent(
+				ctx, part.MediaType, []byte(v), false, c.mediaService,
+			)
 			if err != nil {
 				return nil, nil, fmt.Errorf("agent %s: file part: %w", c.name, err)
 			}

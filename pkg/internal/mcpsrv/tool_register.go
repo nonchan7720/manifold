@@ -37,6 +37,8 @@ type Tool struct {
 	// メディアストレージ有効時に URL へ置き換えるために使う（spec から導出するので
 	// generated catalog 経由でも同じ値になる）。
 	binaryFields []oastomcptool.BinaryField
+	// isBinaryResponse は、ボディ全体が binary の 2xx 応答を持つかどうか。
+	isBinaryResponse bool
 	// inputSchemaTruncated / binaryFieldsTruncated は、spec が大きすぎて展開数の上限に達し、
 	// 入力スキーマの深い部分や、応答の binary フィールドの探索を打ち切ったかどうか
 	// （warnTruncatedTools がログに出す）。
@@ -365,6 +367,13 @@ func takeResultFields(tool *mcp.Tool) (fields string, _ *mcp.Tool) {
 func WithRegisterToolBinaryFields(fields []oastomcptool.BinaryField) RegisterToolOptions {
 	return func(tool *Tool) {
 		tool.binaryFields = fields
+	}
+}
+
+// WithRegisterToolBinaryResponse は、ボディ全体が binary の 2xx 応答を持つことを記録する。
+func WithRegisterToolBinaryResponse() RegisterToolOptions {
+	return func(tool *Tool) {
+		tool.isBinaryResponse = true
 	}
 }
 

@@ -442,7 +442,7 @@ func registerOperationTool(
 		WithRegisterToolTruncated(op.inputSchemaTruncated, op.binaryFieldsTruncated),
 	)
 	if op.isBinaryResponse {
-		opts = append(opts, WithRegisterToolMeta(map[string]any{
+		opts = append(opts, WithRegisterToolBinaryResponse(), WithRegisterToolMeta(map[string]any{
 			"manifold": map[string]any{
 				"binaryResponse": true,
 			},
