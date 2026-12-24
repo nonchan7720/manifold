@@ -17,6 +17,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/jmespath"
 	"github.com/nonchan7720/manifold/pkg/internal/resultshape"
+	"golang.org/x/sync/semaphore"
 )
 
 // 結果の絞り込み（mcpServers.<name>.tools.resultFilter）。
@@ -42,6 +43,13 @@ const (
 	// maxResultFilterBytes は絞り込みの対象にする JSON 1 つの長さの上限。評価のために
 	// JSON を木に展開するので、極端に大きな結果は展開せずに断る。
 	maxResultFilterBytes = 32 << 20
+	// resultFilterMemoryBudget は、同時に走る絞り込みが使うメモリの見積もりの合計の上限。
+	// 1 回の評価の上限だけでは、大きな結果への呼び出しを並べればプロセスのメモリを使い切れる。
+	// 超える分は、前の評価が終わるまで待つ。
+	resultFilterMemoryBudget = 512 << 20
+	// comparisonFactor は、比較に使うメモリの、EstimateDecodeMemory に対する倍率（実測の最大は、
+	// キーが 1 つのオブジェクトを深く入れ子にした JSON の約 2.6 倍）。
+	comparisonFactor = 3
 	// maxShadowWarnings は、同名の引数を持つツールとして覚えておく数の上限。ツール名は
 	// バックエンドが決めるので、際限なく覚えない。
 	maxShadowWarnings = 256
@@ -437,10 +445,26 @@ type resultFilterRun struct {
 	texts [][]byte
 	// sources は texts の元になったテキスト（同じ位置）。
 	sources []string
+	// textMemory は、texts か sources の 1 つを読み込むのに使うメモリの見積もりの最大。
+	textMemory int
 	// nullShapes は、texts のうち結果が null だったものの、元の JSON の形の説明（同じ
 	// 位置。null でなければ空）。
 	nullShapes []string
 	structured []byte
+}
+
+// resultFilterMemory は resultFilterMemoryBudget の残り。全サーバーで共有する。
+var resultFilterMemory = semaphore.NewWeighted(resultFilterMemoryBudget)
+
+// reserveMemory は、見積もり n バイトの分の空きができるまで待ち、返却する関数を返す。呼び出し元の
+// ctx が取り消されたら、待つのをやめてそのエラーを返す。1 回で上限を超える見積もりは、上限いっぱいを
+// 取る（ほかの絞り込みと同時には走らない）。確保したまま、もう一度呼ばないこと（互いに待ち合う）。
+func (r *resultFilterRun) reserveMemory(n int) (release func(), err error) {
+	weight := int64(min(n, resultFilterMemoryBudget))
+	if err := resultFilterMemory.Acquire(r.ctx, weight); err != nil {
+		return nil, err
+	}
+	return func() { resultFilterMemory.Release(weight) }, nil
 }
 
 // filter は doc に式を適用した結果を返す。doc が JSON として読めなければ ok が false。
@@ -448,6 +472,11 @@ func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 	if len(doc) > maxResultFilterBytes {
 		return nil, false, resultTooLargeError(len(doc))
 	}
+	release, err := r.reserveMemory(jmespath.EstimateMemory(doc))
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
 	document, err := jmespath.Decode(doc)
 	if errors.Is(err, jmespath.ErrDocumentTooLarge) {
 		return nil, false, errors.New(
@@ -555,7 +584,8 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 			// 大きすぎる JSON は、複製する前に断る。
 			return resultTooLargeError(len(text.Text))
 		}
-		result, ok, err := r.filter([]byte(text.Text))
+		doc := []byte(text.Text)
+		result, ok, err := r.filter(doc)
 		if err != nil {
 			return err
 		}
@@ -567,6 +597,8 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		out[i] = &rewritten
 		r.texts = append(r.texts, result)
 		r.sources = append(r.sources, text.Text)
+		r.textMemory = max(r.textMemory,
+			jmespath.EstimateDecodeMemory(doc), jmespath.EstimateDecodeMemory(result))
 		shape := ""
 		if string(result) == "null" {
 			shape = r.lastNullShape
@@ -601,6 +633,13 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	if string(out) == "null" {
 		r.structuredNullShape = r.lastNullShape
 	}
+	if len(r.texts) > 0 {
+		release, err := r.reserveMemory(r.comparisonMemory(raw, out))
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	// テキストと structuredContent はキーの順序や数値の表記が違うことがあるので、
 	// バイト列ではなく値で比べる。
 	inText := slices.ContainsFunc(r.texts, func(text []byte) bool {
@@ -624,6 +663,15 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	}
 	result.Content = append(result.Content, &mcp.TextContent{Text: string(out)})
 	return nil
+}
+
+// comparisonMemory は、テキストと structuredContent（元の JSON が raw、式の結果が out）の比較に
+// 使うメモリの見積もり（バイト）を返す。比較は、結果どうしか元の JSON どうしを 1 組ずつ読み込む。
+// 式の結果は元の JSON より大きいことがあるので、両方の大きいほうで見積もる。comparisonFactor 倍
+// するのは、equalAsFloats が読み込む形（map）が Decode の形より大きく、書き出し直しもするため。
+func (r *resultFilterRun) comparisonMemory(raw, out []byte) int {
+	return comparisonFactor * (r.textMemory +
+		max(jmespath.EstimateDecodeMemory(raw), jmespath.EstimateDecodeMemory(out)))
 }
 
 // useTextResult は、i 番目のテキストの結果を structuredContent の結果としても使う

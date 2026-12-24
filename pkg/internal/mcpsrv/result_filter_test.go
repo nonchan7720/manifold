@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
@@ -839,6 +841,130 @@ func TestResultFilterRun_ResultTooLarge(t *testing.T) {
 	require.False(t, ok)
 	require.ErrorContains(t, err, "the result is too large to filter (it has too many JSON values)")
 	require.Zero(t, run.documents)
+}
+
+// 同時に走る絞り込みの合計メモリには上限があり、空きができるまで待つ。
+func TestResultFilterRun_WaitsForMemory(t *testing.T) {
+	query, err := jmespath.Compile("id", jmespath.Features{})
+	require.NoError(t, err)
+	require.NoError(t, resultFilterMemory.Acquire(t.Context(), resultFilterMemoryBudget))
+	held := true
+	defer func() {
+		if held {
+			resultFilterMemory.Release(resultFilterMemoryBudget)
+		}
+	}()
+
+	// 待っている間に呼び出し元が切断したら、待つのをやめる。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	run := &resultFilterRun{ctx: ctx, query: query}
+	_, _, err = run.filter([]byte(`{"id": 1}`))
+	require.ErrorIs(t, err, context.Canceled)
+
+	// 待ち始めてから切断したときも同じ。
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	canceled := make(chan error, 1)
+	go func() {
+		_, _, err := (&resultFilterRun{ctx: ctx, query: query}).filter([]byte(`{"id": 1}`))
+		canceled <- err
+	}()
+	select {
+	case err := <-canceled:
+		t.Fatalf("returned without waiting for memory: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-canceled:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("kept waiting for memory after the caller disconnected")
+	}
+
+	done := make(chan string, 1)
+	go func() {
+		run := &resultFilterRun{ctx: t.Context(), query: query}
+		out, _, _ := run.filter([]byte(`{"id": 1}`))
+		done <- string(out)
+	}()
+	select {
+	case out := <-done:
+		t.Fatalf("filtered without waiting for memory: %s", out)
+	case <-time.After(50 * time.Millisecond):
+	}
+	resultFilterMemory.Release(resultFilterMemoryBudget)
+	held = false
+	require.Equal(t, "1", <-done)
+
+	// 使い終わった分は返す（失敗した評価の分も）。
+	for _, doc := range []string{`{"id": 1}`, `not JSON`} {
+		_, _, err := (&resultFilterRun{ctx: t.Context(), query: query}).filter([]byte(doc))
+		require.NoError(t, err)
+	}
+	require.True(t, resultFilterMemory.TryAcquire(resultFilterMemoryBudget))
+	resultFilterMemory.Release(resultFilterMemoryBudget)
+}
+
+// テキストと structuredContent の比較で読み込む分には、式が元の JSON より大きくした結果も含める。
+func TestResultFilterRun_ComparisonMemoryCoversTheResults(t *testing.T) {
+	query, err := jmespath.Compile("a"+strings.Repeat(" | [@,@][]", 10), jmespath.Features{})
+	require.NoError(t, err)
+	run := &resultFilterRun{ctx: t.Context(), query: query}
+	source, raw := `{"a":1}`, []byte(`{"a":2}`)
+	content := []mcp.Content{&mcp.TextContent{Text: source}}
+	require.NoError(t, run.filterTexts(content, slices.Clone(content)))
+	out, ok, err := run.filter(raw)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	decoded := jmespath.EstimateDecodeMemory
+	require.GreaterOrEqual(t, run.comparisonMemory(raw, out),
+		decoded(run.texts[0])+decoded(out)+decoded([]byte(source))+decoded(raw))
+}
+
+// 比較の見積もりは、数値を丸めた比較（equalAsFloats）が読み込む分を下回らない。キーが 1 つの
+// オブジェクトを入れ子にした JSON が、長さと値の個数のわりに最も大きくなる。
+func TestResultFilterRun_ComparisonMemoryCoversEqualAsFloats(t *testing.T) {
+	const n = 50_000
+	const depth = 50
+	docs := map[string]string{
+		"single-key objects": "[" + strings.Repeat(`{"a":0},`, n) + "0]",
+		"nested objects": "[" + strings.Repeat(
+			strings.Repeat(`{"a":`, depth)+"0"+strings.Repeat("}", depth)+",", n/depth) + "0]",
+		"numbers": "[" + strings.Repeat("0,", n) + "0]",
+	}
+	for name, doc := range docs {
+		t.Run(name, func(t *testing.T) {
+			raw := []byte(doc)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			var x, y any
+			require.NoError(t, json.Unmarshal(raw, &x))
+			require.NoError(t, json.Unmarshal(raw, &y))
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+
+			run := &resultFilterRun{textMemory: jmespath.EstimateDecodeMemory(raw)}
+			used := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+			// 読み込んだ値のほかに、書き出し直した JSON を 2 つ持つ。
+			used += 2 * int64(len(raw))
+			require.LessOrEqual(t, used, int64(run.comparisonMemory(raw, raw)))
+			runtime.KeepAlive(x)
+			runtime.KeepAlive(y)
+		})
+	}
+}
+
+// 1 回の見積もりが合計の上限を超えても、待ち続けずに単独で走る。
+func TestResultFilterRun_EstimateAboveTheBudget(t *testing.T) {
+	run := &resultFilterRun{ctx: t.Context()}
+	release, err := run.reserveMemory(resultFilterMemoryBudget + 1)
+	require.NoError(t, err)
+	require.False(t, resultFilterMemory.TryAcquire(1))
+	release()
 }
 
 // 上限を超えるテキストは、JSON なら断り、JSON に見える文字で始まるだけの文章ならそのまま返す

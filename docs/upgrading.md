@@ -127,6 +127,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - A response of a backend (an OpenAPI / Swagger upstream, an MCP `http` backend, or an A2A agent): 500 MiB each (the same as the default `maxSize` of input files). A file returned as base64 counts as 4/3 of its size, so it can be up to about 375 MiB. Responses are processed in memory, so if your tools return large files, leave room in the memory limit of the container too.
 - A spec fetched over `http(s)`, and each document referenced by an external `$ref`: 50 MiB each.
+- A response of OPA for `authz`: 16 MiB each. Exceeding it denies the request.
+- Results filtered at the same time by `tools.resultFilter`: 512 MiB of estimated memory in total. This one is not an error: a call that would exceed it waits until earlier ones finish. A call whose own estimate is above 512 MiB runs alone, after all the others finish.
 - A document from `prompts.url` can no longer use `range`, `template`, `block`, or functions such as `printf` in its templates ([list](openapi.md#prompts-for-an-openapi-backend-prompts)). If it does, `prompts/list` and `prompts/get` of that server return an error. `prompts.file` is not affected.
 - Fetching `prompts.url` is cut off after `callTimeout` (default `10s`), and the messages returned by `prompts/get` are limited to 4 MiB in total. If the fetch used to take 10 seconds or more, raise `callTimeout`.
 - No config file or persisted data change. **Rolling back** removes the limits.
