@@ -46,7 +46,10 @@ type AuthSession struct {
 	OAuth2Scopes       []string `json:"oauth2_scopes,omitempty"`
 	// 上流認可サーバーへのリクエストで使用した PKCE code_verifier
 	UpstreamCodeVerifier string `json:"upstream_code_verifier,omitempty"`
-	MCPServerName        string `json:"mcp_server_name"`
+	// 認可の開始時に上流へ渡したコールバック URL。トークン交換の redirect_uri はこれと完全に
+	// 一致しなければならない（RFC 6749 4.1.3）ので、コールバックの要求から組み立て直さない。
+	UpstreamRedirectURI string `json:"upstream_redirect_uri,omitempty"`
+	MCPServerName       string `json:"mcp_server_name"`
 }
 
 // AuthCodeData 認証コードとトークンの交換に関するデータを保持。
@@ -666,6 +669,8 @@ func (h *AuthHandler) startUpstreamAuthorization(
 	// 上流認可サーバー向けの PKCE verifier を生成（RFC 7636）
 	upstreamVerifier := generateRandomString(43)
 
+	callbackURL := fmt.Sprintf("%s/%s/auth/callback", middleware.BaseURL(r), srv.Name)
+
 	session := AuthSession{
 		ClientID:             req.clientID,
 		RedirectURI:          req.redirectURI,
@@ -678,11 +683,9 @@ func (h *AuthHandler) startUpstreamAuthorization(
 		OAuth2TokenURL:       upstreamOAuth2.TokenURL,
 		OAuth2Scopes:         upstreamOAuth2.Scopes,
 		UpstreamCodeVerifier: upstreamVerifier,
+		UpstreamRedirectURI:  callbackURL,
 		MCPServerName:        srv.Name,
 	}
-
-	baseURL := middleware.BaseURL(r)
-	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
 
 	// 上流の client_secret・PKCE の verifier・クライアントの state を含むので暗号化する
 	sessionJSON, _ := json.Marshal(session)
@@ -817,6 +820,18 @@ func (h *AuthHandler) CallbackEndpoint(
 		http.Error(w, "server not found", http.StatusNotFound)
 		return
 	}
+	// 別のサーバーで始めたログインを、このサーバーのものとして完了させない。保存した
+	// コールバック URL で交換するので、パスの取り違えを上流は拒否してくれない。
+	if session.MCPServerName != "" && session.MCPServerName != srv.Name {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: session belongs to another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("session_mcp_server", util.SanitizeLog(session.MCPServerName)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
+		return
+	}
 	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
 	if !srv.UsesOwnAuthorizationServer() {
 		slog.WarnContext(
@@ -842,8 +857,12 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 
-	baseURL := middleware.BaseURL(r)
-	callbackURL := fmt.Sprintf("%s/%s/auth/callback", baseURL, srv.Name)
+	callbackURL := session.UpstreamRedirectURI
+	if callbackURL == "" {
+		// 1.32.x 以前が保存したセッション。上流へ渡した URL は Host から組み立てたものなので、
+		// gateway.publicURL は使わない。
+		callbackURL = fmt.Sprintf("%s/%s/auth/callback", middleware.RequestBaseURL(r), srv.Name)
+	}
 
 	// Exchange code with upstream OAuth2 server
 	upstreamToken, err := h.exchangeUpstreamToken(ctx, session, code, callbackURL)
