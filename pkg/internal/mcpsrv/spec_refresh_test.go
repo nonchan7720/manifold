@@ -758,7 +758,7 @@ func TestWarnUnpinnedCredentialDestination(t *testing.T) {
 	t.Setenv("TEST", "true") // client.HTTPClient() が httptest (127.0.0.1) を許可するために必要
 	const warning = "baseURL is not set"
 	body := strings.Replace(specWithOperations("ping"),
-		`"paths"`, `"servers":[{"url":"https://api.example.com"}],"paths"`, 1)
+		`"paths"`, `"servers":[{"url":"https://api.example.com/pathsecret"}],"paths"`, 1)
 	withKey := func(srv *config.Server) {
 		srv.BaseURL = ""
 		srv.AuthValue = &config.AuthValue{Header: "X-Api-Key", Value: "topsecret"}
@@ -790,6 +790,7 @@ func TestWarnUnpinnedCredentialDestination(t *testing.T) {
 
 			require.Equal(t, tt.want, strings.Count(buf.String(), warning), buf.String())
 			require.NotContains(t, buf.String(), "topsecret")
+			require.NotContains(t, buf.String(), "pathsecret")
 		})
 	}
 }

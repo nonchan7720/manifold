@@ -21,7 +21,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
-	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -167,7 +166,17 @@ func warnUnpinnedCredentialDestination(
 	}
 	slog.WarnContext(ctx, "baseURL is not set: the spec, fetched from another host, decides "+
 		"where the configured credentials are sent; set mcpServers.<name>.baseURL to pin it",
-		slog.String("server", name), slog.String("base-url", util.RedactURL(baseURL)))
+		slog.String("server", name), slog.String("base-url", originOf(baseURL)))
+}
+
+// originOf は、rawURL のスキームとホストだけを返す。spec から導いた URL のパスは、設定の URL と違って
+// ログの出口で伏せられない。
+func originOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // errBaseURLUnresolved reports a catalog whose tools have no absolute base
