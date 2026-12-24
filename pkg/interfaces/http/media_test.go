@@ -82,6 +82,7 @@ func TestMediaHandler_DownloadContent_RejectsIDOutsideTheStorage(t *testing.T) {
 		service := &stubMediaService{contentType: "text/plain"}
 		rec := downloadMedia(t, service, "/media/download/"+id)
 		require.Equal(t, http.StatusNotFound, rec.Code, id)
+		require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"), id)
 		require.Empty(t, service.ids, id)
 	}
 }
