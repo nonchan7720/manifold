@@ -1,7 +1,7 @@
 package util
 
 import (
-	"maps"
+	"iter"
 	"net/url"
 	"regexp"
 	"slices"
@@ -29,8 +29,10 @@ const maxPlainSegmentLen = 4
 //
 // nil でも使える（設定の URL を扱わないだけになる）。
 type URLRedactor struct {
-	// pattern は、設定された URL のホスト名（1 番目のグループ）とポートに一致する。
-	pattern *regexp.Regexp
+	// hosts は、設定された URL のホスト（hostKey）。
+	hosts map[string]bool
+	// hostLens は、hosts の長さ（長い順、重複なし）。
+	hostLens []int
 	// segments は、パスの要素（エスケープを解いたもの）から、それを秘匿値とするホスト（hostKey）を引く。
 	segments map[string][]string
 	// maxSegmentLen は、segments のもっとも長い要素の、エスケープした表記での長さの上限。
@@ -39,6 +41,8 @@ type URLRedactor struct {
 	params map[string][]querySecret
 	// flags は、値の無い引数の名前。
 	flags []querySecret
+	// queries は、クエリ全体（設定の表記のまま）。
+	queries []querySecret
 }
 
 // querySecret は、ホスト host の URL のクエリに含まれる秘匿値。
@@ -51,42 +55,34 @@ var (
 	escapedURLTail = regexp.MustCompile("(?i)^%(?:25)*(?:2F|3F)[^\\s/?#&\"<>`]*")
 )
 
-// maxHostLen は、ホスト名の長さの上限（DNS の上限）。
-const maxHostLen = 253
-
 // NewURLRedactor は、設定された URL configured も伏せる URLRedactor を返す。URL でないもの
 // （ローカルの spec のパスなど）は無視する。
 func NewURLRedactor(configured ...string) *URLRedactor {
-	r := &URLRedactor{segments: map[string][]string{}, params: map[string][]querySecret{}}
-	patterns := map[string]string{}
+	r := &URLRedactor{
+		hosts:    map[string]bool{},
+		segments: map[string][]string{},
+		params:   map[string][]querySecret{},
+	}
 	for _, rawURL := range configured {
 		u, err := url.Parse(rawURL)
 		if err != nil {
 			continue
 		}
-		name := u.Host
+		// ホスト名を省いた URL（"http://:8181/"）では、":8181" をホスト名の代わりにする。
+		host := u.Host
 		if u.Hostname() != "" {
-			name = strings.TrimSuffix(name, ":"+u.Port())
+			host = strings.TrimSuffix(host, ":"+u.Port())
 		} else if u.Port() == "" {
 			continue
 		}
-		// ホスト名を省いた URL（"http://:8181/"）では、":8181" をホスト名の代わりにする。
-		if key := hostKey(name); r.add(key, u) {
-			patterns[key] = hostPattern(name)
+		if host = hostKey(strings.TrimSuffix(host, ".")); r.add(host, u) {
+			r.hosts[host] = true
+			r.hostLens = append(r.hostLens, len(host))
 		}
 	}
-	if len(patterns) == 0 {
-		return r
-	}
-	// "api.example" と "api.example.com" の両方があるときに、短いほうで一致が終わらないようにする。
-	keys := slices.SortedFunc(maps.Keys(patterns), func(a, b string) int { return len(b) - len(a) })
-	names := make([]string, 0, len(keys))
-	for _, key := range keys {
-		names = append(names, patterns[key])
-	}
-	r.pattern = regexp.MustCompile(
-		`(?i)(` + strings.Join(names, "|") + `)\.?(?::\d*|%(?:25)*3A\d*)?`,
-	)
+	// "api.example" と "x.api.example" の両方があるときは、長いほうに一致させる。
+	slices.SortFunc(r.hostLens, func(a, b int) int { return b - a })
+	r.hostLens = slices.Compact(r.hostLens)
 	return r
 }
 
@@ -98,6 +94,9 @@ func (r *URLRedactor) add(host string, u *url.URL) (found bool) {
 			r.maxSegmentLen = max(r.maxSegmentLen, len("%XX")*len(segment))
 			found = true
 		}
+	}
+	if u.RawQuery != "" {
+		r.queries = append(r.queries, querySecret{host, u.RawQuery})
 	}
 	for param := range strings.SplitSeq(u.RawQuery, "&") {
 		rawName, rawValue, _ := strings.Cut(param, "=")
@@ -115,9 +114,8 @@ func (r *URLRedactor) add(host string, u *url.URL) (found bool) {
 	return found
 }
 
-// foldCase は、大文字小文字の違いを正規表現の (?i) と同じ規則でそろえる。strings.ToLower では、
-// (?i) が "s" と同じとみなす "ſ"（U+017F）などが残り、pattern に一致したホストが hosts に
-// 見つからない。記録する文字列には、呼び出し元が決めるもの（User-Agent など）も含まれる。
+// foldCase は、大文字小文字の違いを、Unicode の規則でそろえる。strings.ToLower では "ſ"（U+017F）
+// などが残るが、IDNA では "s" と同じホストになる。
 func foldCase(s string) string {
 	return strings.Map(func(r rune) rune {
 		smallest := r
@@ -141,27 +139,100 @@ func hostKey(name string) string {
 	return foldCase(escapedByte.ReplaceAllStringFunc(name, unescapeSegment))
 }
 
-// hostPattern は、ホスト名 name に、hostKey がそろえる表記のどれでも一致する正規表現（(?i) で使う）を
-// 返す。net/http は、ASCII でないホスト名を、設定に書かれた大文字小文字のままエスケープして記録する。
-func hostPattern(name string) string {
-	var pattern strings.Builder
-	for _, char := range name {
-		if char == '%' {
-			pattern.WriteString("%(?:25)*")
-			continue
-		}
-		forms := []string{regexp.QuoteMeta(string(char))}
-		for form := unicode.SimpleFold(char); ; form = unicode.SimpleFold(form) {
-			if escaped := url.QueryEscape(string(form)); escaped != string(form) {
-				forms = append(forms, strings.ReplaceAll(escaped, "%", "%(?:25)*"))
+// findHosts は、text に含まれる設定済みのホストを、終わりの位置（ポートを含む）と hostKey で返す。
+// 後ろに、パスかクエリ（エスケープされたものも含む）が続くか、text が終わるものだけを探す。
+//
+// ホスト名の表記は、大文字小文字、エスケープ、ポートなどで変わる。区切りごとに切り出して表記をそろえ、
+// 末尾の長さごとに hosts を引く。時間は text の長さに比例し、hosts の数にはほとんどよらない。
+func (r *URLRedactor) findHosts(text string) iter.Seq2[int, string] {
+	return func(yield func(end int, host string) bool) {
+		start := 0
+		for end := 0; end <= len(text); {
+			size, startsTail := urlDelimiter(text[end:])
+			if size == 0 {
+				end++
+				continue
 			}
-			if form == char {
+			if startsTail {
+				host := r.hostAtEnd(text[:start], text[start:end])
+				if host != "" && !yield(end, host) {
+					return
+				}
+			}
+			end += size
+			start = end
+		}
+	}
+}
+
+// urlDelimiter は、text の先頭が URL のホスト名の終わりになる区切りなら、その長さを返す。startsTail は、
+// その後ろにパスかクエリが続くか、text が終わっているか。
+func urlDelimiter(text string) (size int, startsTail bool) {
+	if text == "" {
+		return 1, true
+	}
+	switch text[0] {
+	case '/', '?':
+		return 1, true
+	case ' ', '\t', '\n', '\f', '\r', '#', '"', '<', '>', '`':
+		return 1, false
+	case '%':
+		size = len("%")
+		for strings.HasPrefix(text[size:], "25") {
+			size += len("25")
+		}
+		if len(text) >= size+2 && (text[size] == '2' || text[size] == '3') &&
+			text[size+1]|0x20 == 'f' {
+			return size + 2, true
+		}
+	}
+	return 0, false
+}
+
+// hostAtEnd は、before に続く text の末尾にある設定済みのホストを返す。無ければ空文字。
+func (r *URLRedactor) hostAtEnd(before, text string) string {
+	if text == "" {
+		return ""
+	}
+	// JSON では "/" を "\/" と書けるので、末尾の "\" も除く。
+	withPort := strings.TrimSuffix(hostKey(text), `\`)
+	withoutPort := withPort
+	colon := strings.LastIndexByte(withPort, ':')
+	if colon >= 0 && strings.Trim(withPort[colon+1:], "0123456789") == "" {
+		withoutPort = withPort[:colon]
+	}
+	for _, name := range []string{strings.TrimSuffix(withoutPort, "."), withPort} {
+		for _, length := range r.hostLens {
+			if length > len(name) || !r.hosts[name[len(name)-length:]] {
+				continue
+			}
+			if endsWithinHost(before, name[:len(name)-length]) {
 				break
 			}
+			return name[len(name)-length:]
 		}
-		pattern.WriteString("(?:" + strings.Join(forms, "|") + ")")
 	}
-	return pattern.String()
+	return ""
+}
+
+// maxSchemeEndLen は、beforeHost で調べる長さ。3 重にエスケープされた "://" が収まる。
+const maxSchemeEndLen = 32
+
+// beforeHost は、URL のホストの直前の "://"（エスケープされたものも含む）に一致する。
+var beforeHost = regexp.MustCompile(`(?i)(?::|%(?:25)*3A)(?:/|%(?:25)*2F){2}$`)
+
+// endsWithinHost は、before に続く text の末尾が URL のホスト名の途中かを返す。途中なら、続くホスト名は、
+// 設定されたホストではなく、それで終わる別のホスト（"b.example" に対する "https://ab.example"）の一部。
+// "://" も "@" も無ければホスト名の始まりは分からないので、漏らさないよう false にする。
+func endsWithinHost(before, text string) bool {
+	rest := strings.TrimRightFunc(text, func(r rune) bool {
+		return r == '.' || r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	})
+	if rest == text {
+		return false
+	}
+	return strings.HasSuffix(rest, "@") ||
+		rest == "" && beforeHost.MatchString(before[max(0, len(before)-maxSchemeEndLen):])
 }
 
 func unescapeSegment(segment string) string {
@@ -204,88 +275,83 @@ func (r *URLRedactor) Error(err error) error {
 
 // hideConfigured は、text に含まれる設定済みの URL の秘匿値を伏せる。
 func (r *URLRedactor) hideConfigured(text string) string {
-	if r == nil || r.pattern == nil {
+	// 秘匿値は、ホスト名に続くパスかクエリにある。どちらも無いログが多いので、先に除く。
+	if r == nil || len(r.hosts) == 0 || !strings.ContainsAny(text, "/?%") {
 		return text
 	}
 	return r.hide(text, 0)
 }
 
-// hide は、text に含まれる設定済みの URL の秘匿値を伏せる。depth は、URL の入れ子の深さ。同じ深さでは
-// 文字列を 1 度だけたどるので、時間は、設定済みのホストがいくつ現れても、長さに比例する。
+// hide は、text に含まれる設定済みの URL の秘匿値を伏せる。depth は、URL の入れ子の深さ。
 func (r *URLRedactor) hide(text string, depth int) string {
-	matches := r.pattern.FindAllStringSubmatchIndex(text, -1)
-	if len(matches) == 0 {
-		return text
-	}
 	var out strings.Builder
 	written := 0
-	for i, match := range matches {
-		start, end := match[0], match[1]
+	for end, host := range r.findHosts(text) {
 		// 前の URL のパスやクエリの中にあるものは、その URL と一緒に処理した。
-		if start < written || endsWithinHost(text[:start]) {
+		if end < written {
 			continue
 		}
 		out.WriteString(text[written:end])
 		written = end
+		// パスやクエリの中には、別の設定済みのホストの URL が入っていることがある。そこから先では、
+		// 両方のホストの秘匿値を伏せる。
+		hosts := map[string]bool{host: true}
 		if tail := escapedURLTail.FindString(text[end:]); tail != "" {
-			// 終わりにあるホスト名には、エスケープされていないパスが続くかもしれない。次に回す。
-			for _, next := range matches[i+1:] {
-				if next[1] >= end+len(tail) {
-					tail = text[end:min(next[0], end+len(tail))]
-					break
-				}
-			}
 			written += len(tail)
-			out.WriteString(r.hideEscaped(text[start:end], tail, depth))
+			out.WriteString(r.hideEscaped(host, tail, depth))
+			// 終わりにあるホスト名には、エスケープされていないパスが続くことがある。
+			r.addHosts(hosts, tail)
 		}
 		groups := plainURLTail.FindStringSubmatch(text[written:])
 		written += len(groups[0])
-		// パスの中には、別の設定済みのホストの URL が入っていることがある。そこから先では、両方の
-		// ホストの秘匿値を伏せる。
-		hosts := map[string]bool{hostKey(text[match[2]:match[3]]): true}
 		out.WriteString(r.hidePath(groups[1], hosts, depth))
 		out.WriteString(r.hideQuery(groups[2], hosts, depth))
+	}
+	if written == 0 {
+		return text
 	}
 	out.WriteString(text[written:])
 	return out.String()
 }
 
-// hideEscaped は、設定済みのホスト（表記は host）に続く、エスケープされたパスとクエリ tail の秘匿値を
-// 伏せる。
+// addHosts は、text に含まれる設定済みのホストを、hosts に加える。
+func (r *URLRedactor) addHosts(hosts map[string]bool, text string) {
+	for _, host := range r.findHosts(text) {
+		hosts[host] = true
+	}
+}
+
+// hideEscaped は、設定済みのホスト host に続く、エスケープされたパスとクエリ tail の秘匿値を伏せる。
 func (r *URLRedactor) hideEscaped(host, tail string, depth int) string {
-	unescaped, err := url.QueryUnescape(tail)
+	// "+" は、パスでは "+" のままで、クエリでは空白になる。ここではどちらか分からないので残す。クエリの
+	// 引数を照合するときに空白に戻す。
+	unescaped, err := url.PathUnescape(tail)
 	if err != nil || depth >= maxNestedURLDepth {
 		// 中を調べられないので、丸ごと伏せる。
 		return redactedValue
 	}
-	prefix := unescapeQuery(host)
-	hidden := r.hide(prefix+unescaped, depth+1)
-	if hidden == prefix+unescaped {
+	hidden := r.hide(host+unescaped, depth+1)
+	if hidden == host+unescaped {
 		return tail
 	}
-	return url.QueryEscape(strings.TrimPrefix(hidden, prefix))
-}
-
-// endsWithinHost は、text の末尾が URL のホスト名の途中かを返す。途中なら、続くホスト名は、設定された
-// ホストではなく、それで終わる別のホスト（"b.example" に対する "https://ab.example"）の一部。
-// "://" も "@" も無ければホスト名の始まりは分からないので、漏らさないよう false にする。
-func endsWithinHost(text string) bool {
-	tail := text[max(0, len(text)-maxHostLen):]
-	rest := strings.TrimRightFunc(tail, func(r rune) bool {
-		return r == '.' || r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
-	})
-	return rest != tail && (strings.HasSuffix(rest, "://") || strings.HasSuffix(rest, "@"))
+	return url.QueryEscape(strings.TrimPrefix(hidden, host))
 }
 
 // hidePath は、ホスト hosts の URL のパスの秘匿値を伏せる。パスの中に設定済みのホストがあれば、hosts に
 // 加える。
 func (r *URLRedactor) hidePath(path string, hosts map[string]bool, depth int) string {
+	next, stop := iter.Pull2(r.findHosts(path))
+	defer stop()
+	hostEnd, host, ok := next()
 	segments := strings.Split(path, "/")
+	end := 0
 	for i, segment := range segments {
 		segments[i] = r.hideSegment(segment, hosts, depth)
-		for _, match := range r.pattern.FindAllStringSubmatch(segment, -1) {
-			hosts[hostKey(match[1])] = true
+		end += len(segment)
+		for ; ok && hostEnd <= end; hostEnd, host, ok = next() {
+			hosts[host] = true
 		}
+		end += len("/")
 	}
 	return strings.Join(segments, "/")
 }
@@ -305,7 +371,8 @@ func (r *URLRedactor) isSecretSegment(segment string, hosts map[string]bool) boo
 }
 
 // hideQuery は、ホスト hosts の URL のクエリ（先頭の "?" を含む）の秘匿値を伏せる。リクエストの URL では、
-// クエリを組み立て直すので、設定とは表記や順序が変わり、ほかの引数も混ざる。引数ごとに照合する。
+// クエリを組み立て直すので、設定とは表記や順序が変わり、ほかの引数も混ざる。引数ごとに照合する。引数の
+// 値にエスケープされていない URL があると、その URL の 2 つ目以降の引数が、外側の引数のように並ぶ。
 func (r *URLRedactor) hideQuery(query string, hosts map[string]bool, depth int) string {
 	if query == "" {
 		return ""
@@ -313,8 +380,17 @@ func (r *URLRedactor) hideQuery(query string, hosts map[string]bool, depth int) 
 	params := strings.Split(query[1:], "&")
 	for i, param := range params {
 		params[i] = r.hideParam(param, hosts, depth)
+		r.addHosts(hosts, param)
 	}
-	return "?" + strings.Join(params, "&")
+	query = strings.Join(params, "&")
+	// 引数の区切りが分からない形（JSON の "\u0026"、直後に文章が続くなど）でも、設定の表記のままなら
+	// 伏せる。
+	for _, secret := range r.queries {
+		if hosts[secret.host] {
+			query = strings.ReplaceAll(query, secret.value, redactedValue)
+		}
+	}
+	return "?" + query
 }
 
 func (r *URLRedactor) hideParam(param string, hosts map[string]bool, depth int) string {
@@ -337,13 +413,13 @@ func (r *URLRedactor) hideParam(param string, hosts map[string]bool, depth int) 
 // hideNested は、URL のパスの要素やクエリの引数 part に、設定済みの URL が入っていれば、その秘匿値を
 // 伏せる。
 func (r *URLRedactor) hideNested(part string, depth int) string {
-	if !r.pattern.MatchString(part) {
-		return part
+	if depth < maxNestedURLDepth {
+		return r.hide(part, depth+1)
 	}
-	if depth >= maxNestedURLDepth {
+	for range r.findHosts(part) {
 		return redactedValue
 	}
-	return r.hide(part, depth+1)
+	return part
 }
 
 // startsWithSecret は、value が secret か、その後ろに記号で始まるものが続くかを返す。クエリのある baseURL
