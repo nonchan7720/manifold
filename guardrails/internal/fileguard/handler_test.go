@@ -424,7 +424,10 @@ func TestHandler_FailsClosed(t *testing.T) {
 		{name: "downstream unknown action", extract: transcribe,
 			downstream: func([]string) (int, string) { return http.StatusOK, `{"action":"MAYBE"}` }},
 		{name: "downstream texts mismatch", extract: transcribe,
-			downstream: func([]string) (int, string) {
+			downstream: func(texts []string) (int, string) {
+				if texts[0] != "hello" {
+					return none(texts)
+				}
 				return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED","texts":["a","b","c"]}`
 			}},
 	} {
@@ -1295,12 +1298,41 @@ func TestHandler_StopsExtractingAfterFailure(t *testing.T) {
 	status, _, _ := post(t, srv, map[string]any{"files": files})
 	require.Equal(t, http.StatusBadGateway, status)
 	require.EqualValues(t, 1, calls.Load())
+}
 
-	files = append(
-		files,
-		map[string]any{"mime_type": "application/zip", "data": []byte("PK\x03\x04")},
-	)
-	status, res, _ := post(t, srv, map[string]any{"files": files})
+// 手元で拒否と分かるファイルがあれば、前にあるファイルの書き起こしも始めずに拒否する。
+func TestHandler_ChecksLocallyBeforeExtracting(t *testing.T) {
+	for name, body := range map[string]map[string]any{
+		"unsupported type": {"files": []any{
+			pdf("%PDF-1"),
+			map[string]any{"mime_type": "application/zip", "data": []byte("PK\x03\x04")},
+		}},
+		"disallowed url": {
+			"files": []any{pdf("%PDF-1")},
+			"structured_messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "input_file", "file_url": "https://evil.example/x.pdf"},
+			}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &fakeExtractor{fn: transcribe}
+			srv, _ := newTestHandler(t, Config{Concurrency: 1, Extractor: e}, none)
+			status, res, _ := post(t, srv, body)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, actionBlocked, res.Action)
+			require.Empty(t, e.files)
+		})
+	}
+}
+
+// ファイルのテキストの書き換えは、書き換えたテキストの数によらず拒否にする。
+func TestHandler_RewriteWithoutTextsIsBlocked(t *testing.T) {
+	srv, _ := newTestHandler(t, Config{}, func([]string) (int, string) {
+		return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED"}`
+	})
+	status, res, _ := post(t, srv, map[string]any{
+		"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+	})
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, actionBlocked, res.Action)
 }
