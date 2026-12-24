@@ -74,6 +74,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - If you use both `storage` and `guardrail.files.enabled` (with `post_call` in `mode`), a tool that returns files totalling more than `guardrail.files.maxBytes` is rejected. The default of this cap goes from 8 MiB to 100 MiB. If you set it explicitly, or handle larger files, raise the value **before upgrading**.
 - **Update the guardrail before the gateway.** Bundled guardrails up to now accept a request of 16 MiB (`manifold guardrail bedrock`) or 32 MiB (`manifold-guardrail file`), so larger files fail with `guardrail check failed`. The new ones accept 160 MiB (`--max-request-bytes`). For any other guardrail, check how large a request it accepts.
+- While a file is being checked, the gateway uses about 3 times its size in extra memory (about 300 MiB for a 100 MiB file; the guardrail uses up to about 14 times). The number of checks running at once is not limited, so if you use `guardrail.files.enabled`, leave room in the memory of both containers, or lower `maxBytes`.
 - Transcribing a large file has limits of its own (4.5 MB per document for Bedrock, for example), and `guardrail.timeout` (default `5s`) may be too short. See [Checking large files](../guardrails/README.md#checking-large-files). To keep the previous cap, set `guardrail.files.maxBytes: 8388608`.
 - No config file or persisted data format change. **Rolling update**: pods on 1.32.x let the files through unchecked. **Rolling back** returns to the old behavior.
 
