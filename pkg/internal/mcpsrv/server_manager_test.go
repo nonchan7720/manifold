@@ -131,13 +131,16 @@ func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
 	}{
 		{contentType: "application/x-ndjson", body: "{}\n{}\n"},
 		{contentType: "application/x-ndjson", body: "null\n"},
+		{contentType: "application/x-ndjson", body: "{\"a\":\"caf\xe9\"}\n{\"a\":\"b\"}\n"},
+		{contentType: "application/csv", body: "name,mail\ncaf\xe9,a@example.com\n"},
 		{contentType: "application/pdf", encoded: true},
 	} {
 		ctx := withUploadedFiles(t.Context())
-		_, err := generateContent(
+		contents, err := generateContent(
 			ctx, tc.contentType, []byte(tc.body), tc.encoded, storage.NewNoopUploader(),
 		)
 		require.NoError(t, err)
+		require.Equal(t, tc.body, contents[0].(*mcp.TextContent).Text)
 		require.Empty(t, uploadedFilesFrom(ctx))
 		require.False(t, isEncodedFile(ctx, tc.body))
 	}

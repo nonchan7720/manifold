@@ -714,8 +714,9 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			if !encoded && !utf8.Valid(data) {
-				// UTF-8 でない中身をテキストに入れると JSON にするときに壊れるので、base64 にする。
+			if !encoded && !utf8.Valid(data) && !storage.LooksLikeText(data) {
+				// PDF などをテキストに入れると、JSON にするときに壊れるので base64 にする。
+				// 読めない文字が混じっただけのテキストは、テキストとして検査できるようにそのまま返す。
 				data, encoded = []byte(base64.URLEncoding.EncodeToString(data)), true
 			}
 			return textContent(), nil
