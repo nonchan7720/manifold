@@ -163,7 +163,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **Responses received from upstreams now have a size limit.** In 1.32.x and earlier, the response of a backend and a spec fetched over `http(s)` were read into memory whatever their size. Exceeding one of the following limits is now an error (a compressed response is measured after decompression).
 
-- A response of a backend (an OpenAPI / Swagger upstream, an MCP `http` backend, or an A2A agent): 100 MiB each. If a tool returns files larger than this, those calls fail.
+- A response of a backend (an OpenAPI / Swagger upstream, an MCP `http` backend, or an A2A agent): 500 MiB each (the same as the default `maxSize` of input files). A file returned as base64 counts as 4/3 of its size, so it can be up to about 375 MiB. Responses are processed in memory, so if your tools return large files, leave room in the memory limit of the container too.
 - A spec fetched over `http(s)`, and each document referenced by an external `$ref`: 50 MiB each.
 - A response of OPA for `authz`: 16 MiB each. Exceeding it denies the request.
 - Results filtered at the same time by `tools.resultFilter`: 512 MiB of estimated memory in total. This one is not an error: a call that would exceed it waits until earlier ones finish.
