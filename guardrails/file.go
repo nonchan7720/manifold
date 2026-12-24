@@ -476,6 +476,7 @@ func runFile(ctx context.Context, args []string) error {
 			opts.downstreamURL,
 			opts.downstreamHeaders,
 			httpClient,
+			opts.maxRequestBytes,
 		),
 		ExtractTimeout:     opts.extractTimeout,
 		Concurrency:        opts.concurrency,
