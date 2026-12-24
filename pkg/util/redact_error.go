@@ -74,8 +74,19 @@ func replaceWithOrigin(text, rawURL string) string {
 		quoted := strconv.Quote(form)
 		text = strings.ReplaceAll(text, quoted, strconv.Quote(origin))
 		text = strings.ReplaceAll(text, form, origin)
+		// 別の URL の引数やパスに入れた形。
+		for _, escape := range []func(string) string{
+			url.QueryEscape, url.PathEscape, escapeComponent,
+		} {
+			text = strings.ReplaceAll(text, escape(form), escape(origin))
+		}
 	}
 	return text
+}
+
+// escapeComponent は、空白を "%20" にする QueryEscape（JavaScript の encodeURIComponent など）。
+func escapeComponent(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 // URLOrigin は、rawURL のスキームとホストだけを返す。ホストを読み取れなければ、丸ごと伏せる。

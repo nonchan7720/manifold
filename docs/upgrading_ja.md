@@ -156,12 +156,17 @@
 
 **A2A エージェントで、`https://` の `url` から取得した Agent Card が `http://` のエンドポイントしか書いていない場合、資格情報を付けなくなります。** 1.32.x 以前は、平文の HTTP でも送っていました。
 
-- 対象は `headers`・`authValue`・呼び出し元のトークン（`oauth2`・`tokenExchange`）です。起動時などに `agent card declares only http:// endpoints` の警告が出て、エージェントが認証を求めていれば呼び出しが失敗します。Card に `https://` の URL を書くか、平文でよければ `url` を `http://` にしてください。
+- 対象は `headers`・`authValue`・呼び出し元のトークン（`oauth2`・`tokenExchange`）です。起動時などに `agent card declares no usable https:// endpoint` の警告が出て、エージェントが認証を求めていれば呼び出しが失敗します。Card に `https://` の URL を書くか、平文でよければ `url` を `http://` にしてください。
 - 永続データは変わりません。**ローリングアップデート中**と**ロールバック**後は、1.32.x の Pod が従来どおり送ります。
 
 **監査ログ（`audit`）に、`resources/read` も記録するようになります。** 1.32.x 以前は `tools/call` だけでした。
 
 - 記録の `event` は `resource_read` で、`tool` は無く、`resource` に URI が入ります。すべての行に `tool` があると想定している集計は、`event` で絞ってください。`tools/call` の記録の形は変わりません。
+- バックエンドがリソースの URI のパスに入れた鍵は、そのまま記録されます。[`audit.redact.patterns`](audit-log_ja.md#秘密情報を伏せるauditredact) で伏せてください。
+
+**バックエンドが `cacheScope` を省略した場合、`private` として返すようになります。** 1.32.x 以前は `public` を補っていました。`public` だと、経路上のキャッシュが結果を利用者の間で共有できますが、バックエンドは利用者ごとに違う結果を返すことがあります。
+
+- `public` を前提にしていた共有キャッシュには、これらの結果が残らなくなります。どの利用者にも同じ結果を返すバックエンドなら、`cacheScope: public` を返すようにしてください。Manifold はそのまま渡します（authz で絞り込んだ結果は常に `private` です）。
 
 ## 1.32.0 以前からのアップグレード
 
