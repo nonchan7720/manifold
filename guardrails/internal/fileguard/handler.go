@@ -39,8 +39,9 @@ const DefaultMaxChunks = 1000
 // APIPath は Generic Guardrail API のエンドポイントのパス。
 const APIPath = "/beta/litellm_basic_guardrail_api"
 
-// maxRequestSize は受け付けるリクエストの最大バイト数。
-const maxRequestSize = 32 << 20
+// DefaultMaxRequestBytes は Config.MaxRequestBytes の既定値。Manifold が 1 回に送るファイルの
+// 既定の上限（100MiB。base64 で約 134MiB）とテキストが収まる大きさにしている。
+const DefaultMaxRequestBytes = 160 << 20
 
 // 判定（action）。
 const (
@@ -76,6 +77,9 @@ type Config struct {
 	ExtractTimeout time.Duration
 	// Concurrency は1リクエストのファイルを並行して起こす数。
 	Concurrency int
+	// MaxRequestBytes は受け付けるリクエストの最大バイト数。超えたリクエストは 413 で断る。
+	// 0 以下なら DefaultMaxRequestBytes。
+	MaxRequestBytes int64
 	// MaxFileBytes はファイル1件の最大バイト数。超えたファイルは拒否する。
 	MaxFileBytes int
 	// Fetcher は、URL で渡されたファイルを許可したホストから取得する。nil なら
@@ -122,6 +126,9 @@ func NewHandler(cfg Config) *Handler {
 	cfg.ChunkOverlap = min(max(cfg.ChunkOverlap, 0), cfg.ChunkChars/2)
 	if cfg.MaxChunks <= 0 {
 		cfg.MaxChunks = DefaultMaxChunks
+	}
+	if cfg.MaxRequestBytes <= 0 {
+		cfg.MaxRequestBytes = DefaultMaxRequestBytes
 	}
 	if cfg.MaxFiles <= 0 {
 		cfg.MaxFiles = DefaultMaxFiles
@@ -176,8 +183,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req map[string]json.RawMessage
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestSize)).
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.cfg.MaxRequestBytes)).
 		Decode(&req); err != nil {
+		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			slog.WarnContext(r.Context(), "file guardrail refused a request over the size limit",
+				slog.Int64("limit", tooLarge.Limit))
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -210,6 +223,10 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 	if err != nil {
 		return apiResponse{}, err
 	}
+	// ファイルは読み終えた。base64 のままの本文（元のファイルの 4/3 倍）を、書き起こしと下流の
+	// 判定を待つ間、メモリに残さない。
+	delete(req, keyFiles)
+	delete(req, keyImages)
 	var texts []string
 	if raw, ok := req[keyTexts]; ok {
 		if err := json.Unmarshal(raw, &texts); err != nil {

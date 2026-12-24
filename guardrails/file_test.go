@@ -78,6 +78,8 @@ func TestParseFileFlags(t *testing.T) {
 			wantErr: "--fetch-timeout must be positive"},
 		{name: "bad concurrency", args: []string{downstream, "--concurrency", "0"},
 			wantErr: "--concurrency must be positive"},
+		{name: "bad max request size", args: []string{downstream, "--max-request-bytes", "0"},
+			wantErr: "--max-request-bytes must be positive"},
 		{name: "bad max files", args: []string{downstream, "--max-files", "0"},
 			wantErr: "--max-files must be positive"},
 		{name: "stray argument", args: []string{downstream, "extra"}, wantErr: "unexpected argument"},
