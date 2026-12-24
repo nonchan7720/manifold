@@ -192,22 +192,25 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 	// テキストを送っていなければ、書き換えの対象はファイルしかない。送った画像を
 	// そのまま返したときだけ、書き換えではない。
 	for _, tc := range []struct {
-		name string
-		file File
-		body string
-		want bool
+		name  string
+		files []File
+		body  string
+		want  bool
 	}{
-		{name: "only a document", file: File{MIMEType: "application/pdf", Data: []byte("%PDF")},
+		{name: "only a document", files: []File{{MIMEType: "application/pdf", Data: []byte("%PDF")}},
 			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
-		{name: "only an image", file: req.Files[0],
+		{name: "only an image", files: req.Files,
 			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
-		{name: "only an echoed image", file: req.Files[0],
+		{name: "only an echoed image", files: req.Files,
 			body: `{"action":"GUARDRAIL_INTERVENED","images":["aW1n"]}`, want: false},
+		// 何も送っていなければ、書き換える対象が無い。
+		{name: "nothing sent",
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGuardrailStub(t, http.StatusOK, tc.body, nil, nil)
 			res, err := g.Apply(t.Context(), Request{
-				Files: []File{tc.file}, InputType: InputTypeResponse,
+				Files: tc.files, InputType: InputTypeResponse,
 			})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, res.FilesRewritten)

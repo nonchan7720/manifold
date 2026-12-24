@@ -108,6 +108,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - If a client of yours undoes the double encoding, change it to decode once.
 - If you use `guardrail.files.enabled`, images and audio that used to slip through as text are now checked as files. So are PDFs and other files returned as base64 text (how they are returned does not change). `manifold-guardrail file` without `--extractor` rejects them.
+- These files are no longer sent as text (a base64 string), so what checks them changes. If you connect directly to a guardrail that does not read files, such as `manifold guardrail bedrock`, they pass unchecked: put the [file guardrail](guardrails.md#file-guardrail-manifold-guardrail-file) in front of it. `manifold-guardrail file` has the transcribed text checked as input (`request`) by default. To apply your output-side (`response`) policies, set `--extracted-input-type response`; the input-side policies then no longer apply to the content of files.
 - No config file or persisted data change. **Rolling update**: only the behavior per pod differs. **Rolling back** returns to the old behavior.
 
 ## Upgrading from 1.32.0 or earlier
