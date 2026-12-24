@@ -188,6 +188,34 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 			require.Equal(t, tc.want, res.FilesRewritten)
 		})
 	}
+
+	// テキストを送っていなければ、書き換えの対象はファイルしかない。送った画像を
+	// そのまま返したときだけ、書き換えではない。
+	for _, tc := range []struct {
+		name  string
+		files []File
+		body  string
+		want  bool
+	}{
+		{name: "only a document", files: []File{{MIMEType: "application/pdf", Data: []byte("%PDF")}},
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
+		{name: "only an image", files: req.Files,
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
+		{name: "only an echoed image", files: req.Files,
+			body: `{"action":"GUARDRAIL_INTERVENED","images":["aW1n"]}`, want: false},
+		// 何も送っていなければ、書き換える対象が無い。
+		{name: "nothing sent",
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGuardrailStub(t, http.StatusOK, tc.body, nil, nil)
+			res, err := g.Apply(t.Context(), Request{
+				Files: tc.files, InputType: InputTypeResponse,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, res.FilesRewritten)
+		})
+	}
 }
 
 // 種類の申告が画像でなくても、中身が画像なら images で送る。種類は検査対象の自己申告
@@ -207,4 +235,17 @@ func TestHTTPGuardrail_ImageDetectedFromContent(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(png)
 	require.Equal(t, []any{encoded, encoded}, got["images"])
 	require.NotContains(t, got, "files")
+}
+
+// 画像の目印（BMP の "BM"）で始まるだけのテキストは、画像として送らない。
+func TestHTTPGuardrail_TextThatLooksLikeAnImage(t *testing.T) {
+	var got map[string]any
+	g := newGuardrailStub(t, http.StatusOK, `{"action":"NONE"}`, &got, nil)
+	_, err := g.Apply(t.Context(), Request{
+		Files:     []File{{MIMEType: "text/csv", Data: []byte("BMI,身長,体重\n")}},
+		InputType: InputTypeResponse,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, got, "images")
+	require.Len(t, got["files"], 1)
 }

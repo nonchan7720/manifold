@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -71,6 +72,16 @@ func New(client Converser, model string, maxTokens int32) *Extractor {
 	return &Extractor{client: client, model: model, maxTokens: maxTokens}
 }
 
+// fileRejected は、Converse の失敗 err が、障害ではなくファイルのせいかを返す。大きすぎる
+// リクエストは、ValidationException ではなく 413 だけで断られることがある。
+func fileRejected(err error) bool {
+	if _, ok := errors.AsType[*types.ValidationException](err); ok {
+		return true
+	}
+	var status interface{ HTTPStatusCode() int }
+	return errors.As(err, &status) && status.HTTPStatusCode() == http.StatusRequestEntityTooLarge
+}
+
 func (e *Extractor) Supports(mimeType string) bool {
 	_, image := imageFormats[mimeType]
 	_, document := documentFormats[mimeType]
@@ -109,7 +120,7 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 		}},
 		InferenceConfig: inferenceConfig(e.model, e.maxTokens),
 	})
-	if _, ok := errors.AsType[*types.ValidationException](err); ok {
+	if fileRejected(err) {
 		return "", fmt.Errorf("bedrock: converse: %w: %w", extract.ErrUnreadable, err)
 	}
 	if err != nil {
