@@ -17,6 +17,12 @@ const urlTrailingPunctuation = "'),.;:"
 // 中を調べずに丸ごとマスクする（上限が無いと、計算量が入力の長さの 2 乗になる）。
 const maxNestedURLDepth = 3
 
+// RedactQuery は、クエリ文字列（先頭の "?" なし）の機密パラメータの値をマスクする。
+func RedactQuery(rawQuery string) string {
+	redacted, _ := redactQuery(rawQuery, 0)
+	return SanitizeLog(redacted)
+}
+
 // RedactURL は、URL（絶対 URL、またはパスとクエリ）の機密パラメータの値と userinfo を
 // マスクする。
 func RedactURL(rawURL string) string {
@@ -43,7 +49,7 @@ func redactQuery(rawQuery string, depth int) (_ string, masked bool) {
 		return redactedValue, true
 	}
 	for k, vs := range values {
-		if _, ok := sensitiveQueryParams[strings.ToLower(k)]; ok {
+		if isSensitiveQueryParam(k) {
 			values[k] = []string{redactedValue}
 			masked = true
 			continue
