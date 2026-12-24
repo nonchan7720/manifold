@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -921,6 +922,40 @@ func TestResultFilterRun_ComparisonMemoryCoversTheResults(t *testing.T) {
 	decoded := jmespath.EstimateDecodeMemory
 	require.GreaterOrEqual(t, run.comparisonMemory(raw, out),
 		decoded(run.texts[0])+decoded(out)+decoded([]byte(source))+decoded(raw))
+}
+
+// 比較の見積もりは、数値を丸めた比較（equalAsFloats）が読み込む分を下回らない。キーが 1 つの
+// オブジェクトを入れ子にした JSON が、長さと値の個数のわりに最も大きくなる。
+func TestResultFilterRun_ComparisonMemoryCoversEqualAsFloats(t *testing.T) {
+	const n = 50_000
+	const depth = 50
+	docs := map[string]string{
+		"single-key objects": "[" + strings.Repeat(`{"a":0},`, n) + "0]",
+		"nested objects": "[" + strings.Repeat(
+			strings.Repeat(`{"a":`, depth)+"0"+strings.Repeat("}", depth)+",", n/depth) + "0]",
+		"numbers": "[" + strings.Repeat("0,", n) + "0]",
+	}
+	for name, doc := range docs {
+		t.Run(name, func(t *testing.T) {
+			raw := []byte(doc)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			var x, y any
+			require.NoError(t, json.Unmarshal(raw, &x))
+			require.NoError(t, json.Unmarshal(raw, &y))
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+
+			run := &resultFilterRun{textMemory: jmespath.EstimateDecodeMemory(raw)}
+			used := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+			// 読み込んだ値のほかに、書き出し直した JSON を 2 つ持つ。
+			used += 2 * int64(len(raw))
+			require.LessOrEqual(t, used, int64(run.comparisonMemory(raw, raw)))
+			runtime.KeepAlive(x)
+			runtime.KeepAlive(y)
+		})
+	}
 }
 
 // 1 回の見積もりが合計の上限を超えても、待ち続けずに単独で走る。
