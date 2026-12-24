@@ -154,6 +154,20 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - Logs written during startup after telemetry is initialized (fetching a spec, for example) now go to standard output as JSON, like the logs after startup, and to OTLP as well if `telemetry` exports logs. They used to go to standard error as text. Logs written before that point (the warning that `gateway.encryptKey` is not set, for example) are unchanged.
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
 
+**For A2A agents, credentials are no longer sent when an agent card fetched from an `https://` `url` has no usable `https://` endpoint.** 1.32.x and earlier sent them to the `http://` endpoint in cleartext.
+
+- This covers `headers`, `authValue`, and the caller's token (`oauth2`, `tokenExchange`). The warning `agent card declares no usable https:// endpoint` is logged, and calls fail if the agent requires authentication. Declare an `https://` URL in the card, or set `url` to `http://` if cleartext is acceptable.
+- Stored data is unchanged. **During a rolling update** and after **rolling back**, pods on 1.32.x send credentials as before.
+
+**The audit log (`audit`) also records `resources/read`.** 1.32.x and earlier recorded only `tools/call`.
+
+- These records have `event` set to `resource_read`, the URI in `resource`, and no `tool`. If something that reads the log assumes `tool` is on every line, filter by `event`. Records of `tools/call` keep their format.
+- A key that a backend puts in the path of a resource URI is recorded as is. Mask it with [`audit.redact.patterns`](audit-log.md#redacting-secrets-auditredact).
+
+**`cacheScope` is now `private` when a backend omits it.** 1.32.x and earlier filled in `public`, which lets caches on the way share a result between callers, although a backend may return a different result to each caller.
+
+- A shared cache that relied on `public` no longer stores these results. If they are the same for every caller, have the backend send `cacheScope: public`; Manifold passes it on, except for results filtered by authz, which are always `private`. The prompt list of an OpenAPI server, which Manifold builds itself, is also always `private`.
+
 ## Upgrading from 1.32.0 or earlier
 
 **OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.0 and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).

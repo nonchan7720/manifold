@@ -154,6 +154,20 @@
 - 起動中のログのうち、テレメトリーの初期化より後のもの（spec の取得など）は、起動後と同じ JSON 形式で標準出力に出します。`telemetry` でログを OTLP に送る設定なら、そちらにも送ります。これまでは、テキスト形式で標準エラーに出していました。それより前のもの（`gateway.encryptKey` が未設定という警告など）は、これまでどおりです。
 - 永続データは変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり記録します。**ロールバック**すると従来の挙動に戻ります。
 
+**A2A エージェントで、`https://` の `url` から取得した Agent Card に使える `https://` のエンドポイントが無い場合、資格情報を付けなくなります。** 1.32.x 以前は、`http://` のエンドポイントへ平文で送っていました。
+
+- 対象は `headers`・`authValue`・呼び出し元のトークン（`oauth2`・`tokenExchange`）です。`agent card declares no usable https:// endpoint` の警告が出て、エージェントが認証を求めていれば呼び出しが失敗します。Card に `https://` の URL を書くか、平文でよければ `url` を `http://` にしてください。
+- 永続データは変わりません。**ローリングアップデート中**と**ロールバック**後は、1.32.x の Pod が従来どおり送ります。
+
+**監査ログ（`audit`）に、`resources/read` も記録するようになります。** 1.32.x 以前は `tools/call` だけでした。
+
+- 記録の `event` は `resource_read` で、`tool` は無く、`resource` に URI が入ります。すべての行に `tool` があると想定している集計は、`event` で絞ってください。`tools/call` の記録の形は変わりません。
+- バックエンドがリソースの URI のパスに入れた鍵は、そのまま記録されます。[`audit.redact.patterns`](audit-log_ja.md#秘密情報を伏せるauditredact) で伏せてください。
+
+**バックエンドが `cacheScope` を省略した場合、`private` として返すようになります。** 1.32.x 以前は `public` を補っていました。`public` だと、経路上のキャッシュが結果を利用者の間で共有できますが、バックエンドは利用者ごとに違う結果を返すことがあります。
+
+- `public` を前提にしていた共有キャッシュには、これらの結果が残らなくなります。どの利用者にも同じ結果を返すバックエンドなら、`cacheScope: public` を返すようにしてください。Manifold はそのまま渡します（authz で絞り込んだ結果は常に `private` です）。Manifold 自身が組み立てる、OpenAPI サーバーのプロンプトの一覧も、常に `private` です。
+
 ## 1.32.0 以前からのアップグレード
 
 **OpenAPI / Swagger サーバーの query パラメータを、spec どおりの形で送るようになります。** 1.32.0 以前は、query の object が `filter=map[status:open]`、配列が `ids=[1 2]` という Go の表記で送られ、大きな整数も `1e+06` のような指数表記になっていました。今後は、OpenAPI 3.x では `style` / `explode`（`filter[status]=open`、`ids=1&ids=2` など）、Swagger 2.x では `collectionFormat` に従い、整数は `1234567` のまま送ります（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
