@@ -504,7 +504,7 @@ func extractedRequest(
 	delete(out, keyToolCalls)
 	delete(out, keyStructuredMessages)
 	// []string と string の Marshal は失敗しない。
-	out[keyTexts], _ = json.Marshal(texts)
+	out[keyTexts], _ = marshalUnescaped(texts)
 	if inputType != "" {
 		out[keyInputType], _ = json.Marshal(inputType)
 	}
