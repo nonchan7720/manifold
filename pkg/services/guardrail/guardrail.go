@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,9 +42,22 @@ const (
 	InputTypeResponse InputType = "response"
 )
 
-// maxResponseSize はガードレールの応答の最大バイト数。応答には、送ったテキストや画像が
-// そのまま載ることがあるので、送る側の上限（guardrail.files.maxBytes の既定）に合わせている。
-const maxResponseSize = 160 << 20
+// maxTextResponseSize はガードレールの応答の最大バイト数（ファイルを除く）。
+const maxTextResponseSize = 16 << 20
+
+// maxResponseSize は cfg のガードレールの応答の最大バイト数を返す。応答には送った画像が
+// そのまま載ることがあるので、ファイルを送るなら、送る側の上限の分を足す。
+func maxResponseSize(cfg config.GuardrailConfig) int64 {
+	if !cfg.Files.Enabled {
+		return maxTextResponseSize
+	}
+	// base64 は 4/3 倍。切り上げの端数は maxTextResponseSize に収まる。
+	maxBytes := cfg.Files.MaxBytesOrDefault()
+	if maxBytes > (math.MaxInt64-maxTextResponseSize)/2 {
+		return math.MaxInt64 - 1
+	}
+	return maxTextResponseSize + maxBytes + maxBytes/3
+}
 
 // File は検査するファイル（画像・音声・リソースの blob）。
 type File struct {
@@ -124,6 +138,8 @@ type HTTPGuardrail struct {
 	url        string
 	headers    map[string]string
 	httpClient *http.Client
+	// maxResponseSize は応答の最大バイト数。
+	maxResponseSize int64
 }
 
 var _ Guardrail = (*HTTPGuardrail)(nil)
@@ -137,7 +153,10 @@ func NewHTTPGuardrail(cfg config.GuardrailConfig, httpClient *http.Client) *HTTP
 			Timeout:   cfg.TimeoutOrDefault(),
 		}
 	}
-	return &HTTPGuardrail{url: cfg.URL, headers: cfg.Headers, httpClient: httpClient}
+	return &HTTPGuardrail{
+		url: cfg.URL, headers: cfg.Headers, httpClient: httpClient,
+		maxResponseSize: maxResponseSize(cfg),
+	}
 }
 
 // Apply は req をガードレールに送り、判定を返す。ガードレールが不正な応答
@@ -187,12 +206,12 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 	if resp.StatusCode != http.StatusOK {
 		return Result{}, fmt.Errorf("guardrail: returned status %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, g.maxResponseSize+1))
 	if err != nil {
 		return Result{}, fmt.Errorf("guardrail: read response: %w", err)
 	}
-	if len(raw) > maxResponseSize {
-		return Result{}, fmt.Errorf("guardrail: response exceeds %d bytes", maxResponseSize)
+	if int64(len(raw)) > g.maxResponseSize {
+		return Result{}, fmt.Errorf("guardrail: response exceeds %d bytes", g.maxResponseSize)
 	}
 	var out apiResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
