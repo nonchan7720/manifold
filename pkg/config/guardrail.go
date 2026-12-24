@@ -24,9 +24,9 @@ const (
 const DefaultGuardrailTimeout = 5 * time.Second
 
 // DefaultGuardrailFilesMaxBytes は guardrail.files.maxBytes の既定値。ガードレールへの
-// リクエストは base64 で 4/3 倍になるので、同梱のサイドカーが受け付ける本文（16MiB）に
-// 収まる大きさにしている。
-const DefaultGuardrailFilesMaxBytes = 8 << 20
+// リクエストは base64 で 4/3 倍になるので、同梱のガードレールが既定で受け付ける本文
+// （160MiB）に収まる大きさにしている。
+const DefaultGuardrailFilesMaxBytes = 100 << 20
 
 // GuardrailFilesConfig は結果に含まれるファイル（画像・音声・リソースの blob）の
 // 検査（guardrail.files）。
@@ -35,7 +35,7 @@ type GuardrailFilesConfig struct {
 	// false（既定）ならファイルは検査せずに通す。
 	Enabled bool `mapstructure:"enabled"`
 	// MaxBytes は1回の呼び出しで送るファイルの合計バイト数の上限
-	// （既定 8MiB）。超えた呼び出しは検査できないので拒否する。
+	// （既定 100MiB）。超えた呼び出しは検査できないので拒否する。
 	MaxBytes int64 `mapstructure:"maxBytes"`
 }
 
