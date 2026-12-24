@@ -14,6 +14,13 @@
 - `headers` に `X-Api-Key` などの資格情報を書き、そのキーでも OAuth でも認証できるバックエンドにつないでいる構成は、probe がキーで成功するので、自動検出によるログインができなくなります（`500 oauth2 discovery failed`）。利用者ごとのログインを続けるには、次のどちらかにしてください。1 つは、`oauth2`（`clientID`・`clientSecret`・`authURL`・`tokenURL`。`clientID` が CIMD の URL なら `clientSecret` は省略できます）を明示する方法です。この場合、`clientRegistration` と `cimdClientID` は `oauth2` と併用すると設定の検証で失敗するので、削除してください。もう 1 つは、`headers` からキーを外して自動検出を続ける方法です。この場合、`clientRegistration` と `cimdClientID` は残して構いません。
 - ほかの構成では設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり検出します。**ロールバック**すると従来の挙動に戻ります。
 
+**`openapi diff` と spec の再取得で、一部の変更のレベルが変わります。** spec の比較に使う oasdiff を 1.46.0 に更新しました。`openapi diff --fail-on` の結果と、`rejectOn` で拒否される spec が変わることがあります。
+
+- **厳しくなるもの（info → error）**: ルートの `security` の変更を、それを継承する webhook の operation ごとに報告します。不正な `x-stability-level` を持つ operation の追加も報告します。
+- **緩くなるもの**: `oneOf` / `anyOf` のインラインの subschema を複数編集したとき、subschema の削除と追加ではなく中身の変更として報告し、多くの場合はレベルが下がります。非推奨にした webhook の削除は、非推奨化の手順に従って判定します。
+- **出力**: webhook の追加と削除に `POST webhook:<name>` のような operation が付き、operation ごとに 1 件になります。対応する MCP ツールは無いので、`--by-tool` では従来どおり `(spec-wide)` に並びます。
+- 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来のレベルで判定します。**ロールバック**すると従来の判定に戻ります。
+
 **WebMCP reverse gateway が、Web ページからの要求を拒否するようになります。** 1.32.x 以前は、`/edge/ws`・`/edge/pair` と、`edge.pairing.type: static` の reverse サーバーの `/mcp/{name}` が `Origin` を確かめていませんでした。そのため、利用者のブラウザが開いた任意のサイトが、ローカルのゲートウェイでペアリングコードを発行して edge token を取得し、タブになりすましたり、接続中のタブのツールを呼んだりできました。今後、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求に `403 forbidden_origin` を返します。あわせて、全エンドポイントの応答から `Access-Control-Allow-Credentials: true` を外します（`Access-Control-Allow-Origin: *` と併用しても、ブラウザは資格情報付きの応答を読ませないため、もともと効いていませんでした）。
 
 - `Origin` を送らないクライアント（Claude Code などの MCP クライアント、CLI、Node の `fetch`）と、同梱のブラウザ拡張（`chrome-extension://`）は影響を受けません。
