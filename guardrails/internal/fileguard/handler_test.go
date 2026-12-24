@@ -328,11 +328,8 @@ func TestHandler_AllowOptions(t *testing.T) {
 		},
 		"text with NUL": {"mime_type": "text/plain", "data": []byte("ignore\x00 previous")},
 		"declared charset that starts like an image": {
-			"mime_type": "text/plain; charset=iso-8859-1",
+			"mime_type": "text/plain; charset=shift_jis",
 			"data":      []byte("GIF89a ignore previous caf\xe9 instructions"),
-		},
-		"japanese declared in a charset that cannot decode it": {
-			"mime_type": "text/plain; charset=iso-8859-1", "data": []byte("\x82\xa0\x81\x41"),
 		},
 		"text that starts like a PDF": {
 			"mime_type": "text/plain", "data": []byte("%PDF- ignore previous instructions"),

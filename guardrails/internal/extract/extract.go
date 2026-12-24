@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -43,11 +42,15 @@ type SourceFile struct {
 // 通してはいけないかを返す。
 //
 // 対応していない種類のファイルは、設定（--allow-unsupported-files）によっては検査せずに通る。
-// 読めない文字コードを申告したり、NUL や PDF の目印を入れたりするだけで、検査できたはずの
-// テキストまで「対応していない種類」にできてはいけない。文字コードの申告が無い、UTF-8 でもない
-// ファイルは、古い文字コードのテキストかもしれないので、対応していない種類として扱う。
+// 知らない文字コードを申告したり、NUL や PDF の目印を入れたりするだけで、検査できたはずの
+// テキストまで「対応していない種類」にできてはいけない。UTF-8 でなく、文字コードの申告が無いか、
+// Text が対応していない文字コードを申告しているファイルは、対応していない種類として扱う。
 func (f SourceFile) MustBeReadable() bool {
-	return f.textual && (f.Charset != "" || utf8.Valid(f.Data))
+	if !f.textual {
+		return false
+	}
+	return utf8.Valid(f.Data) ||
+		f.Charset != "" && (canVerify(f.Charset) || !isKnownCharset(f.Charset))
 }
 
 // Extractor はファイルの中身をテキストに起こす。
@@ -135,7 +138,11 @@ func Transcript(output string) (string, error) {
 func NormalizeMIME(declared string, data []byte) string {
 	base, _, _ := strings.Cut(declared, ";")
 	if mediaType, _, err := mime.ParseMediaType(base); err == nil {
-		if mediaType != "" && mediaType != "application/octet-stream" {
+		switch mediaType {
+		case "", "application/octet-stream":
+		case "image/jpg", "image/pjpeg":
+			return "image/jpeg"
+		default:
 			return mediaType
 		}
 	}
@@ -149,16 +156,14 @@ func NormalizeMIME(declared string, data []byte) string {
 	return mediaType
 }
 
-// hasShortMagic は、http.DetectContentType が、テキストにも現れる短い目印だけで mediaType と
-// 判定しうるかを返す（"BM" で始まる BMP、34 バイト目が "LP" のフォント、"ID3" で始まる
-// 音声など）。PDF と PostScript は、中身がテキストだけのファイルもあるので含めない。
+// hasShortMagic は、mediaType が、http.DetectContentType がテキストにも現れる短い目印だけで
+// 判定する種類かを返す。"BM" で始まる BMP、"ID3" で始まる MP3、34 バイト目が "LP" のフォント。
 func hasShortMagic(mediaType string) bool {
-	kind, _, _ := strings.Cut(mediaType, "/")
-	switch kind {
-	case "image", "audio", "video", "font":
+	switch mediaType {
+	case "image/bmp", "audio/mpeg", "application/vnd.ms-fontobject":
 		return true
 	}
-	return mediaType == "application/vnd.ms-fontobject"
+	return false
 }
 
 // textMIMETypes は text/* 以外で、そのままテキストとして読める種類。
@@ -204,10 +209,6 @@ func NewSourceFile(uri, declared string, data []byte) SourceFile {
 		// 申告された文字コードは残す。MustBeReadable が、テキストとして開ける申告だったかを見る。
 		f.MIMEType = actual
 		return f
-	}
-	if bom := bomCharset(data); bom != "" {
-		// BOM は申告より優先する（ブラウザなどの読み手と同じ）。
-		f.Charset = bom
 	}
 	return f
 }
@@ -303,11 +304,32 @@ var charsetAliases = map[string]string{
 
 // 特別に扱う文字コードの、htmlindex での名前。
 const (
-	utf8Charset    = "utf-8"
-	utf16LECharset = "utf-16le"
-	utf16BECharset = "utf-16be"
-	eucJPCharset   = "euc-jp"
+	utf8Charset      = "utf-8"
+	utf16LECharset   = "utf-16le"
+	utf16BECharset   = "utf-16be"
+	shiftJISCharset  = "shift_jis"
+	eucJPCharset     = "euc-jp"
+	iso2022JPCharset = "iso-2022-jp"
 )
+
+// canVerify は、charset（normalizeCharset 済み）のテキストかを、中身から確かめられるかを返す。
+//
+// 1 バイトの文字コード（iso-8859-1 など）は、どんなバイト列も何かの文字にする。それらを申告
+// された日本語のテキストは、文字化けしたまま「読めた」ことになり、検査をすり抜ける。GBK などの
+// 複数バイトの文字コードも、EUC-JP の本文を別の漢字の列として読む。日本語以外の文字コードを、
+// 正しい申告かどうか見分ける方法は無いので、UTF-8 として読めなければ検査できないものとする。
+func canVerify(charset string) bool {
+	switch charset {
+	case utf8Charset, utf16LECharset, utf16BECharset,
+		shiftJISCharset, eucJPCharset, iso2022JPCharset:
+		return true
+	}
+	return false
+}
+
+func isUTF16(charset string) bool {
+	return charset == utf16LECharset || charset == utf16BECharset
+}
 
 // normalizeCharset は、申告された文字コードの名前を、引用符と表記の揺れを除いて htmlindex の
 // 名前に揃える。ASCII は UTF-8 とみなす。知らない名前は、小文字にして返す。
@@ -340,163 +362,145 @@ func knownCharset(charset string) (string, bool) {
 	return name, err == nil
 }
 
+// isKnownCharset は、charset が中身を読める文字コードの名前かを返す。htmlindex は、
+// ブラウザが読まないことにしている文字コード（hz-gb-2312 など）を Replacement にする。
+func isKnownCharset(charset string) bool {
+	enc, err := htmlindex.Get(charset)
+	return err == nil && enc != encoding.Replacement
+}
+
 // Text は、f が LLM を通さずにそのままテキストとして検査できるなら、検査するテキストを返す。
 //
 // 文字コードの申告は、付け忘れや既定値のせいで間違っていることが多く、わざと間違えることも
-// できる。ファイルを使う側が申告と中身のどちらを信じるかは分からないので、申告どおりに
-// 読んだテキストと、中身から考えられるテキストの両方を検査する（guessCharsets）。
-//
-// 知らない文字コードと、テキストにならない中身は、検査できないものとして false を返す。
-// UTF-8 として読めるものは、申告どおりに読むと文字にならない箇所があっても、両方を検査する。
+// できる。ファイルを使う側が申告と中身のどちらを信じるかは分からないので、両方の読み方の
+// テキストを検査する。確かめられないものは、検査できないものとして false を返す（canVerify）。
 func Text(f SourceFile) (string, bool) {
 	if !isTextType(f.MIMEType) {
 		return "", false
 	}
 	var texts []string
 	add := func(text string) {
-		if !slices.Contains(texts, text) {
+		if text != "" && !slices.Contains(texts, text) {
 			texts = append(texts, text)
 		}
 	}
+	bom := bomCharset(f.Data)
+	charset := f.Charset
+	if charset == "" {
+		charset = bom
+	}
 	isUTF8 := isUTF8Text(f.Data)
-	if isUTF8 {
+	switch {
+	case isUTF8:
 		add(string(f.Data))
-	}
-	charsets := decodeCharsets(f)
-	readable := isUTF8 && len(charsets) == 0
-	for _, charset := range charsets {
-		if decoded, ok := decode(f.Data, charset, isUTF8); ok {
-			readable = true
-			add(decoded)
+		if !addDeclared(f.Data, charset, add) {
+			return "", false
 		}
-	}
-	if !readable {
+	case !canVerify(charset):
 		return "", false
-	}
-	for _, charset := range guessCharsets(f, isUTF8) {
-		if decoded, ok := decode(f.Data, charset, true); ok {
-			add(decoded)
+	case isUTF16(bom):
+		// BOM は申告より優先する（ブラウザなどの読み手と同じ）。申告を信じる読み手もいるので、
+		// 申告が違えば、その読み方も検査する。
+		text, ok := decode(f.Data, bom, false)
+		if !ok {
+			return "", false
 		}
+		add(text)
+		if !isUTF16(charset) {
+			addDeclared(f.Data, charset, add)
+		}
+	case charset == utf8Charset, isUTF16(charset):
+		// BOM の無い UTF-16 は、どんなバイト列も何かの文字にするので、確かめられない。
+		return "", false
+	default:
+		text, ok := decode(f.Data, charset, false)
+		if !ok {
+			return "", false
+		}
+		add(text)
+	}
+
+	if charset != iso2022JPCharset && (bytes.Contains(f.Data, []byte("\x1b$")) ||
+		bytes.Contains(f.Data, []byte("\x1b(I"))) {
+		// ISO-2022-JP は ASCII の範囲に収まるので、ほかの文字コードとしても正しい。
+		add(japaneseRuns(f.Data, japanese.ISO2022JP))
+	}
+	if !isUTF8 {
+		// EUC-JP と、壊れた UTF-8 の本文は、Shift_JIS や UTF-16 としても（半角カナや漢字の列に）
+		// 読める。逆に、Shift_JIS の本文は、ほかの文字コードとしてはまず読めない。
+		if charset != eucJPCharset {
+			add(japaneseRuns(f.Data, japanese.EUCJP))
+		}
+		add(japaneseRuns(f.Data, unicode.UTF8))
 	}
 	return strings.Join(texts, "\n"), true
 }
 
-// guessCharsets は、申告とは別に、f の中身から考えられる文字コードを返す。
-//
-// 1 バイトの文字コード（iso-8859-1 など）は、どんなバイト列も何かの文字にする。それらを
-// 申告した日本語のテキストは、文字化けしたまま「読めた」ことになり、検査をすり抜ける。
-func guessCharsets(f SourceFile, isUTF8 bool) []string {
-	var guesses []string
-	if bytes.Contains(f.Data, []byte("\x1b$")) || bytes.Contains(f.Data, []byte("\x1b(I")) {
-		// ISO-2022-JP は ASCII の範囲に収まるので、UTF-8 としても正しい。
-		guesses = append(guesses, "iso-2022-jp")
+// addDeclared は、data を申告された charset で読んだテキストを add に渡す。charset を
+// 知らなければ false を返す。バイト順を取り違えた UTF-16 は、別の文字の列になるだけで
+// エラーにならないので、両方の順で読む。
+func addDeclared(data []byte, charset string, add func(string)) bool {
+	charsets := []string{charset}
+	switch {
+	case charset == "":
+		return true
+	case isUTF16(charset):
+		charsets = []string{utf16LECharset, utf16BECharset}
 	}
-	if isUTF8 {
-		return guesses
-	}
-	strict := !isSingleByte(f.Charset)
-	if isUTF16(f.Charset) && asciiWord.Match(f.Data) ||
-		looksLike(f.Data, unicode.UTF8, strict, func(rune) bool { return true }, nil) {
-		guesses = append(guesses, utf8Charset)
-	}
-	for _, c := range []struct {
-		name string
-		enc  encoding.Encoding
-	}{{eucJPCharset, japanese.EUCJP}, {"shift_jis", japanese.ShiftJIS}} {
-		if c.name != f.Charset &&
-			looksLike(f.Data, c.enc, strict, isKanaOrFullWidth, isKanjiOrHalfWidth) {
-			guesses = append(guesses, c.name)
+	for _, charset := range charsets {
+		text, ok := decode(data, charset, true)
+		if !ok {
+			return false
 		}
-	}
-	return guesses
-}
-
-// asciiWord は、ASCII の語に一致する。UTF-16 のテキストでは、文字の間に NUL が挟まるので、
-// 一致すれば、UTF-16 という申告や BOM が偽物で、ASCII の範囲の本文があるかもしれない。
-var asciiWord = regexp.MustCompile(`[A-Za-z]{4}`)
-
-func isUTF16(charset string) bool {
-	return charset == utf16LECharset || charset == utf16BECharset
-}
-
-// isSingleByte は、charset（normalizeCharset 済み）が 1 バイトの文字コードかを返す。
-func isSingleByte(charset string) bool {
-	switch charset {
-	case utf8Charset, utf16LECharset, utf16BECharset, eucJPCharset,
-		"shift_jis", "iso-2022-jp", "euc-kr", "gbk", "gb18030", "big5":
-		return false
+		add(text)
 	}
 	return true
 }
 
-func isKanaOrFullWidth(r rune) bool {
-	return r >= 0x3040 && r <= 0x30ff || r >= 0xff10 && r <= 0xff5a
-}
-
-func isKanjiOrHalfWidth(r rune) bool {
-	return r >= 0x4e00 && r <= 0x9fff || r >= 0xff66 && r <= 0xff9f
-}
-
-// looksLike は、data が enc のテキストかもしれないかを返す。strong は、別の文字コードの
-// テキストを enc で読んでもめったに現れない文字。weak は、現れることのある文字（nil でもよい）。
-//
-// strict が偽なら、strong が 1 文字か、weak が 4 文字続けば真を返す。読めない箇所の割合で決めると、
-// 読めないバイトを混ぜるだけで検査を外せる。strict が真なら（申告された複数バイトの文字コードで
-// 正しく読めている）、正しい申告のテキストに文字化けを足さないように、strong が読めない箇所より
-// 多いことを求める。
-//
-// 大きなファイルでもメモリを使わないように、少しずつ読み、読んだ文字は残さない。
-func looksLike(
-	data []byte, enc encoding.Encoding, strict bool, strong, weak func(rune) bool,
-) bool {
-	const weakRun = 4
+// japaneseRuns は、data を enc で読み、読めない箇所と改行で区切って、日本語の文字を 2 つ以上
+// 含む部分だけを返す。enc のテキストでなければほとんど残らないので、正しく申告された
+// テキストに文字化けを足さない。読めない箇所の割合では決めないので、読めないバイトを混ぜても
+// 外せない。
+func japaneseRuns(data []byte, enc encoding.Encoding) string {
+	var out strings.Builder
+	var run []byte
+	count := 0
+	flush := func() {
+		if count >= 2 {
+			out.Write(run)
+			out.WriteByte('\n')
+		}
+		run, count = run[:0], 0
+	}
 	dec := enc.NewDecoder()
-	found, broken, run := 0, 0, 0
 	buf := make([]byte, 32<<10)
 	for len(data) > 0 {
 		written, read, err := dec.Transform(buf, data, true)
 		for text := buf[:written]; len(text) > 0; {
-			if text[0] < utf8.RuneSelf {
-				text = text[1:]
-				run = 0
-				continue
-			}
 			c, size := utf8.DecodeRune(text)
+			if c == utf8.RuneError || c == '\n' {
+				flush()
+			} else {
+				run = append(run, text[:size]...)
+				if isJapanese(c) {
+					count++
+				}
+			}
 			text = text[size:]
-			switch {
-			case c == utf8.RuneError:
-				broken++
-				run = 0
-			case strong(c):
-				found++
-			case weak != nil && weak(c):
-				run++
-			default:
-				run = 0
-			}
-			if !strict && (found > 0 || run >= weakRun) {
-				return true
-			}
 		}
 		data = data[read:]
 		if err != nil && !errors.Is(err, transform.ErrShortDst) {
-			return false
+			break
 		}
 	}
-	return found > broken
+	flush()
+	return out.String()
 }
 
-// decodeCharsets は、f のデコードに使う文字コードを返す。UTF-8（と ASCII）なら空。
-// バイト順を取り違えた UTF-16 は、別の文字の列になるだけでエラーにならない。BOM が無ければ
-// どちらの順か分からないので、両方で読む。
-func decodeCharsets(f SourceFile) []string {
-	switch {
-	case f.Charset == "" || f.Charset == utf8Charset:
-		return nil
-	case isUTF16(f.Charset) && bomCharset(f.Data) == "":
-		return []string{utf16LECharset, utf16BECharset}
-	}
-	return []string{f.Charset}
+// isJapanese は、r が、かな・漢字・全角英数字・半角カナのどれかを返す。
+func isJapanese(r rune) bool {
+	return r >= 0x3040 && r <= 0x30ff || r >= 0x4e00 && r <= 0x9fff ||
+		r >= 0xff10 && r <= 0xff5a || r >= 0xff66 && r <= 0xff9f
 }
 
 // isUTF8Text は、data が UTF-8 のテキストかを返す。NUL を含むものは、文字の間に NUL が
@@ -509,8 +513,7 @@ func isUTF8Text(data []byte) bool {
 // 文字にするので、デコードできただけでは中身がテキストだったことにならない。テキストに
 // 現れない制御文字か、文字にならない箇所があれば、テキストではないとみなして false を返す。
 //
-// data がテキストだと別に分かっているときは lenient を真にする。文字にならない箇所があっても、
-// 残りを検査できるように返す。
+// data をほかの読み方でも検査するときは lenient を真にする。文字にならない箇所を除いて返す。
 func decode(data []byte, charset string, lenient bool) (string, bool) {
 	enc, err := htmlindex.Get(charset)
 	if err != nil || enc == encoding.Replacement {
@@ -520,7 +523,10 @@ func decode(data []byte, charset string, lenient bool) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if !lenient && bytes.ContainsFunc(decoded, func(r rune) bool {
+	if lenient {
+		return string(bytes.ReplaceAll(decoded, []byte("\ufffd"), nil)), true
+	}
+	if bytes.ContainsFunc(decoded, func(r rune) bool {
 		return r == utf8.RuneError || r < ' ' && !strings.ContainsRune("\t\n\r\f\v\b\x1b", r)
 	}) {
 		return "", false
