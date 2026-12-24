@@ -37,6 +37,8 @@ func main() {
 func mainExitCode() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	// 終了を待つ間に、もう一度シグナルを受けたら、すぐに終了できるようにする。
+	context.AfterFunc(ctx, cancel)
 	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "manifold-guardrail:", err)
 		return 1
