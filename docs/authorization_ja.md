@@ -105,6 +105,7 @@ MCP バックエンドのリソースも、同じ 2 つの判定に掛けます�
 - `file:` の URI は、クエリとフラグメントを除いた形でも判定します。`file:///reports/*.csv` の許可で `file:///reports/salary.xlsx?.csv` を読めないようにするためです。`https:` など、ほかのスキームではクエリも含めて判定するので、**`*.csv` のような末尾のパターンでは絞り込めません**（`?.csv` を付ければ一致します）。`file:` でも、`%3F` と `%23` はファイル名の文字として扱うので、エンコードを戻してから URL を解析するバックエンドには同じ注意が要ります。階層で許可するか、URI をそのまま書いてください。
 - URI は、クエリも含めてそのままポリシーに渡します。署名付き URL など、秘匿値を含む URI を公開するバックエンドでは、OPA の decision log に残らないよう、`input` の名前を [decision log のマスク](https://www.openpolicyagent.org/docs/management-decision-logs#masking-sensitive-data)で伏せてください。Manifold のログでは、クエリとフラグメントを伏せます。
 - `resources/list` と `resources/templates/list` も同じ基準で絞ります。`resources/read` が拒否する URI は一覧に載せません。
+- [Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills)（OpenAPI のサーバーと MCP バックエンド）も、同じ `resource:<uri>` の名前で判定します。URI はクライアントから見えるもの（`resource:skill://<サーバー名>/...`）です。`skills/list` は `decisionPath.list` へ問い合わせ、`SKILL.md` の URI が拒否されたスキルは一覧に載せず、載せたスキルの `resources` からも拒否された URI を除きます。`skills/get` は、要求された `SKILL.md` の URI を `decisionPath.call` へ問い合わせ、`resources` は `skills/list` と同じ基準で絞ります。`<サーバー名>/resource:skill://**` のようなルールで許可します。
 
 以下の例は、既定の `authz.input` のキー名を使っています。各キーは変更できます（[設定](#設定)の表を参照）。
 

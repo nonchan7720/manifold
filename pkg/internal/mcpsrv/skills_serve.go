@@ -28,8 +28,8 @@ import (
 //     結果に足す（newSkillsCapabilityMiddleware）。スキルは spec のリフレッシュで増減するため、
 //     サーバーの作成時には決まらない。
 //
-// リソースは今のところ authz の対象外で、エンドポイントの認証のみが掛かる
-// （newBackendResourcesMiddleware の MCP Apps と同じ扱い）。
+// authz が有効なら、skills/list・skills/get・resources/* はすべて URI を "resource:" 付きの名前で
+// 判定する（NewAuthzMiddleware と authz_skills.go）。
 
 const (
 	skillsMethodList = "skills/list"

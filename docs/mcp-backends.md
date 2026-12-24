@@ -62,6 +62,8 @@ Resources are not subject to `tools.include` / `exclude`; the endpoint's authent
 
 The skills of an upstream MCP server are passed through (`skills/list`, `skills/get`, and `resources/list` / `resources/read` for its `skill://` URIs). The gateway puts the server name into the URI (`skill://pdf/SKILL.md` becomes `skill://<server name>/pdf/SKILL.md`) so that skills of different servers do not collide, and rewrites it back on the way to the upstream. URIs with another scheme are not rewritten. If the upstream does not declare the extension, `skills/list` returns an empty list.
 
+With [`authz`](authorization.md) enabled, `skills/list`, `skills/get` and `resources/*` are decided under the name `resource:<uri>`, using the URI with the server name (`resource:skill://<server name>/...`). To allow the skills, grant a rule such as `<server name>/resource:skill://**`.
+
 For serving skills declared in an OpenAPI spec, see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills).
 
 ## Tool summary in the catalog

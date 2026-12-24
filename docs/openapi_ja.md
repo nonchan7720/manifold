@@ -195,7 +195,7 @@ x-mcp:
 - **生成物**: `manifold openapi generate` は `$ref` を解決し、`tools.file` に `skills` 節（instructions のテンプレート、ファイルの内容、描画後の各ファイルの digest と size）を書きます。ゲートウェイは起動時に spec も `$ref` 先も必要としません。digest は起動時に照合します。`tools.overrides`・`tools.include`・`tools.exclude` を変えて描画後のツール名が変わった場合や、ファイルを手で編集した場合は、`generated skills are stale ... (run "manifold openapi generate")` で起動に失敗します。`manifold openapi generate --check` はスキルの追加・削除・変更（`$ref` 先のファイルだけの変更も）を差分として報告し、`manifold openapi diff` は参考情報の行として並べます（スキルは API ではないので `--fail-on` には影響しません）。
 - **`tools.file` が無いとき**は、稼働中の spec からスキルを読み、`specRefresh` が spec や `$ref` 先のファイルの変更を取り込みます。リモートの `$ref` の取得に失敗した場合（一時的なエラー）は起動を止めません。そのサーバーのツールは通常どおり登録し、スキルは配信せず、警告をログに出します（`$ref` のクエリ文字列は出しません）。再試行するのは `specRefresh` だけです（既定では無効）。無効のままなら再起動するまでスキルは配信されず、警告にもそう書きます。有効なら次回のリフレッシュで再試行します。スキルの `$ref` の取得に失敗したリフレッシュは、spec の取得失敗と同じく丸ごと不成立にします。ツールもスキルも入れ替えないので（改名・削除されたツールを参照するスキルを配信しません）、次回のリフレッシュで再試行します。宣言・名前・`operationId`・上限・レンダリングの誤りと、ローカルの `$ref` ファイルが無い場合は、これまでどおり起動を止めます。
 - **MCP バックエンド**: 上流の MCP サーバーのスキルのパススルーは [MCP バックエンド](mcp-backends_ja.md#skills-over-mcpskill) を参照してください。
-- スキルのリソースは、MCP Apps のリソースと同じく `authz` の対象外で、エンドポイントの認証だけが掛かります。
+- [`authz`](authorization_ja.md) が有効なら、`skills/list`・`skills/get`・`resources/*` は、スキルを `resource:skill://<サーバー名>/...` の名前で判定します。許可するには `<サーバー名>/resource:skill://**` のようなルールを書きます（`/` を区切りにした glob の `*` は URI の `/` をまたげないので `**` を使います。[認可](authorization_ja.md) を参照）。`authz` が無効なら、エンドポイントの認証だけが掛かります。
 
 ## OpenAPI バックエンドの prompts（`prompts`）
 

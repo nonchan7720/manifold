@@ -80,8 +80,16 @@ func writeSkillsFixture(t *testing.T, spec, body string) string {
 }
 
 // skillsClient は Skills 拡張のカスタムメソッドを呼べる MCP クライアントを作る。
-func skillsClient(t *testing.T, endpoint string, protocolVersion string) *mcp.ClientSession {
+func skillsClient(
+	t *testing.T, endpoint string, protocolVersion string, headers ...http.Header,
+) *mcp.ClientSession {
 	t.Helper()
+	transport := &mcp.StreamableClientTransport{Endpoint: endpoint}
+	if len(headers) > 0 {
+		transport.HTTPClient = &http.Client{
+			Transport: &headerRoundTripper{headers: headers[0]},
+		}
+	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "0.0.1"}, nil)
 	require.NoError(
 		t,
@@ -93,7 +101,7 @@ func skillsClient(t *testing.T, endpoint string, protocolVersion string) *mcp.Cl
 	)
 	cs, err := client.Connect(
 		context.Background(),
-		&mcp.StreamableClientTransport{Endpoint: endpoint},
+		transport,
 		&mcp.ClientSessionOptions{ProtocolVersion: protocolVersion},
 	)
 	require.NoError(t, err)
@@ -102,10 +110,14 @@ func skillsClient(t *testing.T, endpoint string, protocolVersion string) *mcp.Cl
 }
 
 // serveServers は servers を Stateless な Streamable HTTP で立て、name のエンドポイントの URL を返す。
-func serveServers(t *testing.T, servers config.Servers, name string) (*MCPServer, string) {
+func serveServers(
+	t *testing.T, servers config.Servers, name string, opts ...Option,
+) (*MCPServer, string) {
 	t.Helper()
 	u, _ := url.Parse("https://example.com")
-	s := NewMCPServer(servers, storage.NewContentManagementService(u, storage.NewNoopUploader()))
+	s := NewMCPServer(
+		servers, storage.NewContentManagementService(u, storage.NewNoopUploader()), opts...,
+	)
 	require.NoError(t, s.Init(context.Background()))
 	t.Cleanup(s.Close)
 	srv, err := s.Server(name)
