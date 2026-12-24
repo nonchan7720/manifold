@@ -66,17 +66,19 @@ func (c CIMDConfig) AllowsOrigin(origin string) bool {
 	if len(c.AllowedOrigins) == 0 {
 		return true
 	}
-	return containsOrigin(c.AllowedOrigins, origin)
+	return containsOrigin(c.AllowedOrigins, origin, NormalizeOrigin)
 }
 
-// containsOrigin は origins に origin が含まれるかを、NormalizeOrigin で正規化して比べる。
-func containsOrigin(origins []string, origin string) bool {
-	normalized, err := NormalizeOrigin(origin)
+// containsOrigin は origins に origin が含まれるかを、normalize で正規化して比べる。
+func containsOrigin(
+	origins []string, origin string, normalize func(string) (string, error),
+) bool {
+	normalized, err := normalize(origin)
 	if err != nil {
 		return false
 	}
 	for _, allowed := range origins {
-		if a, err := NormalizeOrigin(allowed); err == nil && a == normalized {
+		if a, err := normalize(allowed); err == nil && a == normalized {
 			return true
 		}
 	}

@@ -329,6 +329,9 @@ func guardrailPostCall(
 	for i, c := range result.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
+			if isEncodedFile(ctx, v.Text) {
+				continue // the base64 of a file in uploadedFilesFrom
+			}
 			in.addText(v.Text, func(text string) error {
 				rewritten := *v
 				rewritten.Text = text

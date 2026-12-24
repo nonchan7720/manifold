@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,6 +100,21 @@ func TestFilteredHTTPClient_WithProxy_AllowsInternalProxyAndPublicTargets(t *tes
 }
 
 // プロキシの宛先へリダイレクトされても、各ホップで検査する。
+// 大文字と小文字の環境変数が両方あれば、http.ProxyFromEnvironment と同じく大文字を使う。
+func TestProxyConfigFromEnvironment_PrefersUppercase(t *testing.T) {
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		t.Setenv(name, "upper."+name)
+		t.Setenv(strings.ToLower(name), "lower")
+	}
+	cfg := proxyConfigFromEnvironment()
+	require.Equal(t, "upper.HTTP_PROXY", cfg.HTTPProxy)
+	require.Equal(t, "upper.HTTPS_PROXY", cfg.HTTPSProxy)
+	require.Equal(t, "upper.NO_PROXY", cfg.NoProxy)
+
+	t.Setenv("NO_PROXY", "")
+	require.Equal(t, "lower", proxyConfigFromEnvironment().NoProxy)
+}
+
 func TestFilteredHTTPClient_WithProxy_ChecksRedirectTarget(t *testing.T) {
 	var targets []string
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
