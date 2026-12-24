@@ -172,7 +172,8 @@ const anyOrigin = "*"
 
 // AllowsOrigin は origin が AllowedOrigins に含まれるかを返す。
 func (c Gateway) AllowsOrigin(origin string) bool {
-	return slices.Contains(c.AllowedOrigins, anyOrigin) || containsOrigin(c.AllowedOrigins, origin)
+	return slices.Contains(c.AllowedOrigins, anyOrigin) ||
+		containsOrigin(c.AllowedOrigins, origin, normalizePageOrigin)
 }
 
 func (c Gateway) ValidateWithContext(ctx context.Context) error {
@@ -201,9 +202,15 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Timeouts),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
 		validation.Field(&c.AllowedOrigins, validation.By(func(any) error {
-			return validateOrigins(slices.DeleteFunc(
-				slices.Clone(c.AllowedOrigins), func(o string) bool { return o == anyOrigin },
-			))
+			for _, origin := range c.AllowedOrigins {
+				if origin == anyOrigin {
+					continue
+				}
+				if _, err := normalizePageOrigin(origin); err != nil {
+					return err
+				}
+			}
+			return nil
 		})),
 	)
 }

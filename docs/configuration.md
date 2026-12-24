@@ -128,7 +128,7 @@ allow if {
 | `timeouts.read` | duration | Max time to read a whole request including the body (default: unlimited). Leave unset: MCP Streamable HTTP / SSE and the edge WebSocket are long-lived |
 | `timeouts.write` | duration | Max time to write a response (default: unlimited). Leave unset for the same reason as `timeouts.read` |
 | `maxRequestBodySize` | int | Max request body size in bytes for `/mcp/{server_name}`; larger requests get `413` (default: `0` = unlimited). Tool arguments carrying base64 file content travel in this body, so if you use them set it to at least `fileFetch.maxSize` × 4/3 (base64 overhead) plus headroom
-| `allowedOrigins` | []string | Origins of the web pages that may call `/mcp/{server_name}` of a [server that does not check its caller](authentication.md#requests-from-web-pages), such as `https://chat.example.com`. `"*"` allows every origin (default: empty, so requests from web pages get `403`) |
+| `allowedOrigins` | []string | Origins of the web pages that may call `/mcp/{server_name}` of a [server that does not check its caller](authentication.md#requests-from-web-pages), such as `https://chat.example.com`. Custom schemes of apps (such as `tauri://localhost`) work too. `"*"` allows every origin (default: empty, so requests from web pages get `403`) |
 
 ## `mcpServers.<name>`
 

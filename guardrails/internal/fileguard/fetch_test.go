@@ -164,10 +164,16 @@ func TestHandler_FetchesAllowedURLs(t *testing.T) {
 	require.Contains(t, res.BlockedReason, "cannot check images given by URL")
 	require.Len(t, e.files, 2)
 
-	// 大きすぎるファイルは拒否し、取得の失敗は 502（fail closed）。
+	// 大きすぎるファイルと、URL に原因のある失敗は拒否し、取得先の障害は 502。
 	_, res, _ = post(t, srv, map[string]any{"images": []string{files.URL + "/big"}})
 	require.Contains(t, res.BlockedReason, "exceeds the size limit")
-	status, _, raw := post(t, srv, map[string]any{"images": []string{files.URL + "/missing"}})
+	for _, path := range []string{"/missing", "/redirect-out"} {
+		status, res, _ = post(t, srv, map[string]any{"images": []string{files.URL + path}})
+		require.Equal(t, http.StatusOK, status)
+		require.Contains(t, res.BlockedReason, "could not fetch")
+	}
+	files.Close()
+	status, _, raw := post(t, srv, map[string]any{"images": []string{files.URL + "/a.pdf"}})
 	require.Equal(t, http.StatusBadGateway, status)
 	require.JSONEq(t, `{"error":"file guardrail failed"}`, raw)
 }

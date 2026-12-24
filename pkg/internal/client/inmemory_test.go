@@ -1,6 +1,7 @@
 package client
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 
@@ -56,7 +57,7 @@ func TestInMemoryRegistry_GetOrCreate_CreatesOnMiss(t *testing.T) {
 
 // TestInMemoryRegistry_GetOrCreate_ConcurrentSameKey は、同一キーへの同時初回アクセスでも
 // 最終的に全ての呼び出し元が同じ TokenSource インスタンスへ収束することを確認する
-// （sync.Map.LoadOrStore によるアトミックな get-or-create）。
+// （取得と格納を 1 つのロックで行う）。
 func TestInMemoryRegistry_GetOrCreate_ConcurrentSameKey(t *testing.T) {
 	r := &InMemoryBaseTokenRegister{}
 	const goroutines = 50
@@ -84,4 +85,25 @@ func TestInMemoryRegistry_GetOrCreate_ConcurrentSameKey(t *testing.T) {
 	for i, got := range results {
 		require.Same(t, first, got, "goroutine %d should observe the same TokenSource instance", i)
 	}
+}
+
+// 呼び出し元が送る API キーは検証されていないので、保持する数に上限がある。よく使われている
+// キーは残る。
+func TestInMemoryRegistry_EvictsLeastRecentlyUsed(t *testing.T) {
+	r := &InMemoryBaseTokenRegister{}
+	inUse := &fakeTokenSource{}
+	require.NoError(t, r.Set("in-use", inUse))
+	for i := range 2 * maxBaseTokenSources {
+		r.GetOrCreate(strconv.Itoa(i), func() oauth2.TokenSource { return &fakeTokenSource{} })
+		_, ok := r.Get("in-use")
+		require.True(t, ok)
+	}
+
+	require.Len(t, r.entries, maxBaseTokenSources)
+	require.Equal(t, maxBaseTokenSources, r.recent.Len())
+	_, ok := r.Get("0")
+	require.False(t, ok)
+	got, ok := r.Get("in-use")
+	require.True(t, ok)
+	require.Same(t, oauth2.TokenSource(inUse), got)
 }

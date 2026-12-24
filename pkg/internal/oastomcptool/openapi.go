@@ -60,6 +60,9 @@ func sanitize_path_parameter_value(param_value any, param_name string) (string, 
 	return url.PathEscape(value_str), nil
 }
 
+// maxSpecSize は、http(s) で取得する spec と外部 $ref の文書の、1 つの最大バイト数。
+const maxSpecSize = 50 << 20
+
 // FetchSpecBytes fetches spec bytes from a file path, an http(s) URL, or a
 // configmap://<namespace>/<name>/<key> reference to a Kubernetes ConfigMap's data.
 func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error) {
@@ -67,12 +70,12 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	if strings.HasPrefix(specPath, "http://") || strings.HasPrefix(specPath, "https://") {
-		client := client.HTTPClient()
+		specClient := client.HTTPClient()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, specPath, nil)
 		if err != nil {
 			return nil, err
 		}
-		r, err := client.Do(req)
+		r, err := specClient.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -80,6 +83,7 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 		if r.StatusCode >= 400 {
 			return nil, fmt.Errorf("HTTP error: %d %s", r.StatusCode, r.Status)
 		}
+		client.LimitResponseBody(r, maxSpecSize)
 		return io.ReadAll(r.Body)
 	}
 	if strings.HasPrefix(specPath, configMapSpecPrefix) {
@@ -165,10 +169,17 @@ type refTransport struct {
 }
 
 func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.trustedOrigin(req.URL) {
-		return t.trusted.RoundTrip(req)
+	transport := t.trusted
+	if !t.trustedOrigin(req.URL) {
+		transport = t.untrusted()
 	}
-	return t.untrusted().RoundTrip(req)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// 読み切るのは kin-openapi なので、上限はボディに掛けておく
+	client.LimitResponseBody(resp, maxSpecSize)
+	return resp, nil
 }
 
 func isHTTPScheme(scheme string) bool {
@@ -2756,7 +2767,7 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
 		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return []byte(base64.URLEncoding.EncodeToString(respBody)), contentType, nil
+			return encodeResponse(ctx, respBody), contentType, nil
 		}
 		return respBody, contentType, nil
 	}

@@ -544,7 +544,7 @@ func (e *Extractor) Extract(ctx context.Context, f extract.SourceFile) (string, 
 	// 201 など）は本文の形式が違いうるので、同じ読み方では読まない。応答の本文は
 	// ファイルの内容を含みうるので、エラー文には出さない。
 	if resp.StatusCode != e.successStatus {
-		return "", fmt.Errorf("openapi: returned status %d", resp.StatusCode)
+		return "", extract.StatusError("openapi", resp.StatusCode)
 	}
 	if len(raw) > maxResponseSize {
 		return "", fmt.Errorf("openapi: response exceeds %d bytes", maxResponseSize)
