@@ -3,7 +3,6 @@ package mcpsrv
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,7 +144,6 @@ func (s *MCPServer) registerOpenAPIServer(
 		warnUnpinnedCredentialDestination(ctx, name, server, register.BaseURL())
 		state.adopt(register, toolInfos)
 		register.warnTruncatedTools(ctx, name)
-		register.warnToolNameCollisions(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 	}
 	s.openAPIStates[name] = state
@@ -207,12 +205,6 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			continue
 		}
 
-		warnAuthValueProblem(ctx, name, server.AuthValue)
-		for agentName, agent := range server.Agents {
-			if agent != nil {
-				warnAuthValueProblem(ctx, name+"/agents/"+agentName, agent.AuthValue)
-			}
-		}
 		srvOpts := &mcp.ServerOptions{}
 		passthrough := server.IsMCPBackend() || server.IsA2ABackend()
 		switch {
@@ -513,7 +505,8 @@ func attachTools(
 					return resp, nil
 				}
 				var result mcp.CallToolResult
-				resp, contentType, err := tool.handler(ctx, input)
+				toolCtx, encoded := oastomcptool.WithEncodedReport(ctx)
+				resp, contentType, err := tool.handler(toolCtx, input)
 				if err != nil {
 					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
 						return upstreamErrorResult(upstreamErr), nil
@@ -532,7 +525,7 @@ func attachTools(
 						return &result, nil
 					}
 				}
-				content, err := generateContent(ctx, contentType, resp, mediaUploader)
+				content, err := generateContent(ctx, contentType, resp, encoded(), mediaUploader)
 				content = append(content, extraLinks...)
 				if err != nil {
 					result.SetError(err)
@@ -644,9 +637,7 @@ func newResourceLink(
 	}
 	// URI には、検査に必要な ID だけを使う（url は署名付き URL のことがある）。
 	recordUploadedFile(ctx, func() guardrail.File {
-		return guardrail.File{
-			URI: id, MIMEType: contentType, Data: data,
-		}
+		return guardrail.File{URI: id, MIMEType: contentType, Data: storage.StoredContent(data)}
 	})
 	return &mcp.ResourceLink{
 		URI:         url,
@@ -656,44 +647,63 @@ func newResourceLink(
 	}, nil
 }
 
-// generateContent は、バイナリを含む応答のボディ data を content にする。画像・音声の Data は、JSON に
-// するときに base64 になるので、生のバイト列のまま渡す。
+// generateContent は、data を結果の content にする。encoded は、data が中身を base64 にしたものか
+// どうか。base64 として読めるかどうかでは決めない（4 文字の音声や "null" のような、そのままの
+// 中身を読み違える）。
 func generateContent(
 	ctx context.Context,
 	contentType string,
 	data []byte,
+	encoded bool,
 	mediaService storage.MediaService,
 ) ([]mcp.Content, error) {
 	// 上流が octet-stream しか返さない場合に備え、実体から型を判定し直す。
 	// 判定できた型は振り分け（image/audio/その他）と resource_link の両方に使う。
 	declaredType := contentType
-	contentType = storage.ResolveContentType(contentType, data)
+	isEnabled := mediaService.Enabled()
+	if encoded || isEnabled {
+		contentType = storage.ResolveContentType(contentType, data)
+	} else {
+		// そのまま返すので、型もそのままの中身から判定する。
+		contentType = storage.ResolveRawContentType(contentType, data)
+	}
 	baseType, _, _ := strings.Cut(contentType, ";")
 	baseType = strings.TrimSpace(baseType)
-	isEnabled := mediaService.Enabled()
-	fileType := contentType
-	if contentType != declaredType {
-		// 判定し直した型の charset は、先頭だけを見た推測なので、申告として渡さない。
-		fileType = baseType
-	}
-	switch {
-	case oastomcptool.IsTextContentType(baseType):
-		if contentType != declaredType {
-			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
+	// raw は中身。画像と音声の Data は go-sdk が base64 にするので、base64 のまま渡さない。
+	// 二重にすると、クライアントは画像を開けず、ガードレールは画像と判定できない。
+	raw := func() []byte {
+		if encoded {
+			return storage.StoredContent(data)
 		}
-		if encodesText(data) {
+		return data
+	}
+	// textContent は、テキストで返す content。base64 のテキストは中身を検査できないので、ファイルとして
+	// 記録する。base64 でなくても、中の文章を符号化できるもの（A2A エージェントが返す PDF など）は記録する。
+	// 読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
+	textContent := func() []mcp.Content {
+		text := string(data)
+		if encoded && text != "" {
+			fileType := contentType
+			if contentType != declaredType {
+				// 判定し直した型の charset は、先頭だけを見た推測なので、申告として渡さない。
+				fileType = baseType
+			}
+			recordEncodedFile(ctx, text, func() guardrail.File {
+				return guardrail.File{MIMEType: fileType, Data: raw()}
+			})
+		} else if text != "" && !isPlainText(baseType, data) {
 			recordUploadedFile(ctx, func() guardrail.File {
 				return guardrail.File{MIMEType: contentType, Data: data}
 			})
 		}
-		return []mcp.Content{
-			&mcp.TextContent{
-				Text: string(data),
-			},
-		}, nil
+		return []mcp.Content{&mcp.TextContent{Text: text}}
+	}
+	switch {
+	case oastomcptool.IsTextContentType(baseType):
+		return textContent(), nil
 	case strings.HasPrefix(baseType, "image/"):
 		if !isEnabled {
-			return []mcp.Content{&mcp.ImageContent{Data: data, MIMEType: contentType}}, nil
+			return []mcp.Content{&mcp.ImageContent{Data: raw(), MIMEType: contentType}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -702,7 +712,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	case strings.HasPrefix(baseType, "audio/"):
 		if !isEnabled {
-			return []mcp.Content{&mcp.AudioContent{Data: data, MIMEType: contentType}}, nil
+			return []mcp.Content{&mcp.AudioContent{Data: raw(), MIMEType: contentType}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -711,7 +721,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
+			return textContent(), nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -726,41 +736,17 @@ var lineTextTypes = []string{
 	"application/x-ndjson", "application/ndjson", "application/jsonl", "application/csv",
 }
 
-// binaryTextContent は、画像でも音声でもないボディを text の content にする。UTF-8 として読め
-// ないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
+// isPlainText は、data をテキストとして検査すれば、中の文章が分かるかを返す。baseType は、パラメータを
+// 除いた種類。
 //
-// テキストとして検査しても中身が分からないことのあるものは、ファイルとして記録する。base64 にした
-// ものと、種類がテキストでないもの。ASCII だけの PDF や RTF は、UTF-8 として読めても、中の文章を
-// 符号化できる。1 行ずつ読むテキスト（NDJSON と CSV）と、JSON（profile の URI が種類になっている
-// ことがある。wrapsJSONArray を参照）は除く。
-func binaryTextContent(ctx context.Context, fileType string, data []byte) mcp.Content {
-	file := func() guardrail.File { return guardrail.File{MIMEType: fileType, Data: data} }
-	if !utf8.Valid(data) {
-		text := base64.URLEncoding.EncodeToString(data)
-		recordEncodedFile(ctx, text, file)
-		return &mcp.TextContent{Text: text}
+// ASCII だけの PDF や RTF は、テキストとして読めても、中の文章を符号化できる。RTF は text/rtf とも
+// 申告されるので、種類だけでは決めない。JSON は、profile の URI が種類になっていることがある
+// （wrapsJSONArray を参照）ので、中身でも判定する。
+func isPlainText(baseType string, data []byte) bool {
+	if guardrail.IsRTF(data) || bytes.HasPrefix(data, []byte("%PDF-")) {
+		return false
 	}
-	baseType, _, _ := strings.Cut(strings.ToLower(fileType), ";")
-	baseType = strings.TrimSpace(baseType)
-	isText := oastomcptool.IsTextContentType(baseType) ||
+	baseType = strings.ToLower(baseType)
+	return oastomcptool.IsTextContentType(baseType) ||
 		slices.Contains(lineTextTypes, baseType) || json.Valid(data)
-	if encodesText(data) || len(data) > 0 && !isText {
-		recordUploadedFile(ctx, file)
-	}
-	return &mcp.TextContent{Text: string(data)}
-}
-
-// encodesText は、data が、テキストとして読めても中の文章を符号化できる形式（RTF と PDF）かを返す。
-// 種類の申告や判定（RTF は text/rtf になる）ではテキストと区別できないので、中身で決める。
-func encodesText(data []byte) bool {
-	return guardrail.IsRTF(data) || bytes.HasPrefix(data, []byte("%PDF-"))
-}
-
-// warnAuthValueProblem は、認証に使えない authValue を警告する。警告が無いと、バックエンドの 401 や
-// リクエストの組み立ての失敗としてしか現れず、設定の誤りだと分からない。
-func warnAuthValueProblem(ctx context.Context, server string, auth *config.AuthValue) {
-	if problem := auth.Problem(); problem != "" {
-		slog.WarnContext(ctx, "authValue cannot authenticate to the backend",
-			slog.String("server", server), slog.String("problem", problem))
-	}
 }

@@ -89,9 +89,13 @@ func newRecordingMedia(enabled bool) *recordingMedia {
 	return m
 }
 
+// SaveContent は本番の ContentManagementService 同様、URL セーフ base64 をデコードしてから記録する。
 func (m *recordingMedia) SaveContent(
 	ctx context.Context, data []byte, contentType string,
 ) (string, string, error) {
+	if raw, err := base64.URLEncoding.DecodeString(string(data)); err == nil {
+		data = raw
+	}
 	return m.doFunc(ctx, data, contentType)
 }
 
@@ -409,46 +413,6 @@ func TestBinaryFields_MixedWithWholeBodyBinary(t *testing.T) {
 			links := resourceLinks(res)
 			require.Len(t, links, 1)
 			require.Equal(t, [][]byte{[]byte(png)}, media.saved)
-		})
-	}
-}
-
-// storage が無いとき、画像はそのままの中身でクライアントに届く。
-func TestBinaryResponse_WithoutStorage_ReturnsOriginalImage(t *testing.T) {
-	const responses = `
-      responses:
-        "200":
-          description: ok
-`
-	png := "\x89PNG\r\n\x1a\n\x00\xff\xfe"
-	for name, spec := range map[string]string{
-		"openapi3": `openapi: 3.0.0
-info: {title: t, version: "1"}
-paths:
-  /image:
-    get:
-      operationId: image` + responses +
-			`          content: {image/png: {schema: {type: string, format: binary}}}
-`,
-		"swagger2": `swagger: "2.0"
-info: {title: t, version: "1"}
-paths:
-  /image:
-    get:
-      operationId: image
-      produces: [image/png]` + responses + `          schema: {type: file}
-`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			res := callBinaryTool(t, spec, "image",
-				func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "image/png")
-					_, _ = w.Write([]byte(png))
-				}, storage.NewNoopUploader())
-			require.Len(t, res.Content, 1)
-			img, ok := res.Content[0].(*mcp.ImageContent)
-			require.True(t, ok)
-			require.Equal(t, png, string(img.Data))
 		})
 	}
 }

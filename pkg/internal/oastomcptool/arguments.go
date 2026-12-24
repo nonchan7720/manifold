@@ -19,12 +19,7 @@ const maxExactFloat64Integer = 1 << 53
 // 上流に届いてしまう。そこで UseNumber でデコードし、float64 で正確に表せない整数の表記だけ
 // json.Number のまま残す。それ以外は従来どおり float64 にする。すべてを json.Number にすると
 // 1.0 が "1.0" のまま上流に届き、整数を期待する上流が壊れるため。
-//
-// arguments は省略できる（MCP の仕様）。raw が空なら、引数なしとして空の map を返す。
 func DecodeArguments(raw []byte) (map[string]any, error) {
-	if len(raw) == 0 {
-		return map[string]any{}, nil
-	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var input map[string]any

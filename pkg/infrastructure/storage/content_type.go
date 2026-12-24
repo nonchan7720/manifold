@@ -31,7 +31,19 @@ func init() {
 // octet-stream のまま残ることが多い。mimetype はより広い形式に対応し、先頭に改行や BOM が
 // 付いた PDF も判定できる。判定に使う先頭バイト数は detectLimit を参照。
 // 判定できなければ application/octet-stream を返す。
+//
+// data は SaveContent と同じく base64 で渡ってくることがある。そのままスニッフすると
+// text/plain と判定されてしまうため、同じ規則でデコードしてから判定する。
 func ResolveContentType(declared string, data []byte) string {
+	if !isUndeterminedContentType(declared) || len(data) == 0 {
+		return declared
+	}
+	return mimetype.Detect(decodeBase64(data)).String()
+}
+
+// ResolveRawContentType は ResolveContentType と同じ判定を、data をデコードせずに行う。
+// data を base64 として扱わずに、そのまま返すときに使う。
+func ResolveRawContentType(declared string, data []byte) string {
 	if !isUndeterminedContentType(declared) || len(data) == 0 {
 		return declared
 	}

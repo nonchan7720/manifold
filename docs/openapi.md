@@ -18,7 +18,7 @@ mcpServers:
     baseURL: https://example.com
 ```
 
-`spec` is a file path, a URL, or a [`configmap://` reference](#spec-from-a-configmap). `baseURL` defaults to the first `servers` entry of the spec. In Swagger 2.x it is built from `host` and `basePath`; without `host`, it is the host the spec was fetched from plus `basePath` (with `https://`, even for a spec fetched over `http://`, when `schemes` lists only `https` and the spec URL has no port). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
+`spec` is a file path, a URL, or a [`configmap://` reference](#spec-from-a-configmap). `baseURL` defaults to the first `servers` entry of the spec. Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
 
 When an OpenAPI 3 spec references another document through `$ref`, Manifold fetches that document too. What it may fetch depends on where `spec` comes from:
 
@@ -35,17 +35,12 @@ To see which tools a spec produces before starting the gateway, or to start from
 
 Each operation becomes one MCP tool. The tool name is the lowercased `operationId` (`getPetById` → `getpetbyid`). An operation without an `operationId` gets a name of the form `<method>_<path>` (for example `get__pets_{id}`).
 
-If two operations get the same tool name (for example their `operationId`s differ only in case), only the first one in path order, then method order, becomes a tool, and the gateway logs a warning that names both. Give them different `operationId`s, or list the `operationId` you do not need in `tools.exclude` to serve the other one.
-
 File arguments and binary responses are covered in [File inputs and binary responses](files.md).
 
 ### Parameter names and request bodies
 
 - **Names containing `[` or `]`**: MCP input schema property names cannot contain `[` or `]` (a name that does not match `^[a-zA-Z0-9_.-]{1,64}$` can make a client reject the whole tool list), so parameter names and request body property names are exposed with `[` replaced by `_` and `]` removed (`ids[]` → `ids_`, `filter[status]` → `filter_status`). The original name is restored when the request is sent upstream. If two names of one operation convert to the same name (`filter[status]` next to `filter_status`), they collapse into a single property and only one of the original names is sent upstream. This applies to both OpenAPI 3.x and Swagger 2.x: path / query / form parameters and JSON body properties, including nested objects.
-- **Parameters written on a path**: `parameters` written on a path apply to every operation of that path. When an operation defines a parameter with the same `name` and `in`, the operation's definition is used.
-- **Header and cookie parameters** (`in: header` / `in: cookie`) are sent as request headers and cookies. They never replace a header or cookie set in `headers`, or the credentials the gateway adds. `Accept`, `Accept-Encoding`, `Content-Type`, `Authorization`, and headers that control the connection, such as `Host`, are not sent even if the spec lists them as parameters, and do not appear as tool arguments. A cookie value with characters that are not allowed in a cookie, such as `;`, is an error. They are not sent on a redirect to another host.
 - **Request bodies on GET / DELETE**: when the spec defines a request body (`requestBody` in OpenAPI 3.x, `in: body` / `in: formData` in Swagger 2.x), it appears in the input schema regardless of the method and is sent when the caller passes a value. On GET / DELETE, no body and no `Content-Type` are sent when no value is passed.
-- **Content type of the request body (OpenAPI 3.x)**: the first one the spec has of `application/json`, `application/x-www-form-urlencoded`, and `multipart/form-data` is used. When it has none of them, one with a parameter (`application/json; charset=utf-8`) or a `+json` one (`application/vnd.api+json`) is sent with the `Content-Type` written in the spec, and `*/*` alone is sent as JSON. A body that is only XML or plain text, or a `+json` one whose top level is an array (such as `application/json-patch+json`), is not supported (it does not appear as a tool argument). For `in: body` in Swagger 2.x, a `+json` type in `consumes` becomes the `Content-Type` when `consumes` has no `application/json`.
 - **Query parameter objects and arrays** are sent according to `style` / `explode` in OpenAPI 3.x and `collectionFormat` in Swagger 2.x. For example, a `style: deepObject` value `filter: {status: "open"}` is sent as `filter[status]=open`, and a `style: form` array `[1, 2]` as `ids=1&ids=2` (`explode: true`, the default) or `ids=1,2` (`explode: false`). A `style: form` object with `explode: true` uses its property names as the query names (`status=open`). When a query name built from an object's properties (`status` for `form`, `filter[status]` for `deepObject`) collides with a query written in the spec's path or with another query parameter of the same operation, the request is not sent and an error is returned (it contains only names, never a value).
 - **Swagger 2.x `in: formData` arrays** are sent according to `collectionFormat`: the default `csv` joins values as `a,b`, `ssv` with a space, `tsv` with a tab, `pipes` with `|`, and `multi` repeats the field once per element.
 

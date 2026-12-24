@@ -406,8 +406,6 @@ type extractParameter struct {
 	// queryCollectionFormats は Swagger 2.x の in: query 配列の collectionFormat。formData 用の
 	// collectionFormats とキーが衝突しうるので別に持つ。
 	queryCollectionFormats map[string]string
-	// headerParams は in: header / in: cookie のパラメータ。
-	headerParams []headerParam
 }
 
 // sanitizeParamName converts an OpenAPI parameter/property name into one that is
@@ -1330,27 +1328,18 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart   = false
 		paramNameMap  = map[string]string{}
 		queryStyles   = map[string]openapi3.SerializationMethod{}
-		headerParams  []headerParam
 	)
 
 	for _, paramRef := range operation.Parameters {
 		p := paramRef.Value
 		name := sanitizeParamName(p.Name)
+		paramNameMap[name] = p.Name
 		switch p.In {
 		case "path":
 			pathParams = append(pathParams, name)
-			paramNameMap[name] = p.Name
 		case "query":
 			queryParams = append(queryParams, name)
-			paramNameMap[name] = p.Name
 			queryStyles[name] = queryParamSerialization(p)
-		case "header", "cookie":
-			headerParams = append(headerParams, headerParam{
-				input:   name,
-				name:    p.Name,
-				cookie:  p.In == "cookie",
-				explode: p.Explode != nil && *p.Explode,
-			})
 		case "body":
 			bodyParams = append(bodyParams, name)
 		}
@@ -1358,24 +1347,21 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 
 	if operation.RequestBody != nil && operation.RequestBody.Value != nil {
 		content := operation.RequestBody.Value.Content
-		_, jsonBody := requestContent(content, jsonContentType)
-		_, urlencodedBody := requestContent(content, urlencodedContentType)
-		_, multipartBody := requestContent(content, multipartContentType)
 		switch {
-		case jsonBody != nil:
+		case content["application/json"] != nil:
 			bodyParams = append(bodyParams, "body")
-			mt := jsonBody
+			mt := content["application/json"]
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				bodyFormParam = newFormParameter(mt.Schema.Value)
 			}
-		case urlencodedBody != nil:
-			mt := urlencodedBody
+		case content["application/x-www-form-urlencoded"] != nil:
+			mt := content["application/x-www-form-urlencoded"]
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				formParams = newFormParameter(mt.Schema.Value).parameters
 			}
-		case multipartBody != nil:
+		case content["multipart/form-data"] != nil:
 			isMultipart = true
-			mt := multipartBody
+			mt := content["multipart/form-data"]
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				formParams = newFormParameter(mt.Schema.Value).parameters
 			}
@@ -1390,7 +1376,6 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart:   isMultipart,
 		paramNameMap:  paramNameMap,
 		queryStyles:   queryStyles,
-		headerParams:  headerParams,
 	}
 }
 
@@ -1635,7 +1620,7 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		}
 		content := rb.Content
 
-		if _, mt := requestContent(content, jsonContentType); mt != nil && mt.Schema != nil &&
+		if mt := content["application/json"]; mt != nil && mt.Schema != nil &&
 			mt.Schema.Value != nil {
 			schema := mt.Schema.Value
 			if len(schema.AllOf) > 0 {
@@ -1671,12 +1656,12 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		} else {
 			// Form content types: each schema property becomes a top-level input field.
 			var formSchema *openapi3.Schema
-			for _, kind := range []string{urlencodedContentType, multipartContentType} {
-				_, mt := requestContent(content, kind)
-				if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
-					formSchema = mt.Schema.Value
-					break
-				}
+			if mt := content["application/x-www-form-urlencoded"]; mt != nil && mt.Schema != nil &&
+				mt.Schema.Value != nil {
+				formSchema = mt.Schema.Value
+			} else if mt := content["multipart/form-data"]; mt != nil && mt.Schema != nil &&
+				mt.Schema.Value != nil {
+				formSchema = mt.Schema.Value
 			}
 			if formSchema != nil {
 				if len(formSchema.AllOf) > 0 {
@@ -2580,7 +2565,7 @@ func methodAlwaysSendsBody(method string) bool {
 // CreateToolFunction creates a tool function for an OpenAPI 3.x operation.
 //
 // リクエストボディは、spec が定義していて呼び出し側が値を渡していれば、メソッドに関係なく
-// 送る（GET / DELETE にボディを取る API があるため）。応答のボディは、バイナリでも加工せずに返す。
+// 送る（GET / DELETE にボディを取る API があるため）。
 func CreateToolFunction( //nolint: gocyclo
 	client *http.Client,
 	path string,
@@ -2588,22 +2573,19 @@ func CreateToolFunction( //nolint: gocyclo
 	operation *openapi3.Operation,
 	base_url string,
 	headers map[string]string,
+	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
 	}
 
 	extractParameter := extractParameters(operation)
-	jsonBodyType := jsonRequestContentType(operation)
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
 		effective_headers := buildEffectiveHeaders(ctx, headers)
-		if err := extractParameter.applyHeaderParams(ctx, effective_headers, input); err != nil {
-			return nil, "", err
-		}
 
-		_url := strings.TrimRight(base_url, "/") + path
+		_url := base_url + path
 
 		for _, param_name := range extractParameter.pathParams {
 			param_value := input[param_name]
@@ -2689,7 +2671,7 @@ func CreateToolFunction( //nolint: gocyclo
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
 					bodyReader = strings.NewReader(formValues.Encode())
-					bodyContentType = urlencodedContentType
+					bodyContentType = "application/x-www-form-urlencoded"
 				}
 			}
 		} else if len(extractParameter.bodyParams) > 0 {
@@ -2753,7 +2735,7 @@ func CreateToolFunction( //nolint: gocyclo
 					return nil, "", fmt.Errorf("error marshaling request body: %w", err)
 				}
 				bodyReader = bytes.NewReader(bodyBytes)
-				bodyContentType = jsonBodyType
+				bodyContentType = "application/json"
 			}
 		}
 
@@ -2780,9 +2762,13 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる。
+		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
+		}
+		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
+		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
+			return encodeResponse(ctx, respBody), contentType, nil
 		}
 		return respBody, contentType, nil
 	}
