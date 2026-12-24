@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -252,9 +253,16 @@ func splitFiles(files []File) (images []string, rest []apiFile) {
 // 種類は検査対象（バックエンド）の自己申告なので、申告だけで決めると、画像を
 // application/octet-stream などと申告するだけで、images しか読まないガードレールの
 // 検査を外れてしまう。
+//
+// ただし、"BM" で始まる CSV のように、2 文字の目印だけで BMP と判定されるテキストは除く。BMP は
+// ヘッダーに NUL を含むので、NUL の無い UTF-8 なら BMP ではない。
 func isImage(f File) bool {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.MIMEType)), "image/") {
 		return true
 	}
-	return strings.HasPrefix(http.DetectContentType(f.Data), "image/")
+	detected := http.DetectContentType(f.Data)
+	if detected == "image/bmp" && utf8.Valid(f.Data) && !bytes.ContainsRune(f.Data, 0) {
+		return false
+	}
+	return strings.HasPrefix(detected, "image/")
 }

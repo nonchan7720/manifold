@@ -3,6 +3,8 @@ package bedrock
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -97,6 +99,20 @@ func TestBedrockExtractor_TemperatureOmittedForAnthropicModels(t *testing.T) {
 			require.Equal(t, wantTemperature, f.input.InferenceConfig.Temperature != nil)
 		})
 	}
+}
+
+// tooLargeError は、AWS SDK が 413 の応答に対して返すエラー（HTTPStatusCode を持つ）の代わり。
+type tooLargeError struct{ error }
+
+func (tooLargeError) HTTPStatusCode() int { return http.StatusRequestEntityTooLarge }
+
+// 大きすぎて断られたのはファイルのせいなので、障害ではなく「読めないファイル」にする。
+func TestBedrockExtractor_RequestTooLarge(t *testing.T) {
+	f := &fakeConverser{err: fmt.Errorf("converse: %w", tooLargeError{errors.New("too large")})}
+	_, err := New(f, "model", 100).Extract(
+		t.Context(), extract.SourceFile{MIMEType: "application/pdf", Data: []byte("%PDF")},
+	)
+	require.ErrorIs(t, err, extract.ErrUnreadable)
 }
 
 func TestBedrockExtractor_Failures(t *testing.T) {
