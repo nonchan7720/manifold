@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 
 	"github.com/nonchan7720/manifold/guardrails/internal/extract"
@@ -17,22 +16,21 @@ type Downstream struct {
 	url        string
 	headers    map[string]string
 	httpClient *http.Client
-	// maxResponseBytes は応答の最大バイト数。
-	maxResponseBytes int64
 }
 
 // NewDownstream は url（<base>/beta/litellm_basic_guardrail_api）を呼ぶ Downstream を
-// 返す。headers は認証用のトークン等。maxResponseBytes は応答の最大バイト数。書き換えた応答には、
-// 送ったテキストがすべて載るので、受け付けるリクエストの上限（Config.MaxRequestBytes）に
-// 合わせる。
-func NewDownstream(
-	url string, headers map[string]string, httpClient *http.Client, maxResponseBytes int64,
-) *Downstream {
-	return &Downstream{
-		url: url, headers: headers, httpClient: httpClient,
-		// 読むときに 1 を足すので、あふれないようにする。
-		maxResponseBytes: min(maxResponseBytes, math.MaxInt64-1),
-	}
+// 返す。headers は認証用のトークン等。
+func NewDownstream(url string, headers map[string]string, httpClient *http.Client) *Downstream {
+	return &Downstream{url: url, headers: headers, httpClient: httpClient}
+}
+
+// maxDownstreamResponseSize は sent バイトの本文を送ったときの、応答の最大バイト数を返す。
+// 書き換えた応答には送ったテキストがすべて載る。その大きさは、断片の重なりや取得した
+// ファイル、書き起こしの長さで変わり、受け付けるリクエストの上限からは決まらないので、
+// 送った量から決める。JSON のエスケープの仕方が違うと、同じ文字列でも最大 6 倍になる
+// （1 バイトの文字が \u003c のような 6 バイトになる）。
+func maxDownstreamResponseSize(sent int) int64 {
+	return 16<<20 + 6*int64(sent)
 }
 
 // Apply は body を下流へ送り、判定を返す。texts は body に入れたテキストの数で、
@@ -62,17 +60,16 @@ func (d *Downstream) Apply(
 	if resp.StatusCode != http.StatusOK {
 		return apiResponse{}, fmt.Errorf("downstream: returned status %d", resp.StatusCode)
 	}
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, d.maxResponseBytes+1))
+	limit := maxDownstreamResponseSize(len(raw))
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return apiResponse{}, fmt.Errorf(
 			"downstream: read response: %s",
 			extract.RequestFailure(err),
 		)
 	}
-	if int64(len(rawResp)) > d.maxResponseBytes {
-		return apiResponse{}, fmt.Errorf(
-			"downstream: response exceeds %d bytes", d.maxResponseBytes,
-		)
+	if int64(len(rawResp)) > limit {
+		return apiResponse{}, fmt.Errorf("downstream: response exceeds %d bytes", limit)
 	}
 	var out apiResponse
 	if err := json.Unmarshal(rawResp, &out); err != nil {
