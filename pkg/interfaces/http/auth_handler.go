@@ -581,7 +581,7 @@ func (h *AuthHandler) resolveLoginClient(
 		http.Error(w, "invalid_client", http.StatusUnauthorized)
 		return nil, false, nil
 	}
-	if !redirectURIRegistered(clientReg.RedirectURIs, req.redirectURI) {
+	if !slices.Contains(clientReg.RedirectURIs, req.redirectURI) {
 		slog.WarnContext(ctx, "redirect_uri not registered for client",
 			slog.String("client_id", util.SanitizeLog(req.clientID)),
 			slog.String("redirect_uri", util.SanitizeLog(req.redirectURI)))
@@ -838,7 +838,7 @@ func (h *AuthHandler) rejectAuthCode(
 			slog.String("mcp_server", util.SanitizeLog(data.MCPServerName)),
 		)
 		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return true
 	}
 
@@ -846,7 +846,7 @@ func (h *AuthHandler) rejectAuthCode(
 		slog.WarnContext(ctx, "auth code rejected: issued for another server",
 			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
 			slog.String("issued_for", util.SanitizeLog(data.MCPServerName)))
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return true
 	}
 	return false
@@ -865,15 +865,13 @@ func (h *AuthHandler) CallbackEndpoint(
 	q := r.URL.Query()
 	sessionID := q.Get("state")
 	code := q.Get("code")
-	upstreamError := q.Get("error")
 
 	slog.InfoContext(ctx, "CallbackEndpoint called",
 		slog.String("state_fp", util.Fingerprint(sessionID)),
 		slog.Bool("has_code", code != ""),
-		slog.String("upstream_error", util.SanitizeLog(upstreamError)),
 	)
 
-	if sessionID == "" || (code == "" && upstreamError == "") {
+	if sessionID == "" || code == "" {
 		slog.WarnContext(ctx, "callback missing params")
 		http.Error(w, "missing state or code", http.StatusBadRequest)
 		return
@@ -884,14 +882,9 @@ func (h *AuthHandler) CallbackEndpoint(
 		err = sanitizeStoreErr("auth session not found", err)
 		slog.WarnContext(
 			ctx,
-			"failed to look up auth session",
+			"session not found in redis",
 			slog.String("state_fp", util.Fingerprint(sessionID)),
-			slog.Any("error", err),
 		)
-		if !errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
 		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
@@ -912,20 +905,6 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 	if rejectCallback(ctx, w, session, srv) {
-		return
-	}
-
-	if upstreamError != "" {
-		// 利用者が同意を断ったときなど。クライアントへ返さないと、認可の結果を待ち続ける。
-		redirectURI, redirectErr := authErrorRedirectURL(
-			session.RedirectURI, authErrorCode(upstreamError), session.State,
-		)
-		if redirectErr != nil {
-			err = redirectErr
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-		http.Redirect(w, r, redirectURI, http.StatusFound)
 		return
 	}
 
@@ -1032,7 +1011,7 @@ func (h *AuthHandler) TokenEndpoint(
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB limit
 	if err = r.ParseForm(); err != nil {
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidRequest, "malformed request body")
+		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	grantType := r.FormValue("grant_type")
@@ -1058,18 +1037,13 @@ func (h *AuthHandler) TokenEndpoint(
 			"unsupported grant type",
 			slog.String("grant_type", util.SanitizeLog(grantType)),
 		)
-		writeTokenError(w, http.StatusBadRequest, oauthErrUnsupportedGrantType, "")
+		http.Error(w, "unsupported_grant_type", http.StatusBadRequest)
 		return
 	}
 
 	if code == "" || codeVerifier == "" {
 		slog.WarnContext(ctx, "missing code or verifier")
-		writeTokenError(
-			w,
-			http.StatusBadRequest,
-			oauthErrInvalidRequest,
-			"missing code or code_verifier",
-		)
+		http.Error(w, "missing code or code_verifier", http.StatusBadRequest)
 		return
 	}
 
@@ -1078,17 +1052,16 @@ func (h *AuthHandler) TokenEndpoint(
 		err = sanitizeStoreErr("auth code not found", err)
 		slog.WarnContext(
 			ctx,
-			"failed to look up auth code",
+			"auth code not found in redis",
 			slog.String("code_fp", util.Fingerprint(code)),
-			slog.Any("error", err),
 		)
-		writeGrantLookupError(w, err, "invalid or expired code")
+		http.Error(w, "invalid or expired code", http.StatusBadRequest)
 		return
 	}
 	var authCodeData AuthCodeData
 	if err = json.Unmarshal([]byte(authCodeJSON), &authCodeData); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal auth code data", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
@@ -1101,25 +1074,20 @@ func (h *AuthHandler) TokenEndpoint(
 		slog.WarnContext(ctx, "client_id mismatch in token request",
 			slog.String("expected", authCodeData.ClientID),
 			slog.String("got", util.SanitizeLog(clientID)))
-		writeTokenError(w, http.StatusUnauthorized, oauthErrInvalidClient, "")
+		http.Error(w, "invalid_client", http.StatusUnauthorized)
 		return
 	}
 
 	// Verify PKCE S256
 	expectedChallenge := generateS256Challenge(codeVerifier)
 	if expectedChallenge != authCodeData.CodeChallenge {
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "invalid code_verifier")
+		http.Error(w, "invalid code_verifier", http.StatusBadRequest)
 		return
 	}
 
 	// Validate resource parameter (RFC 8707): if both sides specify resource, they must match
 	if resource != "" && authCodeData.Resource != "" && resource != authCodeData.Resource {
-		writeTokenError(
-			w,
-			http.StatusBadRequest,
-			oauthErrInvalidTarget,
-			"resource parameter mismatch",
-		)
+		http.Error(w, "invalid_target: resource parameter mismatch", http.StatusBadRequest)
 		return
 	}
 
@@ -1129,13 +1097,13 @@ func (h *AuthHandler) TokenEndpoint(
 		ctx, secretStoreKey(authCodeUsedKeyPrefix, code), "1", authCodeTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to claim auth code", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 	if !claimed {
 		slog.WarnContext(ctx, "auth code already used",
 			slog.String("code_fp", util.Fingerprint(code)))
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "invalid or expired code")
+		http.Error(w, "invalid or expired code", http.StatusBadRequest)
 		return
 	}
 	h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
@@ -1143,7 +1111,7 @@ func (h *AuthHandler) TokenEndpoint(
 	encryptedToken, err := h.store.Get(ctx, authCodeData.UpstreamTokenKey)
 	if err != nil {
 		slog.ErrorContext(ctx, "upstream token not found in redis", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 	// コードは 1 回しか使えないので、上流のトークンもここで不要になる
@@ -1151,13 +1119,13 @@ func (h *AuthHandler) TokenEndpoint(
 	tokenJSON, err := h.decryptToken(encryptedToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to decrypt upstream token", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 	var upstreamToken oauth2.Token
 	if err = json.Unmarshal(tokenJSON, &upstreamToken); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal upstream token", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
@@ -1183,7 +1151,6 @@ func writeTokenResponse(w http.ResponseWriter, token *oauth2.Token) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -1261,7 +1228,7 @@ func (h *AuthHandler) discoverOAuth2(
 		return nil, err
 	}
 	// Step 2/3: Protected Resource Metadata を取得して認可サーバーを特定
-	resourceMeta, err := h.discoverResourceMetadata(ctx, srv.URL, wwwAuthenticate)
+	authorizationServers, err := h.discoverAuthorizationServers(ctx, srv.URL, wwwAuthenticate)
 	if err != nil {
 		return nil, err
 	}
@@ -1272,7 +1239,7 @@ func (h *AuthHandler) discoverOAuth2(
 		method   config.ClientRegistration
 		lastErr  error
 	)
-	for _, server := range resourceMeta.AuthorizationServers {
+	for _, server := range authorizationServers {
 		meta, err := getAuthMetadata(ctx, server, h.httpClient)
 		if err != nil {
 			lastErr = err
@@ -1335,9 +1302,7 @@ func (h *AuthHandler) discoverOAuth2(
 		ClientSecret: clientSecret,
 		AuthURL:      authMeta.AuthorizationEndpoint,
 		TokenURL:     authMeta.TokenEndpoint,
-		Scopes: upstreamScopes(
-			wwwAuthenticate, resourceMeta.ScopesSupported, authMeta.ScopesSupported,
-		),
+		Scopes:       authMeta.ScopesSupported,
 	}
 
 	// キャッシュに保存。並行に検出した別のリクエストが先に記録していれば、その値を使う
@@ -1534,21 +1499,21 @@ func closeProbeSession(
 	_ = resp.Body.Close()
 }
 
-// discoverResourceMetadata は、バックエンドの Protected Resource Metadata を取得する。
+// discoverAuthorizationServers は Protected Resource Metadata を取得し、認可サーバー一覧を返す。
 //
 // WWW-Authenticate の resource_metadata から取得する場合、RFC 9728 §3.3 に従い
 // メタデータの resource はリクエスト先 URL (resourceURL) と一致しなければならない。
 // resource_metadata がない場合は RFC 9728 §3.1 に従い、パスを挿入した well-known URL、
 // ホスト直下の well-known URL の順に試す。この場合の resource の期待値は
 // well-known URL からの逆変換で求める。
-func (h *AuthHandler) discoverResourceMetadata(
+func (h *AuthHandler) discoverAuthorizationServers(
 	ctx context.Context,
 	resourceURL string,
 	wwwAuthenticate []string,
-) (*oauthex.ProtectedResourceMetadata, error) {
+) ([]string, error) {
 	resourceMetaURL, err := getResourceMetadata(wwwAuthenticate)
 	if err == nil {
-		return getProtectedResourceMetadata(ctx, resourceMetaURL, resourceURL, h.httpClient)
+		return getAuthorizationServers(ctx, resourceMetaURL, resourceURL, h.httpClient)
 	}
 	u, parseErr := url.Parse(resourceURL)
 	if parseErr != nil {
@@ -1562,14 +1527,14 @@ func (h *AuthHandler) discoverResourceMetadata(
 	}
 	var lastErr error
 	for _, metaURL := range candidates {
-		meta, gErr := getProtectedResourceMetadata(
+		servers, gErr := getAuthorizationServers(
 			ctx,
 			metaURL,
 			resourceURLFromMetaURL(metaURL),
 			h.httpClient,
 		)
 		if gErr == nil {
-			return meta, nil
+			return servers, nil
 		}
 		lastErr = gErr
 	}
@@ -1608,51 +1573,12 @@ func resourceURLFromMetaURL(metaURL string) string {
 	return u.String()
 }
 
-// upstreamScopes は、自動検出したバックエンドのログインで要求するスコープを決める。
-//
-// バックエンドが必要とするスコープ（401 の WWW-Authenticate の scope と、Protected Resource Metadata の
-// scopes_supported）を使い、どちらも無いときだけ、認可サーバーの scopes_supported を使う。認可サーバーの
-// 一覧は、ほかの API や管理用のスコープも含むので、最初からそれを要求すると、必要以上に強いトークンを
-// 預かることになる。
-//
-// WWW-Authenticate の scope だけに絞らないのは、それが probe（initialize）に必要な分だけのことがあり、
-// 後から足りない分を要求し直す仕組みがこのゲートウェイに無いため。
-//
-// 認可サーバーが offline_access に対応していれば足す。これが無いとリフレッシュトークンを発行しない
-// 認可サーバーがあり、バックエンドの側の一覧には載らない（スコープはバックエンドのものではないため）。
-func upstreamScopes(wwwAuthenticate, resourceScopes, authServerScopes []string) []string {
-	const offlineAccess = "offline_access"
-	var scopes []string
-	add := func(candidates []string) {
-		for _, scope := range candidates {
-			if scope != "" && !slices.Contains(scopes, scope) {
-				scopes = append(scopes, scope)
-			}
-		}
-	}
-	if challenges, err := oauthex.ParseWWWAuthenticate(wwwAuthenticate); err == nil {
-		for _, c := range challenges {
-			if c.Scheme == "bearer" {
-				add(strings.Fields(c.Params["scope"]))
-			}
-		}
-	}
-	add(resourceScopes)
-	if len(scopes) == 0 {
-		return authServerScopes
-	}
-	if slices.Contains(authServerScopes, offlineAccess) {
-		add([]string{offlineAccess})
-	}
-	return scopes
-}
-
-func getProtectedResourceMetadata(
+func getAuthorizationServers(
 	ctx context.Context,
 	resourceMetaURL, url string,
 	c *http.Client,
-) (_ *oauthex.ProtectedResourceMetadata, rErr error) {
-	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/getProtectedResourceMetadata")
+) (_ []string, rErr error) {
+	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/getAuthorizationServers")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	prm, err := oauthex.GetProtectedResourceMetadata(ctx, resourceMetaURL, url, c)
@@ -1662,7 +1588,7 @@ func getProtectedResourceMetadata(
 	if len(prm.AuthorizationServers) == 0 {
 		return nil, fmt.Errorf("no authorization_servers in protected resource metadata")
 	}
-	return prm, nil
+	return prm.AuthorizationServers, nil
 }
 
 func getAuthMetadata(
@@ -1698,7 +1624,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 
 	refreshToken := r.FormValue("refresh_token")
 	if refreshToken == "" {
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidRequest, "missing refresh_token")
+		http.Error(w, "missing refresh_token", http.StatusBadRequest)
 		return
 	}
 
@@ -1707,23 +1633,23 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		err = sanitizeStoreErr("refresh session not found", err)
 		slog.WarnContext(
 			ctx,
-			"failed to look up refresh session",
+			"refresh session not found",
 			slog.String("refresh_token_fp", util.Fingerprint(refreshToken)),
 			slog.Any("error", err),
 		)
-		writeGrantLookupError(w, err, "")
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 	rtSessionJSON, err := h.decryptToken(encryptedRTSession)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to decrypt refresh session", slog.Any("error", err))
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		http.Error(w, "invalid_grant", http.StatusUnauthorized)
 		return
 	}
 	var rtSession RefreshTokenSession
 	if err = json.Unmarshal(rtSessionJSON, &rtSession); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal refresh session", slog.Any("error", err))
-		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
@@ -1735,7 +1661,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 			slog.String("mcp_server", util.SanitizeLog(rtSession.MCPServerName)),
 		)
 		h.delSecretKeyed(r.Context(), refreshSessionKeyPrefix, refreshToken)
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 
@@ -1743,7 +1669,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		slog.WarnContext(ctx, "refresh rejected: issued for another server",
 			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
 			slog.String("issued_for", util.SanitizeLog(rtSession.MCPServerName)))
-		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
 
@@ -1751,7 +1677,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		slog.WarnContext(ctx, "client_id mismatch in refresh request",
 			slog.String("expected", rtSession.ClientID),
 			slog.String("got", util.SanitizeLog(clientID)))
-		writeTokenError(w, http.StatusUnauthorized, oauthErrInvalidClient, "")
+		http.Error(w, "invalid_client", http.StatusUnauthorized)
 		return
 	}
 
@@ -1769,7 +1695,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	newToken, err := ts.Token()
 	if err != nil {
 		slog.ErrorContext(ctx, "upstream refresh failed", slog.Any("error", err))
-		writeRefreshError(w, err)
+		http.Error(w, "invalid_grant", http.StatusUnauthorized)
 		return
 	}
 
@@ -1809,7 +1735,16 @@ func (h *AuthHandler) decodeAuthSession(stored string) (AuthSession, error) {
 // redirectURI のクエリは変えずに残す（RFC 6749 3.1.2）。state はクライアントが送った値なので、
 // 別のパラメータを足せないようにエスケープする。
 func authCodeRedirectURL(redirectURI, code, state string) (string, error) {
-	return addRedirectParams(redirectURI, url.Values{"code": {code}, "state": {state}})
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return "", errors.New("parse redirect_uri")
+	}
+	query := url.Values{"code": {code}, "state": {state}}.Encode()
+	if u.RawQuery != "" {
+		query = u.RawQuery + "&" + query
+	}
+	u.RawQuery = query
+	return u.String(), nil
 }
 
 // encryptToken は平文バイト列を AES-256-GCM で暗号化し、base64 エンコードした文字列を返す。
@@ -1931,7 +1866,8 @@ func validateRedirectURI(rawURI string) error {
 		return nil
 	}
 	if u.Scheme == "http" {
-		if isLoopbackRedirectHost(u.Hostname()) {
+		host := u.Hostname()
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 			return nil
 		}
 	}

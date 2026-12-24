@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/goccy/go-yaml"
 )
 
@@ -141,7 +142,7 @@ func includePaths(value any, baseDir string) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s entries must be strings, got %T", includeKey, entry)
 		}
-		pattern, err := expandEnv(includeKey, pattern)
+		pattern, err := template.Substitute(pattern, os.LookupEnv)
 		if err != nil {
 			return nil, err
 		}
