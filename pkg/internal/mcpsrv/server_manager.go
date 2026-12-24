@@ -188,7 +188,8 @@ func CheckCatalogBaseURL(register *MCPToolRegistry) error {
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (derived %q)", errBaseURLUnresolved, baseURL)
+	// URL には資格情報が書かれうるので、値は出さない。
+	return errBaseURLUnresolved
 }
 
 func (s *MCPServer) Init(ctx context.Context) (rErr error) {
