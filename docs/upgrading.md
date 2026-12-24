@@ -52,6 +52,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - OPA receives more queries: one per resource listing and read.
 - Deployments without `authz` are not affected. No config file or persisted data change. **Rolling update**: pods on 1.32.x keep forwarding without a decision. **Rolling back** returns to the old behavior.
 
+**An OpenAPI spec fetched over `http(s)` can no longer reference local files through `$ref`.** In 1.32.x and earlier, a `$ref` to `file://` or an absolute path was resolved even in a spec fetched from a URL. If the place serving the spec was tampered with, parts of the gateway's local files (the values of keys named like schema keywords) ended up in a tool's input schema, visible to every client through `tools/list`. A cross-origin `$ref` could also fetch URLs on the internal network.
+
+- When `spec` is a URL and a `$ref` points at a local file, the spec fails to load (the gateway starts with no tools for that server; on a refresh it keeps the existing tools). Serve the referenced document under the same URL, or make `spec` a file path. A `spec` that is a file path or `configmap://` can reference local files as before.
+- A `$ref` to an origin other than the spec's no longer fetches loopback or link-local addresses (private addresses only when `SKIP_SECURE_CLIENT` is true). Same-origin `$ref`s are unchanged unless they redirect to another origin.
+- Even when `spec` is a file or `configmap://`, an `http(s)` document it references can no longer reference a local file, or a loopback or link-local address on another origin. Files and origins referenced directly by the `spec` or by local documents are still read.
+- Servers started from `tools.file` (a generated catalog) are not affected. No config file or persisted data change. **Rolling back** returns to the old behavior.
+
 ## Upgrading from 1.30.x or earlier
 
 **`oauth2` now sends the caller's token only to the configured host.** In 1.30.x and earlier, an `oauth2` server (MCP `http`, OpenAPI, prompts) attached `Authorization: Bearer <caller's token>` to every request, including a redirect to another host. It now attaches the token only to the host of the server's configured URL (`url` / `baseURL`), and removes `Authorization` from requests to other hosts, as `forwardCallerToken` already did. A plain `http://` hop to a host configured with `https://` also gets no token. Also, the full `/mcp/list?tools=true` now reports `tokenExchange` servers as `authRequired: true`, because they need the caller's token.

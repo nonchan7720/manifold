@@ -91,14 +91,105 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 	return os.ReadFile(specPath) //nolint: gosec
 }
 
-// newOpenAPI3Loader builds a loader with HTTP and file access enabled for resolving external $refs.
-func newOpenAPI3Loader() *openapi3.Loader {
+// newOpenAPI3Loader は、location にある spec（中身は raw）が持つ外部 $ref を解決できる
+// ローダーを返す。
+// 何を読めるかは、spec をどこから取得したかで変える（externalRefReader）。
+func newOpenAPI3Loader(location *url.URL, raw []byte) *openapi3.Loader {
 	loader := openapi3.NewLoader()
-	loader.ReadFromURIFunc = openapi3.URIMapCache(
-		openapi3.ReadFromURIs(openapi3.ReadFromHTTP(client.HTTPClient()), openapi3.ReadFromFile),
-	)
+	loader.ReadFromURIFunc = openapi3.URIMapCache(externalRefReader(location, raw))
 	loader.IsExternalRefsAllowed = true
 	return loader
+}
+
+// externalRefReader は、root にある spec（中身は raw）が参照する外部 $ref の読み取り関数を返す。
+//
+// http(s) で取得した文書の中身は配布元が決める。運用者が書いたファイルとは違い、ゲートウェイの
+// ローカルファイルや内部ネットワークを読ませる $ref を含み得る。解決した内容はツールの
+// input schema に入り、tools/list で全クライアントに見えるので、次のように制限する。
+//
+//   - ローカルファイル（file://、スキームなし）: 読まない。
+//   - 運用者が指定したオリジンの http(s): spec 本体と同じクライアントで読む。
+//   - それ以外の http(s): 呼び出し側が指定した URL と同じ扱い（NewCallerURLClient）。
+//     ループバックやリンクローカル（クラウドのメタデータエンドポイント）は常に拒否する。
+//
+// http(s) の扱いは、最初の URL ではなくリダイレクトの各ホップの宛先で決める（refTransport）。
+// 運用者が指定したオリジンの $ref が内部の URL へリダイレクトしても、制限は外れない。
+//
+// spec が http(s) の場合、運用者が指定したオリジンは spec のオリジンだけ。spec がローカル
+// ファイルか ConfigMap の場合は、ローカルの文書が参照するオリジンも含み、ローカルの文書が
+// 参照するローカルファイルも読む（localRefReader）。
+func externalRefReader(root *url.URL, raw []byte) openapi3.ReadFromURIFunc {
+	if !isHTTPScheme(root.Scheme) {
+		return newLocalRefReader(root, raw).read
+	}
+	readHTTP := newRefHTTPReader(func(u *url.URL) bool { return sameOrigin(root, u) })
+	return func(loader *openapi3.Loader, location *url.URL) ([]byte, error) {
+		if !isHTTPScheme(location.Scheme) || location.Host == "" {
+			return nil, localRefError(location)
+		}
+		return readHTTP(loader, location)
+	}
+}
+
+// newRefHTTPReader は、http(s) の外部 $ref の読み取り関数を返す。trustedOrigin が真を返す
+// 宛先は spec 本体と同じクライアントで、それ以外は NewCallerURLClient で取得する。
+func newRefHTTPReader(trustedOrigin func(*url.URL) bool) openapi3.ReadFromURIFunc {
+	trusted := client.HTTPClient()
+	return openapi3.ReadFromHTTP(&http.Client{
+		Transport: &refTransport{
+			trustedOrigin: trustedOrigin,
+			trusted:       trusted.Transport,
+			// 信頼しないオリジンへのリクエストが初めて出たときに 1 つだけ作る。
+			untrusted: sync.OnceValue(func() http.RoundTripper {
+				return client.NewCallerURLClient(nil).Transport
+			}),
+		},
+		Timeout: trusted.Timeout,
+	})
+}
+
+func localRefError(location *url.URL) error {
+	return fmt.Errorf(
+		"external $ref %q: a spec fetched over HTTP cannot reference local files",
+		location.String(),
+	)
+}
+
+// refTransport は、外部 $ref を、宛先が trustedOrigin なら trusted で、それ以外は untrusted で
+// 取得する。http.Client はリダイレクトの各ホップを RoundTripper に通すので、リダイレクト先にも
+// 同じ判定が掛かる。
+type refTransport struct {
+	trustedOrigin func(*url.URL) bool
+	trusted       http.RoundTripper
+	untrusted     func() http.RoundTripper
+}
+
+func (t *refTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.trustedOrigin(req.URL) {
+		return t.trusted.RoundTrip(req)
+	}
+	return t.untrusted().RoundTrip(req)
+}
+
+func isHTTPScheme(scheme string) bool {
+	return strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")
+}
+
+// sameOrigin は a と b のスキーム・ホスト・ポート（省略時は既定のポート）が一致するかを返す。
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
 }
 
 // openAPI3SpecLocation builds the document location kin-openapi's loader
@@ -117,7 +208,7 @@ func LoadOpenAPI3SpecFromData(raw []byte, specPath string) (*openapi3.T, error) 
 	if err != nil {
 		return nil, err
 	}
-	return newOpenAPI3Loader().LoadFromDataWithPath(raw, location)
+	return newOpenAPI3Loader(location, raw).LoadFromDataWithPath(raw, location)
 }
 
 // LoadOpenAPI3Spec fetches specPath and loads it as an OpenAPI 3.x spec with
