@@ -379,3 +379,25 @@ func TestIntrospectionResolver_CacheKey_DoesNotStoreRawCredential(t *testing.T) 
 		require.NotContains(t, cacheKey, "super-secret-credential")
 	}
 }
+
+// 別のホストへのリダイレクトをたどると、呼び出し元の資格情報が渡り、その答えで利用者が決まる。
+func TestIntrospectionResolver_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	t.Setenv("TEST", "true")
+	leaked := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		leaked = true
+		_, _ = w.Write([]byte(`{"active":true,"sub":"victim"}`))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer srv.Close()
+
+	r := newIntrospectionResolver("p", &config.IdentityProfile{
+		CredentialHeader: "Authorization", URL: srv.URL,
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	_, err := r.Resolve(t.Context(), req)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.False(t, leaked)
+}
