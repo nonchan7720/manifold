@@ -17,9 +17,13 @@ type entry struct {
 // Client はプロセス内メモリを使ったキーバリューストアの実装。
 // 外部サービス不要で動作するが、プロセス終了とともにデータは失われる。
 type Client struct {
-	mu   sync.Mutex
-	data map[string]entry
+	mu        sync.Mutex
+	data      map[string]entry
+	nextSweep time.Time
 }
+
+// sweepInterval は、期限切れのエントリをまとめて捨てる最短の間隔。
+const sweepInterval = time.Minute
 
 // NewClient はインメモリのClientを生成する。
 func NewClient(_ context.Context) (*Client, error) {
@@ -32,8 +36,26 @@ func NewClient(_ context.Context) (*Client, error) {
 func (c *Client) Set(_ context.Context, key string, value any, expiration time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.sweepLocked()
 	c.data[key] = newEntry(value, expiration)
 	return nil
+}
+
+// sweepLocked は、前回から sweepInterval が過ぎていれば、期限切れのエントリを捨てる。
+// Get は引かれたキーしか捨てないので、二度と引かれないキー（途中でやめたログインのセッション、
+// 送信元 IP ごとのカウンタなど）は、これが無いとプロセスが終わるまで残る。
+// 書き込みのときに行うので、専用のゴルーチンは要らない（書き込みが無ければ増えもしない）。
+func (c *Client) sweepLocked() {
+	now := time.Now()
+	if now.Before(c.nextSweep) {
+		return
+	}
+	c.nextSweep = now.Add(sweepInterval)
+	for key, e := range c.data {
+		if now.After(e.expiresAt) {
+			delete(c.data, key)
+		}
+	}
 }
 
 // SetIfAbsent はキーが存在しないか期限切れのときだけ、値をTTL付きで保存する。
@@ -48,6 +70,7 @@ func (c *Client) SetIfAbsent(
 	if e, ok := c.data[key]; ok && !time.Now().After(e.expiresAt) {
 		return false, nil
 	}
+	c.sweepLocked()
 	c.data[key] = newEntry(value, expiration)
 	return true, nil
 }

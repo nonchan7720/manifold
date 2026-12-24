@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -53,6 +54,9 @@ func (e *rateLimitedError) Error() string { return e.msg }
 
 // Is により errors.Is(err, errRateLimited) が true になるようにする。
 func (e *rateLimitedError) Is(target error) bool { return target == errRateLimited }
+
+// maxTokenResponseSize は、トークン交換エンドポイントの応答の最大バイト数。
+const maxTokenResponseSize = 1 << 20
 
 type baseTokenSource struct {
 	client *http.Client
@@ -127,7 +131,8 @@ func (s *baseTokenSource) Token() (*oauth2.Token, error) {
 		)
 	}
 	var token oauth2.Token
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+	body := io.LimitReader(resp.Body, maxTokenResponseSize)
+	if err := json.NewDecoder(body).Decode(&token); err != nil {
 		return nil, fmt.Errorf("%w: failed to decode response: %w", errUpstreamUnavailable, err)
 	}
 	// RFC 8693 の expires_in（秒数）は Expiry に反映するのがアプリ側の責務
@@ -165,7 +170,7 @@ type BaseTokenRegister interface {
 	Set(apiKey string, ts oauth2.TokenSource) error
 	// GetOrCreate は apiKey に対応する TokenSource を取得し、存在しない場合のみ create で
 	// 作成・登録する。この取得と登録を単一のアトミック操作として行う実装を要求する
-	// （実装は sync.Map.LoadOrStore 等を想定）。これにより baseTokenRegistry.Get の
+	// これにより baseTokenRegistry.Get の
 	// Get→Set という非アトミックな手順に起因する、同一 apiKey への同時初回アクセスでの
 	// TokenSource 重複生成を防ぐ。
 	GetOrCreate(apiKey string, create func() oauth2.TokenSource) oauth2.TokenSource
