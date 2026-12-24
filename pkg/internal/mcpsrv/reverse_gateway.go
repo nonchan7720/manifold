@@ -257,23 +257,21 @@ func (g *ReverseGateway) HandleAppUp(
 			slog.String("stack", string(debug.Stack())))
 		rErr = fmt.Errorf("initialize tool server for app %s: internal error", origin)
 	}()
-	// Two passes: build and publish every identityKey's server before binding
+	// Two passes: build every identityKey's server before publishing or binding
 	// any of them, so a failure (e.g. tools/list timing out) leaves both the
 	// registry and the published catalogs untouched instead of some
 	// identityKeys bound to, or advertising the tools of, a connection the
 	// other branch is about to close.
-	if err := g.rebuildSessionServers(ctx, srvCfg.Name, bindings, connected); err != nil {
+	servers, err := g.buildSessionServers(ctx, srvCfg.Name, bindings, connected)
+	if err != nil {
 		connected.Close()
 		return fmt.Errorf("initialize tool server for app %s: %w", origin, err)
 	}
 	bound = true
-	for _, binding := range bindings {
-		previous, hadPrevious := g.registry.Bind(ctx, binding, connected)
-		if hadPrevious {
-			// セッションの Close は実行中の呼び出しが終わるのを待つ。ここで待つと、置き換えた
-			// 古いタブの遅い呼び出しが終わるまで、新しいタブの次の app.up を処理できない。
-			go closeDisplacedSession(context.WithoutCancel(ctx), origin, previous)
-		}
+	for _, previous := range g.publishAndBind(ctx, servers, bindings, connected) {
+		// セッションの Close は実行中の呼び出しが終わるのを待つ。ここで待つと、置き換えた
+		// 古いタブの遅い呼び出しが終わるまで、新しいタブの次の app.up を処理できない。
+		go closeDisplacedSession(context.WithoutCancel(ctx), origin, previous)
 	}
 
 	// The tab's list may have changed after the tools/list above was answered.
@@ -299,9 +297,57 @@ func (g *ReverseGateway) rebuildAfterListChange(
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	if err := g.rebuildSessionServers(ctx, name, bindings, session); err != nil {
+	servers, err := g.buildSessionServers(ctx, name, bindings, session)
+	if err != nil {
 		slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
 			slog.String("origin", origin), slog.Any("error", err))
+		return
+	}
+	g.publishStillBound(ctx, servers, bindings, session)
+}
+
+// publishAndBind publishes servers and binds every one of bindings to session,
+// returning the sessions that no identityKey uses any more. Both happen under
+// g.mu so that publishStillBound of the tab being replaced cannot publish its
+// catalog in between.
+func (g *ReverseGateway) publishAndBind(
+	ctx context.Context,
+	servers map[string]*mcp.Server,
+	bindings []domainedge.Binding,
+	session *mcp.ClientSession,
+) (displaced []any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.Copy(g.userServers, servers)
+	for _, binding := range bindings {
+		if previous, ok := g.registry.Bind(ctx, binding, session); ok {
+			displaced = append(displaced, previous)
+		}
+	}
+	return displaced
+}
+
+// publishStillBound publishes the servers of those bindings that session still
+// holds. Another tab may have taken over some of its identityKeys, and their
+// catalog is that tab's.
+func (g *ReverseGateway) publishStillBound(
+	ctx context.Context,
+	servers map[string]*mcp.Server,
+	bindings []domainedge.Binding,
+	session *mcp.ClientSession,
+) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, binding := range bindings {
+		if h, ok := g.registry.Resolve(
+			ctx,
+			binding.IdentityKey,
+			binding.Origin,
+		); ok &&
+			h == session {
+			key := userServerKey(binding.IdentityKey, binding.Origin)
+			g.userServers[key] = servers[key]
+		}
 	}
 }
 
@@ -386,20 +432,19 @@ func (g *ReverseGateway) lookupUserServer(key string) (*mcp.Server, bool) {
 	return srv, ok
 }
 
-// rebuildSessionServers rebuilds the per-user server of every binding (all on
-// the same tab, so they share session) by merging create_pairing_code with the
-// tab's tools/list. tools/list is fetched once, under callTimeout, and the
-// servers are published together only after it succeeds: on error none of
-// them is replaced, so no catalog is left advertising tools of a session that
-// is not bound.
-func (g *ReverseGateway) rebuildSessionServers(
+// buildSessionServers builds the per-user server of every binding (all on the
+// same tab, so they share session) by merging create_pairing_code with the
+// tab's tools/list, which is fetched once, under callTimeout. It publishes
+// nothing: on error no catalog is left advertising tools of a session that is
+// not bound.
+func (g *ReverseGateway) buildSessionServers(
 	ctx context.Context,
 	name string,
 	bindings []domainedge.Binding,
 	session *mcp.ClientSession,
-) error {
+) (map[string]*mcp.Server, error) {
 	if len(bindings) == 0 {
-		return nil
+		return map[string]*mcp.Server{}, nil
 	}
 	origin := bindings[0].Origin
 	callTimeout := config.DefaultCallTimeout
@@ -412,7 +457,7 @@ func (g *ReverseGateway) rebuildSessionServers(
 	result, err := session.ListTools(listCtx, nil)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("list tools for app %s: %w", origin, err)
+		return nil, fmt.Errorf("list tools for app %s: %w", origin, err)
 	}
 	tools := dropReservedSessionTools(ctx, origin, result.Tools)
 
@@ -422,10 +467,7 @@ func (g *ReverseGateway) rebuildSessionServers(
 		RegisterSessionTools(ctx, srv, tools, g.sessionResolver(binding), callTimeout)
 		servers[userServerKey(binding.IdentityKey, binding.Origin)] = srv
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	maps.Copy(g.userServers, servers)
-	return nil
+	return servers, nil
 }
 
 // newUserServer builds an unregistered per-user server carrying only
