@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,6 +116,28 @@ func TestAuditMiddleware_ShortResourceURI_KeepsErrorReadable(t *testing.T) {
 	lines := decodeAuditLines(t, &buf)
 	require.Len(t, lines, 1)
 	require.Equal(t, "resource not found", lines[0]["error"])
+}
+
+// パターンで resource から伏せたものは、エラーにエスケープした形で含まれていても残さない。
+func TestAuditMiddleware_ResourceURIPattern_CoversEscapedError(t *testing.T) {
+	const uri = "https://b.example/s/k3y/doc"
+	for _, escaped := range []string{uri, url.QueryEscape(uri), url.PathEscape(uri)} {
+		var buf bytes.Buffer
+		logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+		redactor, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{`/s/[^/?]+`}})
+		require.NoError(t, err)
+		logger.redactor = redactor
+		read := newAuditMiddleware("petstore", "pets", logger)(
+			func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, errors.New("GET /fetch?u=" + escaped + " 404")
+			},
+		)
+		_, err = read(t.Context(), authzMethodResourcesRead,
+			&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: uri}})
+		require.Error(t, err)
+		require.Contains(t, buf.String(), "GET /fetch")
+		require.NotContains(t, buf.String(), "k3y")
+	}
 }
 
 // 監査ログには、伏せた引数とエラーメッセージが書かれる。
