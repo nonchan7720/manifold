@@ -60,6 +60,14 @@ func isEncodedFile(ctx context.Context, text string) bool {
 	return slices.Contains(u.encoded, text)
 }
 
+// isUploadedFile は、id が、ファイルとして記録したものの保存 ID かどうかを返す。そのリンクの名前と
+// 説明は newResourceLink が決めた文字列なので、テキストとして検査しない。
+func isUploadedFile(ctx context.Context, id string) bool {
+	return id != "" && slices.ContainsFunc(uploadedFilesFrom(ctx), func(f guardrail.File) bool {
+		return f.URI == id
+	})
+}
+
 // uploadedFilesFrom は、ctx に集めたファイルを返す。
 func uploadedFilesFrom(ctx context.Context) []guardrail.File {
 	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)

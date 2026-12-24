@@ -179,6 +179,11 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 		// 空の images は「画像をすべて取り除いた」なので、元の画像をそのまま通さない。
 		{name: "removed images", want: true,
 			body: `{"action":"GUARDRAIL_INTERVENED","texts":["hi"],"images":[]}`},
+		// テキストを変えていなければ、書き換えたいのは画像しかない。
+		{name: "unchanged text without images", want: true,
+			body: `{"action":"GUARDRAIL_INTERVENED","texts":["hello"]}`},
+		{name: "unchanged text with an echoed image", want: false,
+			body: `{"action":"GUARDRAIL_INTERVENED","texts":["hello"],"images":["aW1n"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGuardrailStub(t, http.StatusOK, tc.body, nil, nil)
@@ -189,16 +194,23 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 		})
 	}
 
-	// テキストを送っていなければ、書き換えの対象はファイルしかない。送った画像を
+	// テキストを送っていないか、変えていなければ、書き換えの対象はファイルしかない。送った画像を
 	// そのまま返したときだけ、書き換えではない。
 	for _, tc := range []struct {
 		name  string
+		texts []string
 		files []File
 		body  string
 		want  bool
 	}{
 		{name: "only a document", files: []File{{MIMEType: "application/pdf", Data: []byte("%PDF")}},
 			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
+		{name: "text and a document", texts: []string{"hello"},
+			files: []File{{MIMEType: "application/pdf", Data: []byte("%PDF")}},
+			body:  `{"action":"GUARDRAIL_INTERVENED","texts":["hello"]}`, want: true},
+		{name: "masked text and a document", texts: []string{"hello"},
+			files: []File{{MIMEType: "application/pdf", Data: []byte("%PDF")}},
+			body:  `{"action":"GUARDRAIL_INTERVENED","texts":["hi"]}`, want: false},
 		{name: "only an image", files: req.Files,
 			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
 		{name: "only an echoed image", files: req.Files,
@@ -210,7 +222,7 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGuardrailStub(t, http.StatusOK, tc.body, nil, nil)
 			res, err := g.Apply(t.Context(), Request{
-				Files: tc.files, InputType: InputTypeResponse,
+				Texts: tc.texts, Files: tc.files, InputType: InputTypeResponse,
 			})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, res.FilesRewritten)
