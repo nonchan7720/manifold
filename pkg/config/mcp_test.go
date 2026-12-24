@@ -1186,8 +1186,25 @@ func TestGateway_PublicURL(t *testing.T) {
 		"gateway.example.com":             false,
 		"https://gateway.example.com/mcp": false,
 		"https://u:p@gateway.example.com": false,
+		"HTTPS://Gateway.Example.com:443": true,
+		"http://[::1]:8081":               true,
+		"https://:443":                    false,
+		"http://:8080":                    false,
+		"http://[fe80::1%25eth0]:8080":    false,
+		"https://例え.テスト":                  false,
 	} {
 		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
 		require.Equal(t, ok, err == nil, "%q: %v", publicURL, err)
+	}
+	for _, publicURL := range []string{
+		"https://admin:s3cret@gateway.example.com", // userinfo
+		"ftp://admin:s3cret@gateway.example.com",   // scheme
+		"https://admin:s3cret@gateway:bad",         // 解析できない
+		"https://admin:s3cret%40gateway.example.com",
+		"https://gateway.example.com/?token=s3cret",
+	} {
+		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "s3cret")
 	}
 }

@@ -87,6 +87,95 @@ func TestLoginEndpoint_PublicURL_IgnoresHostHeader(t *testing.T) {
 		upstreamAuthQuery(t, login).Get("redirect_uri"))
 }
 
+// トークン交換の redirect_uri は、認可の開始時に上流へ渡した値と一致させる。途中で
+// gateway.publicURL が変わっても（Pod の入れ替え中など）、コールバックの要求からは作り直さない。
+func TestCallbackEndpoint_UsesRedirectURIFromLogin(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		saved bool
+		want  string
+	}{
+		{"uses the value sent at login", true, "https://old.example.com/api/auth/callback"},
+		{"session from an older version", false, "http://old-host.example.com/api/auth/callback"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			tokenSrv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					got = r.FormValue("redirect_uri")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"access_token":"a","token_type":"Bearer"}`))
+				}),
+			)
+			defer tokenSrv.Close()
+			srv := &config.Server{Name: "api", OAuth2: &config.OAuth2{
+				ClientID: "upstream-client",
+				AuthURL:  tokenSrv.URL + "/auth", TokenURL: tokenSrv.URL + "/token",
+			}}
+			regJSON, _ := json.Marshal(ClientRegistration{
+				ClientID: "client1", RedirectURIs: []string{"http://localhost:3000/callback"},
+			})
+			st := newMockStore(map[string]string{"oauth_client:client1": string(regJSON)})
+			h := NewAuthHandler(st, config.Servers{"api": srv}, WithEncryptKey(make([]byte, 32)))
+			h.httpClient = http.DefaultClient
+			serve := func(
+				publicURL, target string,
+				endpoint func(http.ResponseWriter, *http.Request, *config.Server),
+			) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+				req.Host = "old-host.example.com"
+				middleware.PublicURL(publicURL, http.HandlerFunc(
+					func(w http.ResponseWriter, r *http.Request) { endpoint(w, r, srv) },
+				)).ServeHTTP(rec, req)
+				require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+				return rec
+			}
+
+			login := serve("https://old.example.com",
+				"/api/auth/login?client_id=client1&redirect_uri=http://localhost:3000/callback"+
+					"&code_challenge=abc&code_challenge_method=S256", h.LoginEndpoint)
+			state := upstreamAuthQuery(t, login).Get("state")
+			if !tt.saved {
+				session := storedAuthSession(t, h, st)
+				session.UpstreamRedirectURI = ""
+				sessionJSON, _ := json.Marshal(session)
+				encrypted, err := h.encryptToken(sessionJSON)
+				require.NoError(t, err)
+				st.data[secretStoreKey(authSessionKeyPrefix, state)] = encrypted
+			}
+			serve("https://new.example.com",
+				"/api/auth/callback?code=c&state="+url.QueryEscape(state), h.CallbackEndpoint)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// あるサーバーで始めたログインを、別のサーバーのコールバックでは完了できない。
+func TestCallbackEndpoint_RejectsSessionOfAnotherServer(t *testing.T) {
+	exchanged := false
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		exchanged = true
+	}))
+	defer tokenSrv.Close()
+	sessionJSON, _ := json.Marshal(AuthSession{
+		OAuth2TokenURL: tokenSrv.URL, MCPServerName: "a",
+		UpstreamRedirectURI: "https://gateway.example.com/a/auth/callback",
+	})
+	h := NewAuthHandler(
+		newMockStore(map[string]string{"auth_session:st": string(sessionJSON)}),
+		config.Servers{}, WithEncryptKey(make([]byte, 32)),
+	)
+	h.httpClient = http.DefaultClient
+	rec := httptest.NewRecorder()
+	h.CallbackEndpoint(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/b/auth/callback?code=c&state=st", nil),
+		&config.Server{Name: "b", OAuth2: &config.OAuth2{ClientID: "b"}})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "invalid or expired session")
+	require.False(t, exchanged)
+}
+
 func TestAuthCodeRedirectURL(t *testing.T) {
 	for _, tt := range []struct{ name, redirectURI, state, want string }{
 		{"plain", "https://app.example.com/cb", "st", "https://app.example.com/cb?code=C&state=st"},

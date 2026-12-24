@@ -37,6 +37,12 @@ func BaseURL(r *http.Request) string {
 	if publicURL, ok := r.Context().Value(publicURLKey{}).(string); ok {
 		return publicURL
 	}
+	return RequestBaseURL(r)
+}
+
+// RequestBaseURL は、gateway.publicURL を使わず、要求の Host と X-Forwarded-Proto だけから
+// URL を組み立てる。通常は BaseURL を使う。
+func RequestBaseURL(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
