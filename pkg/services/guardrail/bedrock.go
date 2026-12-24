@@ -67,7 +67,7 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req apiRequest
+	var req bedrockRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.maxRequestBytes)).
 		Decode(&req); err != nil {
 		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -97,7 +97,14 @@ type bedrockTextResult struct {
 	text       string
 }
 
-func (h *BedrockHandler) apply(ctx context.Context, req apiRequest) (apiResponse, error) {
+// bedrockRequest は、リクエストのうち ApplyGuardrail に使うフィールド。検査しないファイルは
+// 読み捨てる。残すと、Bedrock の応答を待つ間、大きな base64 がメモリに残る。
+type bedrockRequest struct {
+	Texts     []string  `json:"texts"`
+	InputType InputType `json:"input_type"`
+}
+
+func (h *BedrockHandler) apply(ctx context.Context, req bedrockRequest) (apiResponse, error) {
 	source := types.GuardrailContentSourceInput
 	if req.InputType == InputTypeResponse {
 		source = types.GuardrailContentSourceOutput
