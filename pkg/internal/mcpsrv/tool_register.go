@@ -411,7 +411,7 @@ func (r *MCPToolRegistry) warnToolNameCollisions(ctx context.Context, server str
 	for _, c := range r.toolNameCollisions {
 		slog.WarnContext(ctx,
 			"two operations of the spec have the same tool name; only the first is served "+
-				"(give them different operationIds, or drop one with tools.exclude)",
+				"(give them different operationIds in the spec)",
 			slog.String("server", server),
 			slog.String("tool", c.tool),
 			slog.String("served", c.kept),

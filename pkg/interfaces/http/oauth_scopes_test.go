@@ -1,8 +1,10 @@
 package httphandler
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,10 +34,23 @@ func TestUpstreamScopes(t *testing.T) {
 		{"nothing advertised", `Bearer`, nil, nil, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want,
-				upstreamScopes([]string{tt.challenge}, tt.resource, tt.authServer))
+			challenged := challengeScopes(t.Context(), "backend", []string{tt.challenge})
+			require.Equal(t, tt.want, upstreamScopes(challenged, tt.resource, tt.authServer))
 		})
 	}
+}
+
+// 読めないヘッダーは、値を出さずに警告する。
+func TestChallengeScopes_MalformedHeader_WarnsWithoutValue(t *testing.T) {
+	var logs bytes.Buffer
+	original := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(original) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+
+	header := `Bearer scope="read", error="s3cret`
+	require.Empty(t, challengeScopes(t.Context(), "backend", []string{header}))
+	require.Contains(t, logs.String(), "server=backend")
+	require.NotContains(t, logs.String(), "s3cret")
 }
 
 // 認可サーバーが広告する無関係なスコープまで要求しない。

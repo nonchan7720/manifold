@@ -184,7 +184,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **When two OpenAPI / Swagger operations have the same tool name, the same one is now always served.** In 1.32.x and earlier, when names collided (`getItem` and `getitem`), which one was served changed on every start, so an authorization rule or a `tools.exclude` entry could apply to a different operation.
 
-- The first one in path order, then method order, is served, and a warning names the one that is dropped. To serve the other one, list the `operationId` of the served one in `tools.exclude`.
+- The first one in path order, then method order, is served, and a warning names the one that is dropped. To serve the other one, give them different `operationId`s in the spec, or list the `operationId` of the served one in `tools.exclude` (if it is the same as the tool name, all in lowercase for example, that excludes both).
 - A `tools.file` that contains the operation that is no longer served fails startup as stale. Regenerate it with `manifold openapi generate`. Such a file already failed startup at random on 1.32.x.
 - During a **rolling update** and after a **rollback**, 1.32.x pods still choose at random.
 
