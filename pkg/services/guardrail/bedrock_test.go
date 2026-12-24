@@ -205,6 +205,26 @@ func TestHTTPGuardrail_ResponseTooLarge(t *testing.T) {
 	g := newGuardrailStub(
 		t, http.StatusOK, `{"action":"NONE"}`+strings.Repeat(" ", 17<<20), nil, nil,
 	)
-	_, err := g.Apply(t.Context(), Request{Texts: []string{"x"}})
+	// files は応答に載らないので、大きなファイルを送っても上限は増えない。
+	pdf := File{MIMEType: "application/pdf", Data: append([]byte("%PDF-"), make([]byte, 4<<20)...)}
+	_, err := g.Apply(t.Context(), Request{Texts: []string{"x"}, Files: []File{pdf}})
 	require.ErrorContains(t, err, "response exceeds")
+}
+
+func TestHTTPGuardrail_LargeImageReturned(t *testing.T) {
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16<<20)...)
+	g := newGuardrailStub(
+		t,
+		http.StatusOK,
+		`{"action":"GUARDRAIL_INTERVENED","texts":["y"],"images":["`+
+			base64.StdEncoding.EncodeToString(png)+`"]}`,
+		nil,
+		nil,
+	)
+	res, err := g.Apply(t.Context(), Request{
+		Texts: []string{"x"}, Files: []File{{MIMEType: "image/png", Data: png}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"y"}, res.Texts)
+	require.False(t, res.FilesRewritten)
 }
