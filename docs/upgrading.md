@@ -76,7 +76,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - When you set it, check that it matches the callback URL registered with the upstream authorization server (`<publicURL>/{server_name}/auth/callback`).
 - `X-Forwarded-Proto` accepts only `http` and `https`; other values are ignored. For a list such as `https, http`, the first value is used.
 - The body of a dynamic client registration is now limited to 64 KiB instead of 1 MiB. A larger one gets `400 invalid_client_metadata`.
-- No persisted data change. **Rolling update**: 1.32.x pods keep building the URL from `Host`. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
+- The callback URL sent to the upstream is now saved with the login in progress, and the token exchange uses that value. A login that is in progress while you change `publicURL` still completes.
+- **Rolling update**: 1.32.x pods keep building the URL from `Host`. A login started on 1.32.x has no saved callback URL, so it is built from the request's `Host` as before. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
 
 **MCP servers with auto-discovered upstream OAuth now request only the scopes they need.** In 1.32.x and earlier, the gateway requested every scope the authorization server advertised (`scopes_supported`). That list can include scopes for other APIs or for administration, so the gateway held stronger tokens than necessary. It now requests the scopes the backend needs (see [Authentication](authentication.md)).
 
