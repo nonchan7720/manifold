@@ -447,6 +447,51 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
+// 保存先が無いときの PDF などは、結果に base64 かファイルの生の文字列としてだけ現れる。それでも
+// files が有効なら、ファイルとしてガードレールで検査する。
+func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T) {
+	files := map[string]guardrail.File{
+		"pdf":       {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n\xff\xfe")},
+		"ascii pdf": {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n<68656c6c6f>")},
+		"empty":     {MIMEType: "application/pdf"},
+		"text":      {MIMEType: "text/plain", Data: []byte("plain")},
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+	for name, file := range files {
+		srv.AddTool(
+			&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				content, err := generateContent(
+					ctx, file.MIMEType, file.Data, false, storage.NewNoopUploader(),
+				)
+				return &mcp.CallToolResult{Content: content}, err
+			},
+		)
+	}
+	g := &fakeGuardrail{fn: maskEmail}
+	srv.AddReceivingMiddleware(NewGuardrailMiddleware("svc", "svc", g, GuardrailOptions{
+		PostCall: true, Files: true, MaxFileBytes: 1024,
+	}))
+	cs := connectTestClient(t, t.Context(), srv)
+
+	// テキストの種類は texts で検査するので、二重には送らない。
+	for name, want := range map[string][]guardrail.File{
+		"pdf":       {files["pdf"]},
+		"ascii pdf": {files["ascii pdf"]},
+		"empty":     nil,
+		"text":      nil,
+	} {
+		g.requests = nil
+		_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name})
+		require.NoError(t, err)
+		var got []guardrail.File
+		for _, req := range g.requests {
+			got = append(got, req.Files...)
+		}
+		require.Equal(t, want, got, name)
+	}
+}
+
 // 説明の中に URI が書かれていても、署名などをガードレールへ送らず、呼び出し元には元のまま返す。
 func TestGuardrailPostCall_ResourceLinkURIInDescription(t *testing.T) {
 	const uri = "https://s3.example/k?X-Amz-Signature=secret"
