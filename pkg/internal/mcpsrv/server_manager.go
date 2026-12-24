@@ -142,7 +142,6 @@ func (s *MCPServer) registerOpenAPIServer(
 		warnUnpinnedCredentialDestination(ctx, name, server, register.BaseURL())
 		state.adopt(register, toolInfos)
 		register.warnTruncatedTools(ctx, name)
-		register.warnToolNameCollisions(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 	}
 	s.openAPIStates[name] = state

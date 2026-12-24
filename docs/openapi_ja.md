@@ -35,15 +35,11 @@ OpenAPI 3 の spec が別の文書を `$ref` で参照している場合、Manif
 
 operation 1 つが MCP ツール 1 つになります。ツール名は `operationId` を小文字にしたものです（`getPetById` → `getpetbyid`）。`operationId` が無い operation は、`<method>_<path>` 形式の名前（例: `get__pets_{id}`）になります。
 
-2 つの operation のツール名が同じになる場合（`operationId` が大文字小文字だけ違うなど）は、パスの順、メソッドの順で先のものだけをツールにし、両方の名前を挙げた警告をログに出します。別々の `operationId` を付けるか、要らないほうの `operationId` を `tools.exclude` に書いて、もう一方を公開してください。
-
 ファイルの引数とバイナリのレスポンスの扱いは、[ファイル入力とバイナリレスポンス](files_ja.md)を参照してください。
 
 ### パラメータ名とリクエストボディ
 
 - **`[` `]` を含む名前**: MCP の input schema のプロパティ名には `[` と `]` を使えないため（`^[a-zA-Z0-9_.-]{1,64}$` に合わない名前があると、クライアントがツール一覧ごと拒否することがある）、パラメータ名とリクエストボディのプロパティ名は `[` を `_` に置き換え、`]` を取り除いて公開します（`ids[]` → `ids_`、`filter[status]` → `filter_status`）。上流 API へ送るときは元の名前に戻します。同じ operation の 2 つの名前が変換後に同じ名前になる場合（`filter[status]` と `filter_status`）は 1 つのプロパティにまとまり、上流へは元の名前のどちらか一方しか送られません。OpenAPI 3.x・Swagger 2.x のどちらでも、path / query / form のパラメータと、JSON ボディのプロパティ（ネストした object を含む）が対象です。
-- **パスに書かれたパラメータ**: パスに書いた `parameters` は、そのパスのすべての operation に効きます。`name` と `in` が同じパラメータを operation でも定義していれば、operation の定義を使います。
-- **ヘッダーと Cookie のパラメータ**（`in: header` / `in: cookie`）: リクエストのヘッダーと Cookie として送ります。`headers` に設定したヘッダーと Cookie、ゲートウェイが付ける資格情報は上書きしません。`Accept`・`Accept-Encoding`・`Content-Type`・`Authorization` と、`Host` のように接続を制御するヘッダーは、spec にパラメータとして書かれていても送らず、ツールの引数にも載せません。Cookie に使えない文字（`;` など）を含む値はエラーになります。別のホストへのリダイレクトには付けません。
 - **GET / DELETE のリクエストボディ**: spec がリクエストボディ（OpenAPI 3.x の `requestBody`、Swagger 2.x の `in: body` / `in: formData`）を定義していれば、メソッドに関係なく input schema に載り、呼び出し側が値を渡したときに送信します。GET / DELETE で値が渡されなければ、ボディも `Content-Type` も送りません。
 - **query パラメータの object / 配列**: OpenAPI 3.x では `style` / `explode`、Swagger 2.x では `collectionFormat` に従って送ります。たとえば `style: deepObject` の `filter: {status: "open"}` は `filter[status]=open`、`style: form`（既定は `explode: true`）の配列 `[1, 2]` は `ids=1&ids=2`、`explode: false` なら `ids=1,2` です。`style: form` で `explode: true` の object は、プロパティ名がそのままクエリ名になります（`status=open`）。object のプロパティから作るクエリ名（`form` なら `status`、`deepObject` なら `filter[status]`）が、spec のパスに書かれたクエリや同じ operation の別の query パラメータと衝突するときは、リクエストを送らずエラーにします（エラー文には名前だけを含め、値は含めません）。
 - **Swagger 2.x の `in: formData` の配列**: `collectionFormat` に従って送ります。既定の `csv` は `a,b`、`ssv` は空白、`tsv` はタブ、`pipes` は `|` で連結し、`multi` は同じ名前のフィールドを要素ごとに繰り返します。

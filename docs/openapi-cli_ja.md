@@ -76,7 +76,7 @@ spec: { ... }   # openapi3 ドキュメント（外部 $ref を内部化済み�
 
 - **`baseURL` は必須、`spec` は任意**: ゲートウェイは `spec` を一切読みません。ただし、`manifold openapi generate`（および `--check`）がファイルを再生成するときに必要なので、これらのコマンドを使うなら設定に残してください。
 - **`manifold openapi tools`**: `tools.file` が設定されていれば、生成物ファイルを読みます。`--from-spec` を付けると代わりにライブの spec を読みますが、`spec` が未設定だとエラーになります。
-- **起動時の検証**: Manifold は、ファイルに埋め込まれた spec からツールカタログを再構築し、ファイルの `tools` セクションと突き合わせます。一致しない場合（ファイルが埋め込まれた spec に対して古い、または手で編集された場合）、起動は失敗します。例: `server "petstore": generated tools are stale: tool "addpet" description differs (run "manifold openapi generate")`。古いリリースで生成したファイルが、そのリリースで未対応だった点（1.25.0 より前の `tools.exclude`、1.32.x までのパスの `parameters` と、送らないヘッダーのパラメータ）だけで違う場合は、警告を出して受け入れ、現在の定義でツールを公開します。
+- **起動時の検証**: Manifold は、ファイルに埋め込まれた spec からツールカタログを再構築し、ファイルの `tools` セクションと突き合わせます。一致しない場合（ファイルが埋め込まれた spec に対して古い、または手で編集された場合）、起動は失敗します。例: `server "petstore": generated tools are stale: tool "addpet" description differs (run "manifold openapi generate")`
 - **`tools.exclude`**: ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。そのため、変更するとファイルは stale になります。リストを編集したら再生成してください（[公開するツールの選択](tool-selection_ja.md)を参照）。
 - **`tools.operationOverrides`**: 同じく、ファイルの生成時と、ゲートウェイがファイルからカタログを再構築する時の両方で適用されます。ツールの説明が変わる上書きを変更するとファイルは stale になるので、編集したら再生成してください（[operation の summary と description の上書き](openapi_ja.md#operation-の-summary-と-description-の上書きtoolsoperationoverrides)を参照）。
 - **spec の再取得とは排他**: `tools.file` と正の値の `specRefreshInterval` は同時に設定できません。`tools.file` を持つサーバーは、取り直す元の spec が無いため、`gateway.specRefresh` の対象からも外れます。
