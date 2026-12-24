@@ -6,26 +6,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 
 	"github.com/nonchan7720/manifold/guardrails/internal/extract"
 )
-
-// maxDownstreamResponseSize は下流のガードレールの応答の最大バイト数。書き換えた応答には、
-// 送ったテキストがすべて載る。
-const maxDownstreamResponseSize = DefaultMaxRequestBytes
 
 // Downstream は下流のテキスト用ガードレール（Generic Guardrail API）のクライアント。
 type Downstream struct {
 	url        string
 	headers    map[string]string
 	httpClient *http.Client
+	// maxResponseBytes は応答の最大バイト数。
+	maxResponseBytes int64
 }
 
 // NewDownstream は url（<base>/beta/litellm_basic_guardrail_api）を呼ぶ Downstream を
-// 返す。headers は認証用のトークン等。
-func NewDownstream(url string, headers map[string]string, httpClient *http.Client) *Downstream {
-	return &Downstream{url: url, headers: headers, httpClient: httpClient}
+// 返す。headers は認証用のトークン等。maxResponseBytes は応答の最大バイト数。書き換えた応答には、
+// 送ったテキストがすべて載るので、受け付けるリクエストの上限（Config.MaxRequestBytes）に
+// 合わせる。
+func NewDownstream(
+	url string, headers map[string]string, httpClient *http.Client, maxResponseBytes int64,
+) *Downstream {
+	return &Downstream{
+		url: url, headers: headers, httpClient: httpClient,
+		// 読むときに 1 を足すので、あふれないようにする。
+		maxResponseBytes: min(maxResponseBytes, math.MaxInt64-1),
+	}
 }
 
 // Apply は body を下流へ送り、判定を返す。texts は body に入れたテキストの数で、
@@ -34,7 +41,7 @@ func NewDownstream(url string, headers map[string]string, httpClient *http.Clien
 func (d *Downstream) Apply(
 	ctx context.Context, body map[string]json.RawMessage, texts int,
 ) (apiResponse, error) {
-	raw, err := json.Marshal(body)
+	raw, err := marshalUnescaped(body)
 	if err != nil {
 		return apiResponse{}, fmt.Errorf("downstream: encode request: %w", err)
 	}
@@ -55,16 +62,16 @@ func (d *Downstream) Apply(
 	if resp.StatusCode != http.StatusOK {
 		return apiResponse{}, fmt.Errorf("downstream: returned status %d", resp.StatusCode)
 	}
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxDownstreamResponseSize+1))
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, d.maxResponseBytes+1))
 	if err != nil {
 		return apiResponse{}, fmt.Errorf(
 			"downstream: read response: %s",
 			extract.RequestFailure(err),
 		)
 	}
-	if len(rawResp) > maxDownstreamResponseSize {
+	if int64(len(rawResp)) > d.maxResponseBytes {
 		return apiResponse{}, fmt.Errorf(
-			"downstream: response exceeds %d bytes", maxDownstreamResponseSize,
+			"downstream: response exceeds %d bytes", d.maxResponseBytes,
 		)
 	}
 	var out apiResponse
@@ -96,4 +103,17 @@ func (d *Downstream) Apply(
 	default:
 		return apiResponse{}, fmt.Errorf("downstream: unknown action %q", out.Action)
 	}
+}
+
+// marshalUnescaped は v を JSON にする。json.Marshal と違い、< > & を \u003c などにしない。
+// これらは 1 文字が 6 バイトになるので、大きな HTML や XML のテキストだと、受け取れた
+// ファイルなのに、下流へ送る本文が下流の上限を超えてしまう。
+func marshalUnescaped(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
