@@ -63,7 +63,8 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - When you set it, check that it matches the callback URL registered with the upstream authorization server (`<publicURL>/{server_name}/auth/callback`).
 - `X-Forwarded-Proto` accepts only `http` and `https`; other values are ignored. For a list such as `https, http`, the first value is used.
 - The body of a dynamic client registration is now limited to 64 KiB instead of 1 MiB. A larger one gets `400 invalid_client_metadata`.
-- No persisted data change. **Rolling update**: 1.32.x pods keep building the URL from `Host`. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
+- The callback URL sent to the upstream is now saved with the login in progress, and the token exchange uses that value. A login that is in progress while you change `publicURL` still completes.
+- **Rolling update**: 1.32.x pods keep building the URL from `Host`. A login started on 1.32.x has no saved callback URL, so it is built from the request as before. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
 
 **A spec with `null` entries no longer crashes the gateway.** In 1.32.x and earlier, a `null` path item or parameter in a Swagger 2.0 spec, or a `null` first server in an OpenAPI 3.x spec, crashed the gateway at startup and `openapi generate`. Such entries are now skipped.
 

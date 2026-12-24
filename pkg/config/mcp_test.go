@@ -1186,6 +1186,12 @@ func TestGateway_PublicURL(t *testing.T) {
 		"gateway.example.com":             false,
 		"https://gateway.example.com/mcp": false,
 		"https://u:p@gateway.example.com": false,
+		"HTTPS://Gateway.Example.com:443": true,
+		"http://[::1]:8081":               true,
+		"https://:443":                    false,
+		"http://:8080":                    false,
+		"http://[fe80::1%25eth0]:8080":    false,
+		"https://例え.テスト":                  false,
 	} {
 		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
 		require.Equal(t, ok, err == nil, "%q: %v", publicURL, err)

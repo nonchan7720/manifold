@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 
@@ -200,10 +201,7 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 			),
 		),
 		validation.Field(&c.PublicURL, validation.When(c.PublicURL != "",
-			validation.By(func(any) error {
-				_, err := NormalizeOrigin(c.PublicURL)
-				return err
-			}),
+			validation.By(func(any) error { return validatePublicURL(c.PublicURL) }),
 		)),
 		validation.Field(&c.Edge),
 		validation.Field(&c.SpecRefresh),
@@ -216,6 +214,22 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 			))
 		})),
 	)
+}
+
+// validatePublicURL は gateway.publicURL を検証する。この値はパスをつないで URL として配るので、
+// NormalizeOrigin が通す値のうち、ホスト名が無いもの（https://:443）と、解析し直すと表記が
+// 変わるもの（ASCII 以外のホスト名や IPv6 のゾーン）は拒否する。後者は、issuer と
+// authorization_servers の表記が食い違い、完全一致で照合するクライアントが失敗する。
+func validatePublicURL(raw string) error {
+	origin, err := NormalizeOrigin(raw)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || u.String() != origin {
+		return fmt.Errorf("must include an ASCII host name (use Punycode for non-ASCII names)")
+	}
+	return nil
 }
 
 // UsesEphemeralStore reports whether the gateway keeps sessions and tokens in
