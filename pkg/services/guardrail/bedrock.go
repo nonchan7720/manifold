@@ -67,16 +67,8 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req bedrockRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.maxRequestBytes)).
-		Decode(&req); err != nil {
-		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			slog.WarnContext(r.Context(), "bedrock guardrail refused a request over the size limit",
-				slog.Int64("limit", tooLarge.Limit))
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	req, ok := h.readRequest(w, r)
+	if !ok {
 		return
 	}
 	res, err := h.apply(r.Context(), req)
@@ -87,6 +79,24 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// readRequest はリクエストの本文を読む。読めなければ、エラーの応答を書いて false を返す。
+func (h *BedrockHandler) readRequest(
+	w http.ResponseWriter, r *http.Request,
+) (req bedrockRequest, ok bool) {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.maxRequestBytes)).Decode(&req)
+	if err == nil {
+		return req, true
+	}
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return req, false
+	}
+	slog.WarnContext(r.Context(), "bedrock guardrail refused a request over the size limit",
+		slog.Int64("limit", h.maxRequestBytes))
+	writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+	return req, false
 }
 
 // bedrockTextResult は texts の1件を ApplyGuardrail した結果。
