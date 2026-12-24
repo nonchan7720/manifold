@@ -257,14 +257,18 @@ func TestHTTPGuardrail_RTFIsNotSentAsText(t *testing.T) {
 		{MIMEType: "text/rtf", Data: []byte(`{\rtf1 \'68\'69}`)},
 		{MIMEType: "text/plain", Data: []byte("\xef\xbb\xbf\r\n{\\rt \\'68}")},
 		{MIMEType: "text/plain", Data: []byte(`see {\rtf1}`)},
+		{MIMEType: "image/png", Data: []byte(`{\rtf1 \'68}`)},
 	}
 	_, err := g.Apply(t.Context(), Request{Files: files, InputType: InputTypeResponse})
 	require.NoError(t, err)
 	sent := got["files"].([]any)
 	require.Len(t, sent, len(files))
-	for i, want := range []string{"application/rtf", "application/rtf", "text/plain"} {
+	for i, want := range []string{
+		"application/rtf", "application/rtf", "text/plain", "application/rtf",
+	} {
 		require.Equal(t, want, sent[i].(map[string]any)["mime_type"])
 	}
+	require.NotContains(t, got, "images")
 	require.Equal(t, "text/rtf", files[0].MIMEType, "the original is not changed")
 }
 
