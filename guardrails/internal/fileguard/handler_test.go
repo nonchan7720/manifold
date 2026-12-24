@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,7 +125,12 @@ func newTestHandler(
 		_, _ = w.Write([]byte(resp))
 	}))
 	t.Cleanup(ds.Close)
-	cfg.Downstream = NewDownstream(ds.URL, map[string]string{"X-Api-Key": "k"}, ds.Client())
+	cfg.Downstream = NewDownstream(
+		ds.URL,
+		map[string]string{"X-Api-Key": "k"},
+		ds.Client(),
+		DefaultMaxRequestBytes,
+	)
 	srv := httptest.NewServer(NewHandler(cfg))
 	t.Cleanup(srv.Close)
 	return srv, d
@@ -697,7 +703,7 @@ func TestDownstream_ErrorOmitsURL(t *testing.T) {
 	url := closed.URL + "/beta/litellm_basic_guardrail_api?api_key=secret"
 	closed.Close()
 
-	d := NewDownstream(url, nil, http.DefaultClient)
+	d := NewDownstream(url, nil, http.DefaultClient, DefaultMaxRequestBytes)
 	_, err := d.Apply(
 		t.Context(),
 		map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)},
@@ -1084,4 +1090,38 @@ func TestHandler_RequestTooLarge(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, code)
 	require.Contains(t, body, "request body too large")
 	require.Empty(t, d.bodies)
+}
+
+// 受け取れた HTML や XML のファイルが、下流へ送るときのエスケープで何倍にも膨らまない。
+func TestHandler_DoesNotInflateMarkup(t *testing.T) {
+	size := make(chan int, 1)
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		size <- len(raw)
+		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+	}))
+	defer ds.Close()
+	srv := httptest.NewServer(NewHandler(Config{
+		Downstream: NewDownstream(ds.URL, nil, ds.Client(), DefaultMaxRequestBytes),
+	}))
+	defer srv.Close()
+	data := bytes.Repeat([]byte("<&>"), 1000)
+	code, _, _ := post(t, srv, map[string]any{
+		"files": []any{map[string]any{"uri": "a.html", "mime_type": "text/html", "data": data}},
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.Less(t, <-size, len(data)+500)
+}
+
+func TestDownstream_ResponseTooLarge(t *testing.T) {
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+	}))
+	defer ds.Close()
+	for limit, wantErr := range map[int64]bool{16: true, 17: false, math.MaxInt64: false} {
+		_, err := NewDownstream(ds.URL, nil, ds.Client(), limit).Apply(
+			t.Context(), map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)}, 1,
+		)
+		require.Equal(t, wantErr, err != nil, "limit %d: %v", limit, err)
+	}
 }
