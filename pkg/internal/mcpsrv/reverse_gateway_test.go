@@ -1236,6 +1236,53 @@ func TestReverseGateway_HandleAppUp_ListChangedDuringInit_ReplayedAfterBinding(t
 	}, 2*time.Second, 10*time.Millisecond, "the change during app.up must be reflected after binding")
 }
 
+// バインド後の作り直しは、終わるのを待たない。待つと、タブが tools/list_changed を送り続ける間
+// app.up が終わらず、同じタブの次の app.up も処理できない。
+func TestReverseGateway_HandleAppUp_DoesNotWaitForReplayedRebuild(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	release := make(chan struct{})
+	replayed := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- appUpWithListHook(
+			t,
+			gateway,
+			binding,
+			func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+				switch call {
+				case 1:
+					stale, err := next()
+					page.AddTool(addedTool())
+					time.Sleep(100 * time.Millisecond)
+					return stale, err
+				case 2:
+					close(replayed)
+					<-release
+				}
+				return next()
+			},
+		)
+	}()
+
+	<-replayed
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Error("HandleAppUp must return while the replayed rebuild is still running")
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), "added")
+	}, 2*time.Second, 10*time.Millisecond, "the replayed rebuild must still be published")
+}
+
 func lateTool() (*mcp.Tool, mcp.ToolHandler) {
 	return &mcp.Tool{Name: "late", InputSchema: map[string]any{"type": "object"}},
 		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
