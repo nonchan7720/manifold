@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -92,6 +93,10 @@ func (d *OPADecider) post(ctx context.Context, path string, input, out any) (rEr
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("authz: decode OPA response: %w", err)
+	}
+	// Decode は最初の値までしか読まない。応答の全体が上限に収まることを、判定を使う前に確かめる。
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("authz: read OPA response: %w", err)
 	}
 	return nil
 }

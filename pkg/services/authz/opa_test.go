@@ -224,6 +224,24 @@ func TestOPADecider_Allow_ResponseTooLarge_Error(t *testing.T) {
 	require.False(t, allowed)
 }
 
+// 判定が先に読めても、応答の全体が上限を超えていれば採用しない。
+func TestOPADecider_Allow_TrailingDataTooLarge_Error(t *testing.T) {
+	const decision = `{"result":true}`
+	s := newOPAStub(t)
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+	tool := ToolRef{Server: "billing-svc", Name: "create_invoice"}
+
+	s.response = decision + strings.Repeat(" ", maxOPAResponseSize-len(decision))
+	allowed, err := d.Allow(t.Context(), testPrincipal(), tool)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	s.response += " "
+	allowed, err = d.Allow(t.Context(), testPrincipal(), tool)
+	require.ErrorContains(t, err, "response body exceeds")
+	require.False(t, allowed)
+}
+
 func TestOPADecider_Allow_Timeout_Error(t *testing.T) {
 	s := newOPAStub(t)
 	s.response = `{"result": true}`
