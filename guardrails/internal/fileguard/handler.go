@@ -397,7 +397,7 @@ func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracte
 		return results, err
 	}
 	return results, each(func(in inputFile) (extracted, bool, error) {
-		res, err := h.extractOne(ctx, in)
+		res, err := h.extractOne(ctx, in, &failed)
 		return res, true, err
 	})
 }
@@ -446,7 +446,10 @@ func (h *Handler) checkLocally(ctx context.Context, in inputFile) (_ extracted, 
 }
 
 // extractOne は、checkLocally で決まらなかった in を、取得と書き起こしでテキストにする。
-func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, error) {
+// 取得している間にほかのファイルが失敗したら（failed）、書き起こしは始めない。
+func (h *Handler) extractOne(
+	ctx context.Context, in inputFile, failed *atomic.Bool,
+) (extracted, error) {
 	if in.remoteURL != "" {
 		fetched, allowed, err := h.cfg.Fetcher.Fetch(ctx, in.remoteURL)
 		switch {
@@ -462,6 +465,9 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 		}
 		if res, ok := h.checkLocally(ctx, in); ok {
 			return res, nil
+		}
+		if failed.Load() {
+			return extracted{}, nil
 		}
 	}
 	f := in.SourceFile

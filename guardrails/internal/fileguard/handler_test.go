@@ -1300,6 +1300,32 @@ func TestHandler_StopsExtractingAfterFailure(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+// 取得している間にほかのファイルが失敗したら、書き起こしは始めない。取得した中身で拒否と
+// 分かれば、拒否を返す。
+func TestHandler_ExtractOne_StopsAfterFetch(t *testing.T) {
+	files, fetcher := fileServer(t, 1024)
+	calls := 0
+	h := NewHandler(Config{Fetcher: fetcher, Extractor: ctxExtractor(
+		func(context.Context, extract.SourceFile) (string, error) {
+			calls++
+			return "transcript", nil
+		},
+	)})
+	var failed atomic.Bool
+	fetch := func(path string) extracted {
+		res, err := h.extractOne(t.Context(), inputFile{remoteURL: files.URL + path}, &failed)
+		require.NoError(t, err)
+		return res
+	}
+
+	require.Equal(t, extracted{text: "transcript"}, fetch("/a.pdf"))
+	failed.Store(true)
+	require.Equal(t, extracted{}, fetch("/a.pdf"))
+	require.Equal(t, 1, calls)
+	// 画像は、この Extractor では起こせない。
+	require.NotEmpty(t, fetch("/untyped").blocked)
+}
+
 // 手元で拒否と分かるファイルがあれば、前にあるファイルの書き起こしも始めずに拒否する。
 func TestHandler_ChecksLocallyBeforeExtracting(t *testing.T) {
 	for name, body := range map[string]map[string]any{
