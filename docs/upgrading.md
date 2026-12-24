@@ -154,7 +154,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - Logs written during startup after telemetry is initialized (fetching a spec, for example) now go to standard output as JSON, like the logs after startup, and to OTLP as well if `telemetry` exports logs. They used to go to standard error as text. Logs written before that point (the warning that `gateway.encryptKey` is not set, for example) are unchanged.
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
 
-**For A2A agents, credentials are no longer sent when an agent card fetched from an `https://` `url` declares only `http://` endpoints.** 1.32.x and earlier sent them over cleartext HTTP.
+**For A2A agents, credentials are no longer sent when an agent card fetched from an `https://` `url` has no usable `https://` endpoint.** 1.32.x and earlier sent them to the `http://` endpoint in cleartext.
 
 - This covers `headers`, `authValue`, and the caller's token (`oauth2`, `tokenExchange`). The warning `agent card declares no usable https:// endpoint` is logged, and calls fail if the agent requires authentication. Declare an `https://` URL in the card, or set `url` to `http://` if cleartext is acceptable.
 - Stored data is unchanged. **During a rolling update** and after **rolling back**, pods on 1.32.x send credentials as before.
@@ -166,7 +166,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **`cacheScope` is now `private` when a backend omits it.** 1.32.x and earlier filled in `public`, which lets caches on the way share a result between callers, although a backend may return a different result to each caller.
 
-- A shared cache that relied on `public` no longer stores these results. If they are the same for every caller, have the backend send `cacheScope: public`; Manifold passes it on, except for results filtered by authz, which are always `private`.
+- A shared cache that relied on `public` no longer stores these results. If they are the same for every caller, have the backend send `cacheScope: public`; Manifold passes it on, except for results filtered by authz, which are always `private`. The prompt list of an OpenAPI server, which Manifold builds itself, is also always `private`.
 
 **The guardrail now checks the content of files returned by A2A agents even without `storage`.** In 1.32.x and earlier, even with `guardrail.files.enabled: true`, a PDF or similar file returned by an A2A agent, and RTF declared as text, were checked only as text. Those formats can encode the text inside them, so it could be missed.
 
