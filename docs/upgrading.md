@@ -137,6 +137,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - For tools that return resource links, more `texts` are sent to the guardrail, and a result that used to pass can be blocked or rewritten. The `uri` is not sent.
 - When a check carried files (`guardrail.files.enabled: true`) and the guardrail answers `GUARDRAIL_INTERVENED` without changing any text, the call is now rejected (unless all the files are images and it echoes them). In 1.32.x and earlier, the original file went through if the check also carried texts.
+- An RTF file is now sent to the guardrail with `application/rtf` as its `mime_type`, even if the backend declares `text/rtf` or another type. As `text/*`, a guardrail would check it as plain text and miss text that is encoded inside it. `manifold-guardrail file` rejects it by default, as a type it cannot transcribe.
 - No configuration change is needed and stored data is unchanged. **During a rolling update**, pods still on 1.32.x pass them unchecked as before. **Rolling back** restores the previous behavior.
 
 **HTML and SVG from `/media/download/{id}` are now downloaded instead of opened in the browser.** HTML returned by the upstream API used to open as a page on the gateway's origin, and its scripts ran. Images (PNG, JPEG, GIF, WebP, AVIF, and BMP), audio, video, PDF, and plain text are still displayed. The response body and `Content-Type` are unchanged, so programmatic downloads are not affected.
