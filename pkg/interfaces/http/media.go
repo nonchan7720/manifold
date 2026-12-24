@@ -27,6 +27,7 @@ func (m *MediaHandler) DownloadContent(w http.ResponseWriter, r *http.Request) {
 	ctx := trace.StartSpan(r.Context(), "MediaHandler/DownloadContent")
 	var err error
 	defer func() { trace.EndSpan(ctx, err) }()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	id := r.PathValue("id")
 	// id はストレージのキーにそのまま使う。保存先の外を指し得る値は受け付けない。
 	if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
@@ -65,7 +66,6 @@ func setMediaHeaders(h http.Header, id, contentType string) {
 		contentType = "application/octet-stream"
 	}
 	h.Set("Content-Type", contentType)
-	h.Set("X-Content-Type-Options", "nosniff")
 	if isInlineMediaType(contentType) {
 		return
 	}
