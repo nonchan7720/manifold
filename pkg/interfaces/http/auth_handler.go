@@ -1233,7 +1233,7 @@ func (h *AuthHandler) discoverOAuth2(
 		return nil, err
 	}
 	// Step 2/3: Protected Resource Metadata を取得して認可サーバーを特定
-	authorizationServers, err := h.discoverAuthorizationServers(ctx, srv.URL, wwwAuthenticate)
+	resourceMeta, err := h.discoverResourceMetadata(ctx, srv.URL, wwwAuthenticate)
 	if err != nil {
 		return nil, err
 	}
@@ -1244,7 +1244,7 @@ func (h *AuthHandler) discoverOAuth2(
 		method   config.ClientRegistration
 		lastErr  error
 	)
-	for _, server := range authorizationServers {
+	for _, server := range resourceMeta.AuthorizationServers {
 		meta, err := getAuthMetadata(ctx, server, h.httpClient)
 		if err != nil {
 			lastErr = err
@@ -1307,7 +1307,10 @@ func (h *AuthHandler) discoverOAuth2(
 		ClientSecret: clientSecret,
 		AuthURL:      authMeta.AuthorizationEndpoint,
 		TokenURL:     authMeta.TokenEndpoint,
-		Scopes:       authMeta.ScopesSupported,
+		Scopes: upstreamScopes(
+			challengeScopes(ctx, srv.Name, wwwAuthenticate),
+			resourceMeta.ScopesSupported, authMeta.ScopesSupported,
+		),
 	}
 
 	// キャッシュに保存。並行に検出した別のリクエストが先に記録していれば、その値を使う
@@ -1504,21 +1507,21 @@ func closeProbeSession(
 	_ = resp.Body.Close()
 }
 
-// discoverAuthorizationServers は Protected Resource Metadata を取得し、認可サーバー一覧を返す。
+// discoverResourceMetadata は、バックエンドの Protected Resource Metadata を取得する。
 //
 // WWW-Authenticate の resource_metadata から取得する場合、RFC 9728 §3.3 に従い
 // メタデータの resource はリクエスト先 URL (resourceURL) と一致しなければならない。
 // resource_metadata がない場合は RFC 9728 §3.1 に従い、パスを挿入した well-known URL、
 // ホスト直下の well-known URL の順に試す。この場合の resource の期待値は
 // well-known URL からの逆変換で求める。
-func (h *AuthHandler) discoverAuthorizationServers(
+func (h *AuthHandler) discoverResourceMetadata(
 	ctx context.Context,
 	resourceURL string,
 	wwwAuthenticate []string,
-) ([]string, error) {
+) (*oauthex.ProtectedResourceMetadata, error) {
 	resourceMetaURL, err := getResourceMetadata(wwwAuthenticate)
 	if err == nil {
-		return getAuthorizationServers(ctx, resourceMetaURL, resourceURL, h.httpClient)
+		return getProtectedResourceMetadata(ctx, resourceMetaURL, resourceURL, h.httpClient)
 	}
 	u, parseErr := url.Parse(resourceURL)
 	if parseErr != nil {
@@ -1532,14 +1535,14 @@ func (h *AuthHandler) discoverAuthorizationServers(
 	}
 	var lastErr error
 	for _, metaURL := range candidates {
-		servers, gErr := getAuthorizationServers(
+		meta, gErr := getProtectedResourceMetadata(
 			ctx,
 			metaURL,
 			resourceURLFromMetaURL(metaURL),
 			h.httpClient,
 		)
 		if gErr == nil {
-			return servers, nil
+			return meta, nil
 		}
 		lastErr = gErr
 	}
@@ -1578,12 +1581,64 @@ func resourceURLFromMetaURL(metaURL string) string {
 	return u.String()
 }
 
-func getAuthorizationServers(
+// upstreamScopes は、自動検出したバックエンドのログインで要求するスコープを決める。
+//
+// バックエンドが必要とするスコープ（challenged は 401 の WWW-Authenticate の scope。それと、Protected Resource Metadata の
+// scopes_supported）を使い、どちらも無いときだけ、認可サーバーの scopes_supported を使う。認可サーバーの
+// 一覧は、ほかの API や管理用のスコープも含むので、最初からそれを要求すると、必要以上に強いトークンを
+// 預かることになる。
+//
+// WWW-Authenticate の scope だけに絞らないのは、それが probe（initialize）に必要な分だけのことがあり、
+// 後から足りない分を要求し直す仕組みがこのゲートウェイに無いため。
+//
+// 認可サーバーが offline_access に対応していれば足す。これが無いとリフレッシュトークンを発行しない
+// 認可サーバーがあり、バックエンドの側の一覧には載らない（スコープはバックエンドのものではないため）。
+func upstreamScopes(challenged, resourceScopes, authServerScopes []string) []string {
+	const offlineAccess = "offline_access"
+	var scopes []string
+	add := func(candidates []string) {
+		for _, scope := range candidates {
+			if scope != "" && !slices.Contains(scopes, scope) {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	add(challenged)
+	add(resourceScopes)
+	if len(scopes) == 0 {
+		return authServerScopes
+	}
+	if slices.Contains(authServerScopes, offlineAccess) {
+		add([]string{offlineAccess})
+	}
+	return scopes
+}
+
+// challengeScopes は、WWW-Authenticate の Bearer の scope を返す。
+func challengeScopes(ctx context.Context, server string, wwwAuthenticate []string) []string {
+	challenges, err := oauthex.ParseWWWAuthenticate(wwwAuthenticate)
+	if err != nil {
+		// 認可サーバーの全スコープに戻ることがあるので、黙って進めない。err はヘッダーの値を含みうる。
+		slog.WarnContext(ctx, "could not parse the WWW-Authenticate header of the backend; "+
+			"ignoring its scope (set oauth2.scopes to choose the scopes to request)",
+			slog.String("server", server))
+		return nil
+	}
+	var scopes []string
+	for _, c := range challenges {
+		if c.Scheme == "bearer" {
+			scopes = append(scopes, strings.Fields(c.Params["scope"])...)
+		}
+	}
+	return scopes
+}
+
+func getProtectedResourceMetadata(
 	ctx context.Context,
 	resourceMetaURL, url string,
 	c *http.Client,
-) (_ []string, rErr error) {
-	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/getAuthorizationServers")
+) (_ *oauthex.ProtectedResourceMetadata, rErr error) {
+	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/getProtectedResourceMetadata")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	prm, err := oauthex.GetProtectedResourceMetadata(ctx, resourceMetaURL, url, c)
@@ -1593,7 +1648,7 @@ func getAuthorizationServers(
 	if len(prm.AuthorizationServers) == 0 {
 		return nil, fmt.Errorf("no authorization_servers in protected resource metadata")
 	}
-	return prm.AuthorizationServers, nil
+	return prm, nil
 }
 
 func getAuthMetadata(

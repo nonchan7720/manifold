@@ -380,3 +380,50 @@ func TestRegisterOpenAPI_GetTool_NotFound(t *testing.T) {
 	tool := findTool(t, r, "nonexistenttool")
 	require.Nil(t, tool)
 }
+
+// ツール名が重なる operation は、map の走査順ではなく、パスとメソッドの順で先のものを残す。
+func TestBuildCatalog_ToolNameCollision_IsDeterministic(t *testing.T) {
+	specs := map[string]string{
+		"openapi3": `{"openapi":"3.0.3","info":{"title":"t","version":"1"},
+			"servers":[{"url":"https://api.example.com"}],"paths":{
+			"/a":{"get":{"operationId":"getItem","responses":{"200":{"description":"ok"}}}},
+			"/b":{"delete":{"operationId":"getitem","responses":{"200":{"description":"ok"}}}}}}`,
+		"swagger2": `{"swagger":"2.0","info":{"title":"t","version":"1"},
+			"host":"api.example.com","paths":{
+			"/a":{"get":{"operationId":"getItem","responses":{"200":{"description":"ok"}}}},
+			"/b":{"delete":{"operationId":"getitem","responses":{"200":{"description":"ok"}}}}}}`,
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "spec.json")
+			require.NoError(t, os.WriteFile(path, []byte(spec), 0o600))
+			for range 30 {
+				r, err := RegisterOpenAPI(t.Context(), path, "", nil)
+				require.NoError(t, err)
+				defs := r.Definitions()
+				require.Len(t, defs, 1)
+				require.Equal(t, "GET", defs[0].Method)
+				require.Equal(t, []toolNameCollision{{
+					tool: "getitem", operationID: "getitem", kept: "GET /a", dropped: "DELETE /b",
+				}}, r.toolNameCollisions)
+			}
+
+			// 片方を除外すれば、もう片方が公開される。
+			r, err := RegisterOpenAPI(
+				t.Context(), path, "", nil, WithExcludeTools([]string{"getItem"}),
+			)
+			require.NoError(t, err)
+			defs := r.Definitions()
+			require.Len(t, defs, 1)
+			require.Equal(t, "DELETE", defs[0].Method)
+			require.Empty(t, r.toolNameCollisions)
+
+			// ツール名と同じものを書くと、両方が除外される（docs/openapi.md に書いている）。
+			r, err = RegisterOpenAPI(
+				t.Context(), path, "", nil, WithExcludeTools([]string{"getitem"}),
+			)
+			require.NoError(t, err)
+			require.Empty(t, r.Definitions())
+		})
+	}
+}

@@ -387,10 +387,49 @@ func (r *URLRedactor) hideQuery(query string, hosts map[string]bool, depth int) 
 	// 伏せる。
 	for _, secret := range r.queries {
 		if hosts[secret.host] {
-			query = strings.ReplaceAll(query, secret.value, redactedValue)
+			query = hideWholeQuery(query, secret.value)
 		}
 	}
 	return "?" + query
+}
+
+// afterSeparator は、文字列の終わりが、ひと続きの引数の途中ではないことに一致する。エスケープされた区切り
+// （"\u0026"、"%26"）は英数字で終わるので、別に見る。
+var afterSeparator = regexp.MustCompile(`(?:^|[^0-9A-Za-z_-]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})$`)
+
+// hideWholeQuery は、query に含まれる、設定の表記のままのクエリ secret を伏せる。短いもの（"v=1" など）は
+// ほかの引数の一部（"rev=12"）にも当たるので、英数字が前後に続くものは残す。
+func hideWholeQuery(query, secret string) string {
+	if len(secret) > maxPlainSegmentLen {
+		return strings.ReplaceAll(query, secret, redactedValue)
+	}
+	const maxSeparatorLen = len(`\u0026`)
+	var out strings.Builder
+	written := 0
+	for from := 0; ; {
+		i := strings.Index(query[from:], secret)
+		if i < 0 {
+			break
+		}
+		start := from + i
+		end := start + len(secret)
+		if !afterSeparator.MatchString(query[max(0, start-maxSeparatorLen):start]) ||
+			endsWithinWord(query[end:]) {
+			from = start + 1
+			continue
+		}
+		out.WriteString(query[written:start])
+		out.WriteString(redactedValue)
+		written, from = end, end
+	}
+	out.WriteString(query[written:])
+	return out.String()
+}
+
+// endsWithinWord は、rest の直前が、ASCII の英数字の並びの途中かを返す。日本語の文章はすぐ後ろに続くことが
+// あるので、endsWord と違い、英数字だけを見る。
+func endsWithinWord(rest string) bool {
+	return rest != "" && rest[0] < utf8.RuneSelf && !endsWord(rest[:1])
 }
 
 func (r *URLRedactor) hideParam(param string, hosts map[string]bool, depth int) string {
