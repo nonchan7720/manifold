@@ -129,7 +129,7 @@ allow if {
 | `timeouts.read` | duration | 本文を含むリクエスト全体の読み取り上限（デフォルト: 無制限）。MCP の Streamable HTTP / SSE や edge の WebSocket は長時間接続なので、通常は未設定のままにする |
 | `timeouts.write` | duration | レスポンス書き込みの上限（デフォルト: 無制限）。`timeouts.read` と同じ理由で通常は未設定 |
 | `maxRequestBodySize` | int | `/mcp/{server_name}` のリクエスト本文の上限（バイト）。超えると `413`（デフォルト: `0` = 無制限）。base64 のファイル内容をツール引数で渡す場合はこの本文に含まれるため、利用するなら `fileFetch.maxSize` × 4/3（base64 のオーバーヘッド）に余裕を足した値以上にする
-| `allowedOrigins` | []string | [呼び出し元を確かめないサーバー](authentication_ja.md#web-ページからの要求)の `/mcp/{server_name}` を呼んでよい Web ページの Origin（例: `https://chat.example.com`）。`"*"` ですべて許可する（デフォルト: 空 = Web ページからの要求を `403` で拒否） |
+| `allowedOrigins` | []string | [呼び出し元を確かめないサーバー](authentication_ja.md#web-ページからの要求)の `/mcp/{server_name}` を呼んでよい Web ページの Origin（例: `https://chat.example.com`）。アプリの独自スキーム（`tauri://localhost` など）も指定できる。`"*"` ですべて許可する（デフォルト: 空 = Web ページからの要求を `403` で拒否） |
 
 ## `mcpServers.<name>`
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -120,22 +121,33 @@ func (h *BedrockHandler) apply(ctx context.Context, req bedrockRequest) (apiResp
 		source = types.GuardrailContentSourceOutput
 	}
 
+	// 拒否は、失敗（502）より優先して返す。失敗として返すと、障害のときは通す設定の呼び出し側で、
+	// 拒否するはずのものが通る。拒否と決まったら残りを打ち切り、1 件が失敗したら、始まっている
+	// ものは待つが、残りは送らない。
 	results := make([]bedrockTextResult, len(req.Texts))
-	eg, egCtx := errgroup.WithContext(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var failed atomic.Bool
+	var eg errgroup.Group
 	eg.SetLimit(bedrockApplyConcurrency)
 	for i, text := range req.Texts {
 		eg.Go(func() error {
-			res, err := h.applyText(egCtx, source, text)
+			if failed.Load() || ctx.Err() != nil {
+				return ctx.Err()
+			}
+			res, err := h.applyText(ctx, source, text)
 			if err != nil {
+				failed.Store(true)
 				return fmt.Errorf("texts[%d]: %w", i, err)
 			}
 			results[i] = res
+			if res.blocked {
+				cancel()
+			}
 			return nil
 		})
 	}
-	if err := eg.Wait(); err != nil {
-		return apiResponse{}, err
-	}
+	err := eg.Wait()
 
 	out := apiResponse{Action: ActionNone}
 	texts := make([]string, len(req.Texts))
@@ -152,6 +164,9 @@ func (h *BedrockHandler) apply(ctx context.Context, req bedrockRequest) (apiResp
 			out.Action = ActionIntervened
 			texts[i] = res.text
 		}
+	}
+	if err != nil {
+		return apiResponse{}, err
 	}
 	if out.Action == ActionIntervened {
 		out.Texts = texts
