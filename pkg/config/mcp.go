@@ -253,7 +253,8 @@ func validateLocalSpecBaseURL(spec string) error {
 		(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (servers[%d].url is %q)", errSpecBaseURLUnresolved, i, serverURL)
+	// URL には資格情報が書かれうるので、値は出さない。
+	return fmt.Errorf("%w (servers[%d].url is not absolute)", errSpecBaseURLUnresolved, i)
 }
 
 // validateDerivableBaseURL checks that an omitted baseURL can be derived from
@@ -501,14 +502,15 @@ func (s Server) validateGoogleServiceAccount(any) error {
 	}
 	// アクセストークンは平文の http では送らない（loopback を除く）。
 	// baseURL を spec から導出する場合はここでは分からないため、実行時にも確認する。
-	for _, raw := range []string{s.BaseURL, s.URL} {
-		u, err := url.Parse(raw)
-		if raw == "" || err != nil {
+	for _, field := range []struct{ name, url string }{{"baseURL", s.BaseURL}, {"url", s.URL}} {
+		u, err := url.Parse(field.url)
+		if field.url == "" || err != nil {
 			continue
 		}
 		if u.Scheme == "http" && !IsLoopbackHost(u.Hostname()) {
+			// URL には資格情報が書かれうるので、値は出さない。
 			return fmt.Errorf(
-				"requires an https URL (got %q); the access token is not sent over plain http", raw,
+				"requires an https %s; the access token is not sent over plain http", field.name,
 			)
 		}
 	}

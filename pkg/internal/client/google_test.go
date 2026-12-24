@@ -132,6 +132,29 @@ func TestGoogleRoundTripper_TokenErrorFailsRequest(t *testing.T) {
 	require.False(t, backendCalled.Load(), "backend must not be called without a token")
 }
 
+// トークンの取得先が別のホストへリダイレクトしても、署名済みのアサーションを送らない。
+func TestGoogleTokenSource_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	t.Setenv("TEST", "true")
+
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		leaked.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"x","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(other.Close)
+	tokenSrv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(tokenSrv.Close)
+	_, saJSON := fakeServiceAccount(t, tokenSrv.URL)
+
+	_, err := NewGoogleTokenSource(&config.GoogleServiceAccount{
+		CredentialsJSON: saJSON,
+		Scopes:          []string{testGoogleScope},
+	}).Token()
+	require.Error(t, err)
+	require.False(t, leaked.Load())
+}
+
 func TestGoogleTokenSource_InvalidCredentials(t *testing.T) {
 	source := NewGoogleTokenSource(&config.GoogleServiceAccount{
 		CredentialsJSON: "{",
