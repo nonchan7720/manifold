@@ -16,7 +16,7 @@ guardrail:
   mode: [pre_call, post_call] # デフォルトはこの2つ。resource_read は明示したときだけ
   files:                      # 省略可。結果に含まれるファイルも検査する
     enabled: true             # デフォルト false（ファイルは検査せずに通す）
-    maxBytes: 8388608         # 1回の呼び出しで送るファイルの合計の上限（デフォルト 8MiB）
+    maxBytes: 104857600       # 1回の呼び出しで送るファイルの合計の上限（デフォルト 100MiB）
 ```
 
 ## 検査の流れ
@@ -49,6 +49,8 @@ Manifold は `{"texts": [...], "input_type": "request" | "response", ...}` を P
 
 テキストは1件ずつ `ApplyGuardrail` に送るので（`input_type: request` は source `INPUT`、`response` は `OUTPUT`）、応答の `texts` はリクエストと 1 対 1 で対応します。機密情報フィルタが `ANONYMIZE` したテキストはマスキングして返し（`GUARDRAIL_INTERVENED`）、いずれかのポリシーが `BLOCKED` した場合（または Bedrock が書き換え後のテキストを返さずに介入した場合）は、リクエスト全体を Bedrock の `actionReason` 付きで `BLOCKED` にします。Bedrock のエラーは `502` を返し、ゲートウェイは `guardrail check failed` として扱います。`GET /healthz` はプローブ用に `200` を返します。
 
+受け付けるリクエストは 1 件 160MiB までです（`--max-request-bytes`。超えると `413`）。ファイルは検査しなくても本文に含まれるので、`files.maxBytes` を上げるときは、その 4/3 倍より大きくしてください。
+
 このサイドカーが検査するのは `texts` だけです。`images` と `files` はまだ見ないので、`files.enabled` を `true` にしても、サイドカー経由ではファイルは検査されずに通ります。ファイルを検査するには、手前に[ファイル用ガードレール](#ファイル用ガードレールmanifold-guardrail-file)を置いてください。
 
 ## ファイル用ガードレール（`manifold-guardrail file`）
@@ -69,6 +71,8 @@ guardrail:
     enabled: true
 ```
 
+50MB を超えるようなファイルを検査するときは、書き起こしのサービスの上限（Bedrock は 1 件 4.5MB など）やタイムアウトも合わせて見直してください。[大きいファイルを検査する](../guardrails/README_ja.md#大きいファイルを検査する)にまとめています。
+
 `manifold-guardrail` は Manifold 本体とは別の Go モジュール（[`guardrails/`](../guardrails)）で、別のバイナリ・別のイメージです。LLM や OCR の SDK の依存を本体に持ち込まないために分けており、バージョンも本体とは独立しています（現在は実験的。バージョンは 1.x ですが、安定版ではありません）。LiteLLM のガードレールとしても単体で使えます。書き起こしの方法、フラグ、注意点は [`guardrails/README_ja.md`](../guardrails/README_ja.md) を参照してください。
 
 ## 設定リファレンス
@@ -81,4 +85,4 @@ guardrail:
 | `timeout` | duration          | ガードレールの1回の呼び出しのタイムアウト（デフォルト `5s`） |
 | `mode`    | []string          | `pre_call`・`post_call`・`resource_read` の組み合わせ（デフォルト: `pre_call` と `post_call`） |
 | `files.enabled`  | bool       | 検査する結果に含まれるファイル（画像・音声・リソースの blob・`storage` に保存したファイル）もガードレールへ送る（デフォルト: `false`） |
-| `files.maxBytes` | int        | 1回の呼び出しで送るファイルの合計バイト数の上限。超えた呼び出しは拒否する（デフォルト: `8388608`） |
+| `files.maxBytes` | int        | 1回の呼び出しで送るファイルの合計バイト数の上限。超えた呼び出しは拒否する（デフォルト: `104857600`（100MiB）） |
