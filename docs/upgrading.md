@@ -147,6 +147,13 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - These files are no longer sent as text (a base64 string), so what checks them changes. If you connect directly to a guardrail that does not read files, such as `manifold guardrail bedrock`, they pass unchecked: put the [file guardrail](guardrails.md#file-guardrail-manifold-guardrail-file) in front of it. `manifold-guardrail file` has the transcribed text checked as input (`request`) by default. To apply your output-side (`response`) policies, set `--extracted-input-type response`; the input-side policies then no longer apply to the content of files.
 - No config file or persisted data change. **Rolling update**: only the behavior per pod differs. **Rolling back** returns to the old behavior.
 
+**The path of a URL written in the configuration is now masked in traces and logs.** In 1.32.x and earlier, a backend URL with an API key in its path, such as `https://host/s/<key>/mcp`, was left as is in traces and in the logs of some errors.
+
+- Path segments of five or more characters in a configured URL become `REDACTED` (see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs)). If you search or aggregate traces by the path in `url.full`, update the conditions.
+- Traces and logs already stored are not changed. If you used a URL with a key in its path, consider reissuing the key.
+- Logs written during startup after telemetry is initialized (fetching a spec, for example) now go to standard output as JSON, like the logs after startup, and to OTLP as well if `telemetry` exports logs. They used to go to standard error as text. Logs written before that point (the warning that `gateway.encryptKey` is not set, for example) are unchanged.
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
+
 ## Upgrading from 1.32.0 or earlier
 
 **OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.0 and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
