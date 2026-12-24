@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,16 +18,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMain は、環境変数があるときだけ、テストの代わりにコマンド本体として動く。
-func TestMain(m *testing.M) {
-	if os.Getenv("MANIFOLD_GUARDRAIL_TEST_MAIN") != "" {
+// 1 回目のシグナルでは処理中の検査を待ち、2 回目ではすぐに終了する。
+func TestMainExitCode_SecondSignalStopsWaiting(t *testing.T) {
+	// 自分自身を子プロセスとして起動する。子は、環境変数で渡した引数でコマンド本体を動かす。
+	const argsEnv = "MANIFOLD_GUARDRAIL_TEST_ARGS"
+	if args := os.Getenv(argsEnv); args != "" {
+		os.Args = append(os.Args[:1], strings.Split(args, " ")...)
 		os.Exit(mainExitCode())
 	}
-	os.Exit(m.Run())
-}
 
-// 1 回目のシグナルでは処理中の検査を待ち、2 回目ではすぐに終了する。
-func TestMain_SecondSignalStopsWaiting(t *testing.T) {
 	checking := make(chan struct{})
 	release := make(chan struct{})
 	downstream := httptest.NewServer(http.HandlerFunc(
@@ -46,9 +44,10 @@ func TestMain_SecondSignalStopsWaiting(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "file", "--host", "127.0.0.1",
-		"--port", strconv.Itoa(port), "--downstream-url", downstream.URL)
-	cmd.Env = append(os.Environ(), "MANIFOLD_GUARDRAIL_TEST_MAIN=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run", "^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), fmt.Sprintf(
+		"%s=file --host 127.0.0.1 --port %d --downstream-url %s", argsEnv, port, downstream.URL,
+	))
 	stderr, err := cmd.StderrPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
