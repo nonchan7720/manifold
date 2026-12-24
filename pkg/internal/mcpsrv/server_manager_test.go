@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,6 +80,66 @@ func TestGenerateContent_OtherBinary_NoopUploader_IsText(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: tt.want}}, contents)
+		})
+	}
+}
+
+// base64 として読める中身も、そのまま渡す。型も、返す中身から判定する。
+func TestGenerateContent_Base64LookingBody_NoopUploader(t *testing.T) {
+	contents, err := generateContent(
+		t.Context(), "audio/L16;rate=8000", []byte("QUJD"), storage.NewNoopUploader(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, []byte("QUJD"), contents[0].(*mcp.AudioContent).Data)
+
+	png := base64.URLEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n...."))
+	contents, err = generateContent(
+		t.Context(), "application/octet-stream", []byte(png), storage.NewNoopUploader(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, png, contents[0].(*mcp.TextContent).Text)
+}
+
+// テキストで返すもののうち、テキストとして検査しても中身が分からないものは、ファイルとして記録する。
+// base64 にしたときだけ、そのテキストを検査から外す。
+func TestGenerateContent_TextForm_RecordsFile(t *testing.T) {
+	utf16 := "\xff\xfeh\x00i\x00"
+	for _, tc := range []struct {
+		name, contentType, body string
+		encoded                 bool
+		wantType                string // 空なら記録しない
+	}{
+		{name: "pdf", contentType: "application/pdf", body: "%PDF-1.7\n\xff",
+			encoded: true, wantType: "application/pdf"},
+		{name: "ascii pdf", contentType: "application/pdf", body: "%PDF-1.7\n",
+			wantType: "application/pdf"},
+		{name: "rtf", contentType: "application/rtf", body: `{\rtf1 \'68\'69}`,
+			wantType: "application/rtf"},
+		{name: "csv", contentType: "application/csv; charset=utf-8", body: "a,b\n"},
+		{name: "detected text that is not utf-8", contentType: "application/octet-stream",
+			body: utf16, encoded: true, wantType: "text/plain"},
+		{name: "detected text", contentType: "application/octet-stream", body: "hello, world"},
+		{name: "ndjson", contentType: "application/x-ndjson", body: "{}\n{}\n"},
+		{name: "base64-looking ndjson", contentType: "application/x-ndjson", body: "null\n"},
+		{name: "empty", contentType: "application/pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withUploadedFiles(t.Context())
+			contents, err := generateContent(
+				ctx, tc.contentType, []byte(tc.body), storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			want := tc.body
+			if tc.encoded {
+				want = base64.URLEncoding.EncodeToString([]byte(tc.body))
+			}
+			require.Equal(t, want, contents[0].(*mcp.TextContent).Text)
+			require.Equal(t, tc.encoded, isEncodedFile(ctx, want))
+			var files []guardrail.File
+			if tc.wantType != "" {
+				files = []guardrail.File{{MIMEType: tc.wantType, Data: []byte(tc.body)}}
+			}
+			require.Equal(t, files, uploadedFilesFrom(ctx))
 		})
 	}
 }
@@ -202,7 +264,12 @@ func TestGenerateContent_XMLSuffixRouting(t *testing.T) {
 			},
 		}
 
-		contents, err := generateContent(context.Background(), "image/svg+xml", data, mediaService)
+		contents, err := generateContent(
+			context.Background(),
+			"image/svg+xml",
+			data,
+			mediaService,
+		)
 		require.NoError(t, err)
 		require.Len(t, contents, 1)
 
