@@ -234,17 +234,9 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 		}
 	}
 
-	results, err := h.extractAll(ctx, files)
-	// 拒否すると決まったファイルが 1 件でもあれば、ほかのファイルの失敗より優先する。失敗（502）と
-	// して返すと、障害のときは通す設定の呼び出し側で、拒否するはずのファイルが通る。
-	for _, res := range results {
-		if res.blocked != "" {
-			return apiResponse{Action: actionBlocked, BlockedReason: res.blocked}, nil
-		}
-	}
-	if err != nil {
-		return apiResponse{}, err
-	}
+	// 拒否は、失敗（502）より優先して返す。失敗として返すと、障害のときは通す設定の呼び出し側で、
+	// 拒否するはずのものが通る。だから、起こせないファイルがあっても、残りの検査は続ける。
+	results, extractErr := h.extractAll(ctx, files)
 	fileTexts, blocked, err := h.checkOnlyTexts(req, texts, results)
 	if err != nil {
 		return apiResponse{}, err
@@ -253,37 +245,46 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 		return apiResponse{Action: actionBlocked, BlockedReason: blocked}, nil
 	}
 
-	// 元のリクエストと、ファイルから起こしたテキストを、並行して下流へ送る。
+	// 元のリクエストと、ファイルから起こしたテキストを、並行して下流へ送る。片方が失敗しても
+	// もう片方の判定を待ち、拒否と決まったら、もう片方を待たずに返す。
 	var original, fromFiles apiResponse
 	original.Action, fromFiles.Action = actionNone, actionNone
-	// 片方が失敗しても、もう片方の判定を待つ。拒否は、失敗より優先して返す。
+	sendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var eg errgroup.Group
 	// テキストが無くても、ツール呼び出しやメッセージがあれば下流はそれを検査するので送る。
 	if len(texts) > 0 || hasItems(req[keyToolCalls]) || hasItems(req[keyStructuredMessages]) {
 		eg.Go(func() (err error) {
-			original, err = h.cfg.Downstream.Apply(ctx, originalRequest(req), len(texts))
+			original, err = h.cfg.Downstream.Apply(sendCtx, originalRequest(req), len(texts))
+			if original.Action == actionBlocked {
+				cancel()
+			}
 			return err
 		})
 	}
 	if len(fileTexts) > 0 {
 		eg.Go(func() (err error) {
 			body := extractedRequest(req, fileTexts, h.cfg.ExtractedInputType)
-			fromFiles, err = h.cfg.Downstream.Apply(ctx, body, len(fileTexts))
+			fromFiles, err = h.cfg.Downstream.Apply(sendCtx, body, len(fileTexts))
+			if fromFiles.Action == actionIntervened && !h.cfg.AllowIntervened {
+				fromFiles = apiResponse{
+					Action:        actionBlocked,
+					BlockedReason: "the guardrail would rewrite the content of a file, which cannot be rewritten",
+				}
+			}
+			if fromFiles.Action == actionBlocked {
+				cancel()
+			}
 			return err
 		})
 	}
-	err = eg.Wait()
+	err = errors.Join(extractErr, eg.Wait())
 
 	switch {
 	case original.Action == actionBlocked:
 		return original, nil
 	case fromFiles.Action == actionBlocked:
 		return apiResponse{Action: actionBlocked, BlockedReason: fromFiles.BlockedReason}, nil
-	case fromFiles.Action == actionIntervened && !h.cfg.AllowIntervened:
-		return apiResponse{
-			Action:        actionBlocked,
-			BlockedReason: "the guardrail would rewrite the content of a file, which cannot be rewritten",
-		}, nil
 	case err != nil:
 		return apiResponse{}, err
 	}
@@ -335,25 +336,43 @@ func (h *Handler) checkOnlyTexts(
 	return pieces, "", nil
 }
 
-// extractAll は files を並行してテキストに起こす。結果は files と同じ順序。1 件が失敗しても
-// 残りを続け、得られた結果をエラーと一緒に返す（失敗したものは空）。
+// extractAll は files を並行してテキストに起こす。結果は files と同じ順序。失敗したときも、
+// 得られた結果をエラーと一緒に返す（失敗したものは空）。
+//
+// 拒否すると決まったら、残りを打ち切る。1 件が失敗したら、始まっているものは待つが、残りは取得も
+// 書き起こしもせず、手元で分かること（種類や大きさでの拒否）だけを確かめる。障害のときに、
+// 1 件ずつ制限時間まで待たないため。
 func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracted, error) {
 	results := make([]extracted, len(files))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped, stop := context.WithCancel(ctx)
+	defer stop()
 	var eg errgroup.Group
 	eg.SetLimit(h.cfg.Concurrency)
 	for i, f := range files {
 		eg.Go(func() (rErr error) {
-			// Extractor は外部から来たファイルを扱うので、panic でプロセスを落とさない。
 			defer func() {
+				// Extractor は外部から来たファイルを扱うので、panic でプロセスを落とさない。
 				if r := recover(); r != nil {
 					rErr = fmt.Errorf("files[%d]: extractor panicked: %v", i, r)
 				}
+				if rErr != nil {
+					stop()
+				}
 			}()
-			res, err := h.extractOne(ctx, f)
+			fileCtx := ctx
+			if stopped.Err() != nil {
+				fileCtx = stopped
+			}
+			res, err := h.extractOne(fileCtx, f)
 			if err != nil {
 				return fmt.Errorf("files[%d] (%s): %w", i, f.MIMEType, err)
 			}
 			results[i] = res
+			if res.blocked != "" {
+				cancel()
+			}
 			return nil
 		})
 	}
@@ -362,6 +381,9 @@ func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracte
 
 func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, error) {
 	if in.remoteURL != "" {
+		if err := ctx.Err(); err != nil {
+			return extracted{}, err
+		}
 		fetched, allowed, err := h.cfg.Fetcher.Fetch(ctx, in.remoteURL)
 		switch {
 		case errors.Is(err, errFetchTooLarge):
@@ -408,6 +430,9 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 		}, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return extracted{}, err
+	}
 	if h.cfg.ExtractTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, h.cfg.ExtractTimeout)
