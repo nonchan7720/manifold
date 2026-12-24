@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -689,10 +690,13 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			// 結果には base64 のテキストとしてしか現れず、それを見てもファイルの中身は検査できない。
-			recordUploadedFile(ctx, func() guardrail.File {
-				return guardrail.File{MIMEType: contentType, Data: storage.StoredContent(data)}
-			})
+			// base64 のテキストとしてしか現れないファイルは、結果を見ても中身を検査できない。
+			// 読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
+			if raw := storage.StoredContent(data); !bytes.Equal(raw, data) {
+				recordUploadedFile(ctx, func() guardrail.File {
+					return guardrail.File{MIMEType: contentType, Data: raw}
+				})
+			}
 			return []mcp.Content{&mcp.TextContent{Text: string(data)}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)

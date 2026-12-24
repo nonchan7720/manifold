@@ -81,6 +81,14 @@ func TestGenerateContent_BinaryDocument_NoopUploader_RecordsFile(t *testing.T) {
 	require.IsType(t, &mcp.TextContent{}, contents[0])
 	require.Equal(t,
 		[]guardrail.File{{MIMEType: "application/pdf", Data: raw}}, uploadedFilesFrom(ctx))
+
+	// 読めるテキストのまま返すものと、空の応答は記録しない。
+	for contentType, body := range map[string]string{"application/x-ndjson": "{}\n{}\n", "": ""} {
+		ctx := withUploadedFiles(t.Context())
+		_, err := generateContent(ctx, contentType, []byte(body), storage.NewNoopUploader())
+		require.NoError(t, err)
+		require.Empty(t, uploadedFilesFrom(ctx))
+	}
 }
 
 func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
