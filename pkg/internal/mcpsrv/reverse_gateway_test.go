@@ -434,6 +434,58 @@ func TestReverseGateway_HandleAppUp_MultipleIdentityKeys_BindsEachKey(t *testing
 	}
 }
 
+// 2 つの identityKey を持つタブが、片方を別のブラウザのタブに取られても、残りからは使い続けられる。
+func TestReverseGateway_HandleAppUp_PartlyDisplacedTab_KeepsServingOtherKeys(t *testing.T) {
+	gateway, registry := newTestReverseGatewayWithRegistry(
+		t, staticReverseServers(), staticEdgeConfig(),
+	)
+	const origin = "https://app1.example.com"
+	pageA := connectFakeTabMultiKey(
+		t, gateway, []domainedge.IdentityKey{"oauth:u", "saml:u"},
+		domainedge.Binding{Origin: origin, AppSession: "tab-a", ConnID: "conn-a"},
+	)
+	handleA, ok := registry.Resolve(t.Context(), "saml:u", origin)
+	require.True(t, ok)
+	connectFakeTab(t, gateway, domainedge.Binding{
+		IdentityKey: "oauth:u", Origin: origin, AppSession: "tab-b", ConnID: "conn-b",
+	})
+	handleB, ok := registry.Resolve(t.Context(), "oauth:u", origin)
+	require.True(t, ok)
+	require.False(t, handleA == handleB) //nolint:testifylint // NotEqual は中身まで比べ、通信中のセッションと競合する
+
+	toolNames := func(key domainedge.IdentityKey) []string {
+		srv, err := gateway.ResolveServer(domainedge.WithIdentityKey(t.Context(), key), "app1")
+		require.NoError(t, err)
+		result, err := connectSession(t, srv).ListTools(t.Context(), nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(result.Tools))
+		for _, tool := range result.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+	// A のツールの変更は、A がまだ持っている identityKey の一覧にだけ反映する。
+	pageA.AddTool(
+		&mcp.Tool{Name: "only_in_a", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+	require.Eventually(t, func() bool {
+		return slices.Contains(toolNames("saml:u"), "only_in_a")
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NotContains(t, toolNames("oauth:u"), "only_in_a")
+
+	// 残りの identityKey も取られたら、A のセッションは閉じる。
+	connectFakeTab(t, gateway, domainedge.Binding{
+		IdentityKey: "saml:u", Origin: origin, AppSession: "tab-c", ConnID: "conn-c",
+	})
+	require.Eventually(t, func() bool {
+		_, err := handleA.(*mcp.ClientSession).ListTools(t.Context(), nil)
+		return err != nil
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestReverseGateway_HandleAppDown_MultipleIdentityKeys_UnbindsAllKeys(t *testing.T) {
 	gateway, registry := newTestReverseGatewayWithRegistry(
 		t,

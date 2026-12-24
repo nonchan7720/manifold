@@ -55,6 +55,28 @@ func TestInMemoryRegistry_Bind_LastWriterWins(t *testing.T) {
 	require.Equal(t, "handle-2", handle)
 }
 
+func TestInMemoryRegistry_Bind_ReturnsPreviousOnlyWhenUnused(t *testing.T) {
+	r := NewInMemoryRegistry()
+	bind := func(key edge.IdentityKey, handle string) (any, bool) {
+		return r.Bind(t.Context(), edge.Binding{
+			IdentityKey: key,
+			Origin:      "https://app1.example.com",
+			AppSession:  handle,
+			ConnID:      handle,
+		}, handle)
+	}
+	bind("oauth:u", "tab-a")
+	bind("saml:u", "tab-a")
+
+	_, ok := bind("oauth:u", "tab-b")
+	require.False(t, ok, "tab-a is still bound under saml:u")
+	previous, ok := bind("saml:u", "tab-b")
+	require.True(t, ok)
+	require.Equal(t, "tab-a", previous)
+	_, ok = bind("saml:u", "tab-b")
+	require.False(t, ok, "rebinding the same handle must not tear it down")
+}
+
 func TestInMemoryRegistry_Bind_DoesNotAffectOtherOrigins(t *testing.T) {
 	r := NewInMemoryRegistry()
 	r.Bind(t.Context(), edge.Binding{
