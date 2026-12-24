@@ -79,6 +79,7 @@ type fileOptions struct {
 	maxOutputTokens    int
 	extractTimeout     time.Duration
 	concurrency        int
+	maxRequestBytes    int64
 	maxFileBytes       int
 	allowUnsupported   bool
 	allowIntervened    bool
@@ -143,6 +144,9 @@ func parseFileFlags(args []string) (fileOptions, error) {
 	fs.DurationVar(&opts.extractTimeout, "extract-timeout", 2*time.Minute,
 		"timeout of one transcription")
 	fs.IntVar(&opts.concurrency, "concurrency", 4, "files of one request transcribed in parallel")
+	fs.Int64Var(&opts.maxRequestBytes, "max-request-bytes", fileguard.DefaultMaxRequestBytes,
+		"size limit of a request body; files are sent as base64, so it must be larger than "+
+			"4/3 of the caller's limit on files (guardrail.files.maxBytes of Manifold)")
 	fs.IntVar(&opts.maxFileBytes, "max-file-bytes", 0,
 		"size limit of one file; larger files are blocked (0: no limit)")
 	fs.BoolVar(&opts.allowUnsupported, "allow-unsupported-files", false,
@@ -278,6 +282,9 @@ func (o fileOptions) validateLimits() error {
 	}
 	if o.fetchTimeout <= 0 {
 		return errors.New("--fetch-timeout must be positive")
+	}
+	if o.maxRequestBytes <= 0 {
+		return errors.New("--max-request-bytes must be positive")
 	}
 	if o.concurrency <= 0 {
 		return errors.New("--concurrency must be positive")
@@ -472,6 +479,7 @@ func runFile(ctx context.Context, args []string) error {
 		),
 		ExtractTimeout:     opts.extractTimeout,
 		Concurrency:        opts.concurrency,
+		MaxRequestBytes:    opts.maxRequestBytes,
 		MaxFileBytes:       opts.maxFileBytes,
 		AllowUnsupported:   opts.allowUnsupported,
 		AllowIntervened:    opts.allowIntervened,
