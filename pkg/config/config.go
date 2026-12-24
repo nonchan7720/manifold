@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -168,6 +169,18 @@ type Gateway struct {
 	// protected resource metadata・401 の resource_metadata は、リクエストの Host /
 	// X-Forwarded-Proto ではなくこの値から作る。未指定なら従来どおりリクエストから作る。
 	PublicURL string `mapstructure:"publicURL"`
+
+	// AllowedOrigins は、呼び出し元を確かめないサーバーの /mcp/{server} を呼んでよい
+	// Web ページの Origin。"*" はすべて許可する。
+	AllowedOrigins []string `mapstructure:"allowedOrigins"`
+}
+
+// anyOrigin は AllowedOrigins で、すべての Origin を許可する値。
+const anyOrigin = "*"
+
+// AllowsOrigin は origin が AllowedOrigins に含まれるかを返す。
+func (c Gateway) AllowsOrigin(origin string) bool {
+	return slices.Contains(c.AllowedOrigins, anyOrigin) || containsOrigin(c.AllowedOrigins, origin)
 }
 
 // PublicBaseURL は PublicURL から末尾の "/" を除いた値を返す。未指定なら空文字。
@@ -245,6 +258,11 @@ func (c Gateway) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&c.Timeouts),
 		validation.Field(&c.MaxRequestBodySize, validation.Min(int64(0))),
 		validation.Field(&c.PublicURL, validation.By(validatePublicURL)),
+		validation.Field(&c.AllowedOrigins, validation.By(func(any) error {
+			return validateOrigins(slices.DeleteFunc(
+				slices.Clone(c.AllowedOrigins), func(o string) bool { return o == anyOrigin },
+			))
+		})),
 	)
 }
 

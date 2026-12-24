@@ -671,6 +671,37 @@ func (s *Server) HasNonOAuth2BackendAuth() bool {
 		s.ForwardCallerToken || s.HasStaticAuthorizationHeader()
 }
 
+// AcceptsUnverifiedCaller は、有効なトークンを持たない呼び出し元でも、運用者の資格情報や権限で
+// 上流を使えるかを返す。/mcp/{server} は Bearer トークンがあることしか確かめないので、トークンを
+// ゲートウェイで検証せず（auth.jwt）、上流へも渡さないサーバーでは、呼び出し元を誰も確かめない。
+//
+// OpenAPI モードは、ほかの設定が無ければ呼び出し元のトークンを上流へ渡すが、headers に固定の
+// API キーがあると、上流がそれだけで受け付け得るので真を返す。認証を求めない上流も同じだが、
+// トークンを検証する上流と設定からは見分けられないので、偽を返す（docs/authentication_ja.md）。
+// oauth2 は実行時に後付けされうるので、結果は呼び出し時点の値を反映する。
+func (s *Server) AcceptsUnverifiedCaller() bool {
+	if s.Auth != nil && s.Auth.JWT != nil {
+		return false
+	}
+	// stdio のバックエンドは、oauth2 などを設定しても呼び出し元のトークンを受け取らない。
+	if s.IsMCPBackend() && s.Transport == MCPTransportStdio {
+		return true
+	}
+	// ぶら下げたエージェントは、サーバー自身とは別の資格情報で呼ぶ。
+	for _, agent := range s.Agents {
+		if agent.OAuth2 == nil && agent.TokenExchange == nil {
+			return true
+		}
+	}
+	if s.ForwardCallerToken || s.TokenExchange != nil || s.EffectiveOAuth2() != nil {
+		return false
+	}
+	if s.IsOpenAPI() {
+		return s.AuthValue != nil || s.GoogleServiceAccount != nil || len(s.ExtraHeaders) > 0
+	}
+	return true
+}
+
 // HasStaticAuthorizationHeader は headers に Authorization が設定されているかを返す。
 // 設定ローダーはキーを小文字にするため、大文字小文字を無視して照合する。空の値は設定と
 // みなさない（HasAuthorizationCredentials）。

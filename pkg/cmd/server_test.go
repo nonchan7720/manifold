@@ -274,7 +274,7 @@ func newTestMCPAuthMux(
 			"server_name",
 			"",
 		)(
-			next,
+			webOriginMiddleware(servers, config.Gateway{Edge: edgeCfg}, nil, "server_name")(next),
 		),
 	)
 	srv := httptest.NewServer(mux)
