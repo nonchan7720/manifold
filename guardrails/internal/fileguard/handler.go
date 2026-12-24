@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -265,7 +267,7 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 	if len(fileTexts) > 0 {
 		eg.Go(func() (err error) {
 			body := extractedRequest(req, fileTexts, h.cfg.ExtractedInputType)
-			fromFiles, err = h.cfg.Downstream.Apply(sendCtx, body, len(fileTexts))
+			fromFiles, err = h.cfg.Downstream.Apply(sendCtx, body, anyTexts)
 			if fromFiles.Action == actionIntervened && !h.cfg.AllowIntervened {
 				fromFiles = apiResponse{
 					Action:        actionBlocked,
@@ -336,54 +338,111 @@ func (h *Handler) checkOnlyTexts(
 	return pieces, "", nil
 }
 
-// extractAll は files を並行してテキストに起こす。結果は files と同じ順序。失敗したときも、
-// 得られた結果をエラーと一緒に返す（失敗したものは空）。
+// extractAll は files をテキストに起こす。結果は files と同じ順序。失敗したときも、得られた結果を
+// エラーと一緒に返す（失敗したものは空）。
 //
-// 拒否すると決まったら、残りを打ち切る。1 件が失敗したら、始まっているものは待つが、残りは取得も
-// 書き起こしもせず、手元で分かること（種類や大きさでの拒否）だけを確かめる。障害のときに、
-// 1 件ずつ制限時間まで待たないため。
+// 先に、手元で分かること（種類や大きさでの拒否など）を全部のファイルで確かめる。拒否すると
+// 決まったら、残りを打ち切る。取得や書き起こしの 1 件が失敗したら、始まっているものは待つが、
+// 残りは始めない（障害のときに、1 件ずつ制限時間まで待たないため）。
 func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracted, error) {
 	results := make([]extracted, len(files))
+	decided := make([]bool, len(files))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopped, stop := context.WithCancel(ctx)
-	defer stop()
-	var eg errgroup.Group
-	eg.SetLimit(h.cfg.Concurrency)
-	for i, f := range files {
-		eg.Go(func() (rErr error) {
-			defer func() {
-				// Extractor は外部から来たファイルを扱うので、panic でプロセスを落とさない。
-				if r := recover(); r != nil {
-					rErr = fmt.Errorf("files[%d]: extractor panicked: %v", i, r)
+	var failed atomic.Bool
+	// each は、まだ結果の決まっていないファイルについて fn を並行して呼ぶ。
+	each := func(fn func(in inputFile) (res extracted, ok bool, _ error)) error {
+		var eg errgroup.Group
+		eg.SetLimit(h.cfg.Concurrency)
+		for i, f := range files {
+			if decided[i] {
+				continue
+			}
+			eg.Go(func() (rErr error) {
+				defer func() {
+					// 外部から来たファイルを扱うので、panic でプロセスを落とさない。
+					if r := recover(); r != nil {
+						rErr = fmt.Errorf("files[%d]: extractor panicked: %v", i, r)
+					}
+					if rErr != nil {
+						failed.Store(true)
+					}
+				}()
+				if failed.Load() || ctx.Err() != nil {
+					return ctx.Err()
 				}
-				if rErr != nil {
-					stop()
+				res, ok, err := fn(f)
+				if err != nil {
+					return fmt.Errorf("files[%d] (%s): %w", i, f.MIMEType, err)
 				}
-			}()
-			fileCtx := ctx
-			if stopped.Err() != nil {
-				fileCtx = stopped
-			}
-			res, err := h.extractOne(fileCtx, f)
-			if err != nil {
-				return fmt.Errorf("files[%d] (%s): %w", i, f.MIMEType, err)
-			}
-			results[i] = res
-			if res.blocked != "" {
-				cancel()
-			}
-			return nil
-		})
+				results[i], decided[i] = res, ok
+				if res.blocked != "" {
+					cancel()
+				}
+				return nil
+			})
+		}
+		return eg.Wait()
 	}
-	return results, eg.Wait()
+	err := each(func(in inputFile) (extracted, bool, error) {
+		res, ok := h.checkLocally(ctx, in)
+		return res, ok, nil
+	})
+	if err != nil {
+		return results, err
+	}
+	return results, each(func(in inputFile) (extracted, bool, error) {
+		res, err := h.extractOne(ctx, in)
+		return res, true, err
+	})
 }
 
+// checkLocally は、取得も書き起こしもせずに in の結果を決める。決まらなければ ok は false。
+func (h *Handler) checkLocally(ctx context.Context, in inputFile) (_ extracted, ok bool) {
+	if in.remoteURL != "" {
+		u, err := url.Parse(strings.TrimSpace(in.remoteURL))
+		if err == nil && h.cfg.Fetcher.Allowed(u) {
+			return extracted{}, false
+		}
+	}
+	if in.unreadable != "" {
+		// 中身を取得できない（許可していないホストの URL、file_id）ので、検査できない。
+		if h.cfg.AllowUnsupported {
+			slog.WarnContext(ctx, "file guardrail passed a file it cannot read unchecked",
+				slog.String("kind", in.unreadable))
+			return extracted{}, true
+		}
+		return extracted{blocked: "the guardrail cannot check " + in.unreadable}, true
+	}
+	f := in.SourceFile
+	if len(f.Data) == 0 {
+		return extracted{}, true
+	}
+	if h.cfg.MaxFileBytes > 0 && len(f.Data) > h.cfg.MaxFileBytes {
+		return extracted{blocked: "a file exceeds the size limit of the guardrail check"}, true
+	}
+	if text, ok := extract.Text(f); ok {
+		return extracted{text: text}, true
+	}
+	if h.cfg.Extractor != nil && h.cfg.Extractor.Supports(f.MIMEType) {
+		return extracted{}, false
+	}
+	if f.MustBeReadable() {
+		return extracted{blocked: "the guardrail could not read a text file"}, true
+	}
+	if h.cfg.AllowUnsupported {
+		slog.WarnContext(ctx, "file guardrail passed an unsupported file unchecked",
+			slog.String("mime_type", f.MIMEType), slog.Int("bytes", len(f.Data)))
+		return extracted{}, true
+	}
+	return extracted{
+		blocked: "the guardrail cannot check files of type " + printable(f.MIMEType),
+	}, true
+}
+
+// extractOne は、checkLocally で決まらなかった in を、取得と書き起こしでテキストにする。
 func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, error) {
 	if in.remoteURL != "" {
-		if err := ctx.Err(); err != nil {
-			return extracted{}, err
-		}
 		fetched, allowed, err := h.cfg.Fetcher.Fetch(ctx, in.remoteURL)
 		switch {
 		case errors.Is(err, errFetchTooLarge):
@@ -396,43 +455,11 @@ func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, erro
 		case allowed:
 			in = inputFile{SourceFile: fetched}
 		}
-	}
-	if in.unreadable != "" {
-		// 中身を取得できない（許可していないホストの URL、file_id）ので、検査できない。
-		if h.cfg.AllowUnsupported {
-			slog.WarnContext(ctx, "file guardrail passed a file it cannot read unchecked",
-				slog.String("kind", in.unreadable))
-			return extracted{}, nil
+		if res, ok := h.checkLocally(ctx, in); ok {
+			return res, nil
 		}
-		return extracted{blocked: "the guardrail cannot check " + in.unreadable}, nil
 	}
 	f := in.SourceFile
-	if len(f.Data) == 0 {
-		return extracted{}, nil
-	}
-	if h.cfg.MaxFileBytes > 0 && len(f.Data) > h.cfg.MaxFileBytes {
-		return extracted{blocked: "a file exceeds the size limit of the guardrail check"}, nil
-	}
-	if text, ok := extract.Text(f); ok {
-		return extracted{text: text}, nil
-	}
-	if h.cfg.Extractor == nil || !h.cfg.Extractor.Supports(f.MIMEType) {
-		if f.MustBeReadable() {
-			return extracted{blocked: "the guardrail could not read a text file"}, nil
-		}
-		if h.cfg.AllowUnsupported {
-			slog.WarnContext(ctx, "file guardrail passed an unsupported file unchecked",
-				slog.String("mime_type", f.MIMEType), slog.Int("bytes", len(f.Data)))
-			return extracted{}, nil
-		}
-		return extracted{
-			blocked: "the guardrail cannot check files of type " + printable(f.MIMEType),
-		}, nil
-	}
-
-	if err := ctx.Err(); err != nil {
-		return extracted{}, err
-	}
 	if h.cfg.ExtractTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, h.cfg.ExtractTimeout)
