@@ -19,7 +19,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
-	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
@@ -640,9 +639,7 @@ func newResourceLink(
 		return nil, err
 	}
 	// URI には、検査に必要な ID だけを使う（url は署名付き URL のことがある）。
-	recordUploadedFile(ctx, guardrail.File{
-		URI: id, MIMEType: contentType, Data: data,
-	})
+	recordUploadedFile(ctx, id, contentType, data)
 	return &mcp.ResourceLink{
 		URI:         url,
 		Name:        id,

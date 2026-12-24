@@ -26,12 +26,15 @@ func withUploadedFiles(ctx context.Context) context.Context {
 
 // recordUploadedFile は、保存したファイルを記録する。ctx が withUploadedFiles のもので
 // なければ何もしない。
-func recordUploadedFile(ctx context.Context, file guardrail.File) {
-	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.files = append(u.files, file)
+func recordUploadedFile(ctx context.Context, id, contentType string, data []byte) {
+	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
+	if !ok {
+		return
 	}
+	file := guardrail.File{URI: id, MIMEType: contentType, Data: data}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.files = append(u.files, file)
 }
 
 // uploadedFilesFrom は、ctx に集めたファイルを返す。
