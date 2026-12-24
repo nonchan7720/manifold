@@ -131,7 +131,7 @@ These also return `BLOCKED`, because what cannot be checked does not go through:
 - A file whose transcription was cut off at the output limit (`--max-output-tokens`): the rest would go unchecked.
 - A file larger than `--max-file-bytes`.
 - A file whose content makes it impossible to transcribe: it is corrupt or encrypted, the service answered 400, 413, 415, or 422, or the LLM refused to transcribe it or output nothing.
-- A file declared as text that cannot be read as text: its declared `charset` is unknown, it is declared as UTF-8, a Japanese encoding, or UTF-16 but does not read as such, it is declared as UTF-16 but has no byte order mark (one that is also valid UTF-8 is checked in both readings instead), or the content has NUL characters or starts like a PDF. `--allow-unsupported-files` does not let these through. When the extractor supports the type, the file is transcribed instead.
+- A file declared as text that cannot be read as text: its declared `charset` is unknown, it is declared as UTF-8, a Japanese encoding, or UTF-16 but does not read as such, it is declared as UTF-16 but has no byte order mark (one that is also valid UTF-8 is checked in both readings instead), or it is valid UTF-8 but has NUL characters or starts like a PDF. `--allow-unsupported-files` does not let these through. When the extractor supports the type, the file is transcribed instead.
 
 Misreading the structure of a message would leave a part unchecked, so a request with keys that differ only in case, such as `content` and `Content`, is answered with `400`. When a part passes a file in several ways (such as `file_data` and `file_url`), all of them are checked.
 
