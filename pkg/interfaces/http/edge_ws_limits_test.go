@@ -289,6 +289,20 @@ func TestEdgeConnSession_RouteMCPFrame_CountsUnreadBytesOfClosedTabs(t *testing.
 	require.Empty(t, s.closing)
 }
 
+// 登録に失敗したタブの未読分は、読むセッションがいない。捨てないと、上限の枠が埋まったままになる。
+func TestEdgeConnSession_FailedAppUp_ReleasesUnreadBytes(t *testing.T) {
+	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
+	key := bindingChanKey(edgeTestOrigin, "tab")
+	s.channels[key] = tab
+	require.True(t, tab.send(make(json.RawMessage, edgeMaxBufferedBytes)))
+
+	s.discardTab(key, tab)
+
+	require.NotContains(t, s.channels, key)
+	require.Zero(t, tab.bufferedBytes())
+}
+
 // app.up に付いた余分なフィールドは、登録の間（タブが initialize に応答するまで）保持しない。
 // 保持すると、応答しないタブの数だけ edgeMaxFrameBytes が溜まる。
 func TestEdgeWSHandler_AppUp_DoesNotRetainPayload(t *testing.T) {
