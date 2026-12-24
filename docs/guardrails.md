@@ -49,7 +49,7 @@ The guardrail is called synchronously, so its latency adds to every `tools/call`
 
 Each text is sent to `ApplyGuardrail` on its own (`input_type: request` → source `INPUT`, `response` → `OUTPUT`), so the answer's `texts` line up with the request's. A text whose sensitive-information filters `ANONYMIZE` comes back masked (`GUARDRAIL_INTERVENED`); if any policy `BLOCKED` it — or Bedrock intervened without returning a rewrite — the whole request is `BLOCKED` with Bedrock's `actionReason`. A Bedrock error is answered with `502`, which the gateway turns into `guardrail check failed`. `GET /healthz` answers `200` for probes.
 
-A request can be up to 160 MiB (`--max-request-bytes`; `413` beyond that). Files are part of the body even though they are not checked, so when you raise `files.maxBytes`, set this to more than 4/3 of it.
+A request can be up to 160 MiB (`--max-request-bytes`; `413` beyond that). Files are part of the body even though they are not checked, so when you raise `files.maxBytes`, set this to more than 4/3 of it plus the text and other fields sent along.
 
 The sidecar checks `texts` only. It does not look at `images` or `files` yet, so with `files.enabled: true` files still pass through the sidecar unchecked. To check files, put the [file guardrail](#file-guardrail-manifold-guardrail-file) in front of it.
 
