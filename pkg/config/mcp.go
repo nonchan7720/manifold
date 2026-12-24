@@ -253,7 +253,8 @@ func validateLocalSpecBaseURL(spec string) error {
 		(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (servers[%d].url is %q)", errSpecBaseURLUnresolved, i, serverURL)
+	// URL には資格情報が書かれうるので、値は出さない。
+	return fmt.Errorf("%w (servers[%d].url is not absolute)", errSpecBaseURLUnresolved, i)
 }
 
 // validateDerivableBaseURL checks that an omitted baseURL can be derived from

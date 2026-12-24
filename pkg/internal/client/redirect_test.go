@@ -8,6 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSameHostRedirect_BodyDropped(t *testing.T) {
+	via := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "https://guard.example.com/a", nil)
+	// 301 / 302 / 303 では、net/http が POST を本文の無い GET に変える。
+	next := httptest.NewRequestWithContext(
+		t.Context(), http.MethodGet, "https://guard.example.com/a/", nil)
+	require.ErrorIs(t, SameHostRedirect(next, []*http.Request{via}), http.ErrUseLastResponse)
+}
+
 func TestSameHostRedirect(t *testing.T) {
 	for _, tt := range []struct {
 		name, from, to string

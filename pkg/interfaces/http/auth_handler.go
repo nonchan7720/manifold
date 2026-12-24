@@ -769,6 +769,30 @@ func grantIsForServer(name string, srv *config.Server) bool {
 	return srv == nil || name == "" || name == srv.Name
 }
 
+// refreshIsForServer は、session のリフレッシュトークンを srv のトークンエンドポイントで使えるかを
+// 返す。上流は、同じ利用者とクライアントに同じリフレッシュトークンを返すことがある。そのとき
+// 保存データは最後にログインしたサーバーの名前で上書きされるので、名前が違っても、srv が同じ上流の
+// クライアントを使うなら受け付ける（srv にログインしても同じトークンが得られる）。
+// srv の上流の設定がまだ分からない（自動検出の前）なら、区別できないので受け付ける。
+func (h *AuthHandler) refreshIsForServer(session RefreshTokenSession, srv *config.Server) bool {
+	if grantIsForServer(session.MCPServerName, srv) {
+		return true
+	}
+	upstream := srv.EffectiveOAuth2()
+	if upstream == nil {
+		return true
+	}
+	clientID, _, err := h.resolveUpstreamClient(srv, session.ClientID)
+	return err == nil && clientID == session.OAuth2ClientID &&
+		upstream.TokenURL == session.OAuth2TokenURL
+}
+
+// withTokenHTTPClient は、上流のトークンエンドポイントへの要求に使うクライアントを ctx に入れる。
+// 本文に client_secret や認可コードが載るので、別のホストへのリダイレクトはたどらない。
+func (h *AuthHandler) withTokenHTTPClient(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oauth2.HTTPClient, client.WithSameHostRedirect(h.httpClient))
+}
+
 func (h *AuthHandler) CallbackEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1161,7 +1185,7 @@ func (h *AuthHandler) exchangeUpstreamToken(
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/exchangeUpstreamToken")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, h.httpClient)
+	ctx = h.withTokenHTTPClient(ctx)
 	oauthCfg := &oauth2.Config{
 		ClientID:     session.OAuth2ClientID,
 		ClientSecret: session.OAuth2ClientSecret,
@@ -1691,7 +1715,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		return
 	}
 
-	if !grantIsForServer(rtSession.MCPServerName, srv) {
+	if !h.refreshIsForServer(rtSession, srv) {
 		slog.WarnContext(ctx, "refresh rejected: issued for another server",
 			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
 			slog.String("issued_for", util.SanitizeLog(rtSession.MCPServerName)))
@@ -1716,7 +1740,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 			AuthStyle: upstreamAuthStyle(rtSession.OAuth2ClientSecret),
 		},
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, h.httpClient)
+	ctx = h.withTokenHTTPClient(ctx)
 	ts := oauthCfg.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken})
 	newToken, err := ts.Token()
 	if err != nil {

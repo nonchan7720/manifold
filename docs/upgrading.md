@@ -132,15 +132,15 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
 - No config file or persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
 
-**Calls to the guardrail and OPA no longer follow redirects to another host.** In 1.32.x and earlier, a redirect from `guardrail.url` or `authz.opaURL` was followed to any host. The credentials in the guardrail's `headers`, the content being checked and the user details used for authorization were sent to that host, and its answer was used as the decision.
+**Calls to the guardrail, OPA, identity introspection and token endpoints no longer follow redirects to another host.** In 1.32.x and earlier, a redirect from any of these URLs was followed to any host. The content being checked, user details and credentials, and the `client_secret` were sent to that host, and its answer was used as the decision or the token.
 
-- A setup that relies on a redirect to another host (including another port, or from `https` to `http`; `http` on port 80 to `https` on port 443 of the same host is excepted) now rejects every call. Set `guardrail.url` and `authz.opaURL` to the final destination.
-- Redirects within the same host are still followed.
+- A setup that relies on a redirect to another host (including another port, or from `https` to `http`; `http` on port 80 to `https` on port 443 of the same host is excepted) now fails the calls or logins. Set `guardrail.url`, `authz.opaURL`, `identities.<name>.url`, `oauth2.tokenURL` and the `tokenExchange` URL to the final destination.
+- Within the same host, only `307` and `308` are followed. `301`, `302` and `303` are not, because they drop the request body.
 - No persisted data change. **Rolling update**: 1.32.x pods still follow such redirects. **Rolling back** returns to the old behavior.
 
 **Authorization codes and refresh tokens no longer work at another server's `/{server_name}/auth/token`.** In 1.32.x and earlier, a grant obtained by logging in to server `a` could be used at the token endpoint of `b`, so a client could end up sending `a`'s upstream token to `b`. Such a request now gets `400 invalid_grant`.
 
-- Clients that follow the metadata are not affected. If you rename a key in `mcpServers` (the server name), refresh tokens obtained before the change stop working, and users need to log in again.
+- Clients that follow the metadata are not affected. A refresh token still works between servers that use the same upstream client. If you rename a key in `mcpServers` (the server name), refresh tokens obtained before the change stop working, and users need to log in again.
 - `/token`, which has no server name in its path, still accepts grants for any server.
 - No change to the config or the persisted data format. **Rolling update**: 1.32.x pods still accept such grants. **Rolling back** returns to the old behavior.
 
