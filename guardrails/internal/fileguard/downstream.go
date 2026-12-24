@@ -11,8 +11,9 @@ import (
 	"github.com/nonchan7720/manifold/guardrails/internal/extract"
 )
 
-// maxDownstreamResponseSize は下流のガードレールの応答の最大バイト数。
-const maxDownstreamResponseSize = 32 << 20
+// maxDownstreamResponseSize は下流のガードレールの応答の最大バイト数。書き換えた応答には、
+// 送ったテキストがすべて載る。
+const maxDownstreamResponseSize = DefaultMaxRequestBytes
 
 // Downstream は下流のテキスト用ガードレール（Generic Guardrail API）のクライアント。
 type Downstream struct {
