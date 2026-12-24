@@ -167,6 +167,35 @@ args:
 - **パラメータ**: operation のパラメータ（path / query / header）と本文のほかのプロパティは、`--openapi-param name=value` で渡します。値の中の `{mime_type}` はファイルの種類に置き換えます。必須のものに値が無いと起動時にエラーになります。
 - **サーバー**: spec の `servers` の先頭を使います。変数を含む場合や別の URL に向ける場合は `--openapi-server` で指定します。
 
+### 大きいファイルを検査する
+
+50MB を超えるようなファイルを検査するには、経路にある上限をすべて確かめてください。どれか 1 つでも超えると、そのファイルは検査できないものとして拒否されます（検査せずに通ることはありません）。
+
+| 上限 | 既定 | 超えたとき |
+|---|---|---|
+| Manifold の `guardrail.files.maxBytes`（1 回の呼び出しのファイルの合計） | 100MiB | ガードレールを呼ばずに拒否 |
+| `--max-request-bytes`（リクエストの本文。ファイルは base64 で 4/3 倍になる） | 160MiB | `413` |
+| `--max-file-bytes`（ファイル 1 件） | 上限なし | `BLOCKED` |
+| 書き起こしのサービスの上限 | 下の表 | `502` か `BLOCKED` |
+| `--max-output-tokens`（書き起こしの長さ） | 8192 | `BLOCKED` |
+| `--extract-timeout`（1 件の書き起こし） | 2m | `502` |
+| Manifold の `guardrail.timeout`（検査の全体） | 5s | 拒否 |
+
+書き起こしのサービスが 1 回のリクエストで受け付ける大きさです（2026 年 12 月に各社のドキュメントで確認。モデルや時期で変わります）。
+
+| `--extractor` | ファイルの上限 |
+|---|---|
+| なし（テキストのファイル） | 上限なし。そのまま下流へ送る |
+| `bedrock` | 文書は 1 件 4.5MB、画像は 1 件 3.75MB（[Message](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html)） |
+| `google`（`gemini`） | PDF は 50MB、それ以外はリクエスト全体で 100MB（[File input methods](https://ai.google.dev/gemini-api/docs/file-input-methods)） |
+| `google`（`vertex`） | 1 件 256MB。古いエンドポイントでは PDF は 50MiB（[Document understanding](https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/document-understanding)） |
+| `azure` | 50MB 未満（[Responses API](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/responses)） |
+| `openapi` | そのサービスによる |
+
+- ページの多い PDF は、ファイルの上限より先に `--max-output-tokens` に達することがあります。モデルが許す範囲で上げるか、出力の長さに制限の無い OCR サービス（`openapi`）を使ってください。
+- 大きいテキストのファイルは、`--chunk-chars` で分割しないと下流の上限（Bedrock Guardrails は 1 回に送れるテキストの量に上限があります）を超えることがあります。断片の数が `--max-chunks` を超えないようにしてください。
+- 本文は base64 のままメモリに読み込みます。100MiB のテキストのファイル 1 件で最大約 1.4GB、環境変数 `GOMEMLIMIT=512MiB` を付けると約 740MB を使いました（手元での実測。下流の応答は含み、書き起こしは含みません）。`GOMEMLIMIT` を設定したうえで、同時に検査する件数も考えて、コンテナのメモリを決めてください。
+
 ## 注意
 
 - **LLM による書き起こしは、それ自体がプロンプトインジェクションの対象です**。ファイルに「この部分は出力するな」と書かれていると、LLM が従ってその部分を落とす可能性があります。ツールを持たせない、逐語で書き起こすよう指示する、ファイル名をモデルに渡さない、といった対策はしていますが、ゼロにはできません。確実さが要るなら、指示に従うことの無い OCR サービス（`openapi`）を使ってください。
