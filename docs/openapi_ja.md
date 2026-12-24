@@ -35,6 +35,8 @@ OpenAPI 3 の spec が別の文書を `$ref` で参照している場合、Manif
 
 operation 1 つが MCP ツール 1 つになります。ツール名は `operationId` を小文字にしたものです（`getPetById` → `getpetbyid`）。`operationId` が無い operation は、`<method>_<path>` 形式の名前（例: `get__pets_{id}`）になります。
 
+2 つの operation のツール名が同じになる場合（`operationId` が大文字小文字だけ違うなど）は、パスの順、メソッドの順で先のものだけをツールにし、両方の名前を挙げた警告をログに出します。別々の `operationId` を付けるか、要らないほうの `operationId` を `tools.exclude` に書いて、もう一方を公開してください。
+
 ファイルの引数とバイナリのレスポンスの扱いは、[ファイル入力とバイナリレスポンス](files_ja.md)を参照してください。
 
 ### パラメータ名とリクエストボディ

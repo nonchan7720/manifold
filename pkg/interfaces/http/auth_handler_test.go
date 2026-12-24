@@ -648,9 +648,9 @@ func TestDiscoverOAuth2_CacheHit(t *testing.T) {
 	require.Equal(t, cachedOAuth2, result)
 }
 
-// --- getAuthorizationServers ---
+// --- getProtectedResourceMetadata ---
 
-func TestGetAuthorizationServers_Success(t *testing.T) {
+func TestGetProtectedResourceMetadata_Success(t *testing.T) {
 	// Protected Resource Metadata エンドポイントのモック
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -662,17 +662,17 @@ func TestGetAuthorizationServers_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	servers, err := getAuthorizationServers(
+	meta, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
 		http.DefaultClient,
 	)
 	require.NoError(t, err)
-	require.Contains(t, servers, "https://auth.example.com")
+	require.Contains(t, meta.AuthorizationServers, "https://auth.example.com")
 }
 
-func TestGetAuthorizationServers_Empty(t *testing.T) {
+func TestGetProtectedResourceMetadata_Empty(t *testing.T) {
 	// authorization_servers が空のレスポンス
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -684,7 +684,7 @@ func TestGetAuthorizationServers_Empty(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -2162,9 +2162,9 @@ func TestSendProbeRequest_Returns401_SpanNoError(t *testing.T) {
 	require.Equal(t, codes.Unset, span.Status.Code)
 }
 
-// --- getAuthorizationServers: スパンのエラー記録 ---
+// --- getProtectedResourceMetadata: スパンのエラー記録 ---
 
-func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
+func TestGetProtectedResourceMetadata_Empty_SpanRecordsError(t *testing.T) {
 	exporter := setupTracerProvider(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2176,7 +2176,7 @@ func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -2185,12 +2185,12 @@ func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
 	require.Error(t, err)
 
 	spans := exporter.GetSpans()
-	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getAuthorizationServers")
+	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getProtectedResourceMetadata")
 	require.True(t, found, "span not found")
 	require.Equal(t, codes.Error, span.Status.Code)
 }
 
-func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
+func TestGetProtectedResourceMetadata_Success_SpanNoError(t *testing.T) {
 	exporter := setupTracerProvider(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2202,7 +2202,7 @@ func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -2211,7 +2211,7 @@ func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
 	require.NoError(t, err)
 
 	spans := exporter.GetSpans()
-	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getAuthorizationServers")
+	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getProtectedResourceMetadata")
 	require.True(t, found, "span not found")
 	require.Equal(t, codes.Unset, span.Status.Code)
 }

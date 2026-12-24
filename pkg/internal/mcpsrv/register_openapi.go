@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -236,17 +237,21 @@ type operationBuilder struct {
 	describesResult func(toolName string) bool
 }
 
-// swaggerOperations は Swagger 2.x の spec の operation を列挙する。
+// swaggerOperations は Swagger 2.x の spec の operation を、パスとメソッドの順に列挙する
+// （順序の理由は operationBuilder.register を参照）。
 func swaggerOperations(
 	client *http.Client, spec *openapi2.T, baseUrl string, headers map[string]string,
 ) iter.Seq[specOperation] {
 	return func(yield func(specOperation) bool) {
-		for path, pathItem := range spec.Paths {
+		for _, path := range slices.Sorted(maps.Keys(spec.Paths)) {
+			pathItem := spec.Paths[path]
 			if pathItem == nil {
 				// `"/x": null` のような path。operation が無いので読み飛ばす。
 				continue
 			}
-			for method, operation := range pathItem.Operations() {
+			operations := pathItem.Operations()
+			for _, method := range slices.Sorted(maps.Keys(operations)) {
+				operation := operations[method]
 				build := func() builtOperation {
 					isBinary := oastomcptool.ResponseIsBinarySwagger(operation, spec)
 					fn := oastomcptool.CreateToolFunctionSwagger(
@@ -286,13 +291,17 @@ func swaggerOperations(
 	}
 }
 
-// openAPIOperations は OpenAPI 3.x の spec の operation を列挙する。
+// openAPIOperations は OpenAPI 3.x の spec の operation を、パスとメソッドの順に列挙する
+// （順序の理由は operationBuilder.register を参照）。
 func openAPIOperations(
 	client *http.Client, spec *openapi3.T, baseUrl string, headers map[string]string,
 ) iter.Seq[specOperation] {
 	return func(yield func(specOperation) bool) {
-		for path, pathItem := range spec.Paths.Map() {
-			for method, operation := range pathItem.Operations() {
+		paths := spec.Paths.Map()
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			operations := paths[path].Operations()
+			for _, method := range slices.Sorted(maps.Keys(operations)) {
+				operation := operations[method]
 				op := specOperation{method: method, path: path, docs: operationDocs{
 					operationID: operation.OperationID,
 					summary:     operation.Summary,
@@ -361,6 +370,11 @@ type builtOperation struct {
 
 // register は op に tools.operationOverrides と tools.exclude を当て、除外しなければ
 // ツールとして登録する。
+//
+// ツール名が既に登録した operation と重なるとき（operationId が大文字小文字だけ違うなど）は、
+// 先に登録したほうを残す。operation は決まった順で渡されるので、同じ spec からは常に同じ
+// operation が残る。map の走査順に任せると、同じツール名が起動のたびに GET になったり DELETE に
+// なったりし、ツール名で書いた認可や除外の設定が別の operation に効いてしまう。
 func (b operationBuilder) register(
 	ctx context.Context, register *MCPToolRegistry, op specOperation,
 ) {
@@ -370,6 +384,10 @@ func (b operationBuilder) register(
 	// 記録し、書き間違いの警告を出さないため。
 	summary, description := b.docs.apply(operationId, op.docs.summary, op.docs.description)
 	if b.exclude(operationId, baseToolName, op.method, op.path) {
+		return
+	}
+
+	if register.recordToolNameCollision(baseToolName, op) {
 		return
 	}
 

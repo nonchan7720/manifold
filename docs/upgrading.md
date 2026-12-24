@@ -166,6 +166,22 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - The content is now sent in `files` as well. A tool is rejected if the files total more than `guardrail.files.maxBytes`, or if the guardrail does not support their type (ZIP and so on with the defaults of `manifold-guardrail file`).
 - Persistent data does not change. During a **rolling update** and after a **rollback**, 1.32.x pods check them only as text, as before.
 
+**For MCP servers whose upstream OAuth is discovered automatically, only the needed scopes are requested.** 1.32.x and earlier requested every scope the authorization server advertised (`scopes_supported`), so the gateway could end up holding a token with scopes for other APIs or for administration. It now requests the scopes the backend advertises (see [Authentication](authentication.md)).
+
+- If you relied on a scope the backend does not advertise, the permission is missing after the next login. Configure `oauth2` and list the scopes you need in `scopes`.
+- Clients that are already logged in keep their current scopes until they log in again.
+- Persistent data does not change. During a **rolling update**, pods still on 1.32.x request scopes as before. A **rollback** restores the previous behavior.
+
+**When two OpenAPI / Swagger operations have the same tool name, the same one is now always served.** In 1.32.x and earlier, when names collided (`getItem` and `getitem`), which one was served changed on every start, so an authorization rule or a `tools.exclude` entry could apply to a different operation.
+
+- The first one in path order, then method order, is served, and a warning names the one that is dropped. To serve the other one, list the `operationId` of the served one in `tools.exclude`.
+- A `tools.file` that contains the operation that is no longer served fails startup as stale. Regenerate it with `manifold openapi generate`. Such a file already failed startup at random on 1.32.x.
+- During a **rolling update** and after a **rollback**, 1.32.x pods still choose at random.
+
+**A `/` is added when the `basePath` of a Swagger 2.x spec does not start with one.** 1.32.x and earlier built a different host name, such as `https://api.example.comv1`, and tried to send credentials there. No configuration change is needed.
+
+**The startup error for a malformed `${VAR}` reference in the configuration no longer prints the value.** It names the setting instead. Write `$$` for a literal `$`. Check whether logs from 1.32.x and earlier contain a secret, and rotate it if they do.
+
 ## Upgrading from 1.32.0 or earlier
 
 **OpenAPI / Swagger servers now send query parameters in the form the spec defines.** In 1.32.0 and earlier, a query object was sent in Go notation as `filter=map[status:open]`, an array as `ids=[1 2]`, and a large integer in exponent notation such as `1e+06`. Manifold now follows `style` / `explode` in OpenAPI 3.x (`filter[status]=open`, `ids=1&ids=2`, and so on) and `collectionFormat` in Swagger 2.x, and sends integers as `1234567` (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).

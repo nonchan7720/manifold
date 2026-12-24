@@ -35,6 +35,8 @@ To see which tools a spec produces before starting the gateway, or to start from
 
 Each operation becomes one MCP tool. The tool name is the lowercased `operationId` (`getPetById` → `getpetbyid`). An operation without an `operationId` gets a name of the form `<method>_<path>` (for example `get__pets_{id}`).
 
+If two operations get the same tool name (for example their `operationId`s differ only in case), only the first one in path order, then method order, becomes a tool, and the gateway logs a warning that names both. Give them different `operationId`s, or list the `operationId` you do not need in `tools.exclude` to serve the other one.
+
 File arguments and binary responses are covered in [File inputs and binary responses](files.md).
 
 ### Parameter names and request bodies
