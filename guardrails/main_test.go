@@ -27,6 +27,21 @@ func TestMainExitCode_SecondSignalStopsWaiting(t *testing.T) {
 		os.Exit(mainExitCode())
 	}
 
+	child := "^" + t.Name() + "$"
+	for _, tc := range []struct {
+		name string
+		// wait は、1 回目のシグナルの後、終了待ちに入ったのを確かめてから 2 回目を送るか。
+		wait bool
+	}{
+		{"while waiting", true},
+		{"back to back", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSecondSignal(t, child, argsEnv, tc.wait) })
+	}
+}
+
+func testSecondSignal(t *testing.T, child, argsEnv string, wait bool) {
+	t.Helper()
 	checking := make(chan struct{})
 	release := make(chan struct{})
 	downstream := httptest.NewServer(http.HandlerFunc(
@@ -44,7 +59,7 @@ func TestMainExitCode_SecondSignalStopsWaiting(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run", "^"+t.Name()+"$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run", child)
 	cmd.Env = append(os.Environ(), fmt.Sprintf(
 		"%s=file --host 127.0.0.1 --port %d --downstream-url %s", argsEnv, port, downstream.URL,
 	))
@@ -89,21 +104,26 @@ func TestMainExitCode_SecondSignalStopsWaiting(t *testing.T) {
 	}
 
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-	waitLog("shutting down")
+	if wait {
+		waitLog("shutting down")
+	} else {
+		// 同じシグナルを続けて送ると、OS が 1 つにまとめることがあるので、別のものを送る。
+		require.NoError(t, cmd.Process.Signal(syscall.SIGINT))
+	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	select {
-	case <-exited:
-		t.Fatal("the process did not wait for the check in progress")
-	case <-time.After(300 * time.Millisecond):
+	if wait {
+		select {
+		case <-exited:
+			t.Fatal("the process did not wait for the check in progress")
+		case <-time.After(300 * time.Millisecond):
+		}
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	}
-	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	select {
 	case <-exited:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the second signal did not stop the process")
 	}
-	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
-	require.True(t, ok)
-	require.Equal(t, syscall.SIGTERM, status.Signal())
+	require.Equal(t, 1, cmd.ProcessState.ExitCode())
 }
