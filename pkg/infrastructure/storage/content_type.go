@@ -41,6 +41,15 @@ func ResolveContentType(declared string, data []byte) string {
 	return mimetype.Detect(decodeBase64(data)).String()
 }
 
+// ResolveRawContentType は ResolveContentType と同じ判定を、data をデコードせずに行う。
+// data を base64 として扱わずに、そのまま返すときに使う。
+func ResolveRawContentType(declared string, data []byte) string {
+	if !isUndeterminedContentType(declared) || len(data) == 0 {
+		return declared
+	}
+	return mimetype.Detect(data).String()
+}
+
 // isUndeterminedContentType は Content-Type が型を特定できていない値かどうかを返す。
 func isUndeterminedContentType(contentType string) bool {
 	base := strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
