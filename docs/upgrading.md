@@ -143,6 +143,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **The guardrail's `post_call` also checks the name and description of resource links.** 1.32.x and earlier did not check a `resource_link` in a result, so text placed in its `name`, `title` or `description` reached the caller without passing the guardrail.
 
 - For tools that return resource links, more `texts` are sent to the guardrail, and a result that used to pass can be blocked or rewritten. The `uri` is not sent.
+- When a check carried files (`guardrail.files.enabled: true`) and the guardrail answers `GUARDRAIL_INTERVENED` without changing any text, the call is now rejected (unless all the files are images and it echoes them). In 1.32.x and earlier, the original file went through if the check also carried texts.
 - No configuration change is needed and stored data is unchanged. **During a rolling update**, pods still on 1.32.x pass them unchecked as before. **Rolling back** restores the previous behavior.
 
 **HTML and SVG from `/media/download/{id}` are now downloaded instead of opened in the browser.** HTML returned by the upstream API used to open as a page on the gateway's origin, and its scripts ran. Images (PNG, JPEG, GIF, WebP, AVIF, and BMP), audio, video, PDF, and plain text are still displayed. The response body and `Content-Type` are unchanged, so programmatic downloads are not affected.
