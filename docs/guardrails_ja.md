@@ -49,7 +49,7 @@ Manifold は `{"texts": [...], "input_type": "request" | "response", ...}` を P
 
 テキストは1件ずつ `ApplyGuardrail` に送るので（`input_type: request` は source `INPUT`、`response` は `OUTPUT`）、応答の `texts` はリクエストと 1 対 1 で対応します。機密情報フィルタが `ANONYMIZE` したテキストはマスキングして返し（`GUARDRAIL_INTERVENED`）、いずれかのポリシーが `BLOCKED` した場合（または Bedrock が書き換え後のテキストを返さずに介入した場合）は、リクエスト全体を Bedrock の `actionReason` 付きで `BLOCKED` にします。Bedrock のエラーは `502` を返し、ゲートウェイは `guardrail check failed` として扱います。`GET /healthz` はプローブ用に `200` を返します。
 
-受け付けるリクエストは 1 件 160MiB までです（`--max-request-bytes`。超えると `413`）。ファイルは検査しなくても本文に含まれるので、`files.maxBytes` を上げるときは、その 4/3 倍より大きくしてください。
+受け付けるリクエストは 1 件 160MiB までです（`--max-request-bytes`。超えると `413`）。ファイルは検査しなくても本文に含まれるので、`files.maxBytes` を上げるときは、その 4/3 倍に、一緒に送るテキストなどの分を足した大きさより大きくしてください。
 
 このサイドカーが検査するのは `texts` だけです。`images` と `files` はまだ見ないので、`files.enabled` を `true` にしても、サイドカー経由ではファイルは検査されずに通ります。ファイルを検査するには、手前に[ファイル用ガードレール](#ファイル用ガードレールmanifold-guardrail-file)を置いてください。
 
