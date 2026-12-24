@@ -665,7 +665,11 @@ func generateContent(
 		}, nil
 	case strings.HasPrefix(baseType, "image/"):
 		if !isEnabled {
-			return []mcp.Content{&mcp.ImageContent{Data: data, MIMEType: contentType}}, nil
+			// Data は go-sdk が base64 にする。ツールの結果はすでに base64 なので、戻してから渡す。
+			// 二重にすると、クライアントは画像を開けず、ガードレールは画像と判定できない。
+			return []mcp.Content{&mcp.ImageContent{
+				Data: storage.StoredContent(data), MIMEType: contentType,
+			}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -674,7 +678,9 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	case strings.HasPrefix(baseType, "audio/"):
 		if !isEnabled {
-			return []mcp.Content{&mcp.AudioContent{Data: data, MIMEType: contentType}}, nil
+			return []mcp.Content{&mcp.AudioContent{
+				Data: storage.StoredContent(data), MIMEType: contentType,
+			}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -683,6 +689,10 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
+			// 結果には base64 のテキストとしてしか現れず、それを見てもファイルの中身は検査できない。
+			recordUploadedFile(ctx, func() guardrail.File {
+				return guardrail.File{MIMEType: contentType, Data: storage.StoredContent(data)}
+			})
 			return []mcp.Content{&mcp.TextContent{Text: string(data)}}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)

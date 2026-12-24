@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
+	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,24 +49,38 @@ func (f *fakeMediaService) DownloadContent(
 	return nil, "", nil
 }
 
-func TestGenerateContent_BinaryImage_NoopUploader(t *testing.T) {
-	raw := []byte("raw-image-bytes")
+// go-sdk は Data を base64 にして送る。ツールの結果（すでに base64）をそのまま入れると二重になる。
+func TestGenerateContent_BinaryMedia_NoopUploader(t *testing.T) {
+	raw := []byte("\x89PNG\r\n\x1a\n\xff\xfe")
 	encoded := []byte(base64.URLEncoding.EncodeToString(raw))
+	for _, contentType := range []string{"image/png", "audio/mpeg"} {
+		contents, err := generateContent(
+			t.Context(), contentType, encoded, storage.NewNoopUploader(),
+		)
+		require.NoError(t, err)
+		require.Len(t, contents, 1)
 
-	// mediaUploader が無効の場合、デコードはバックエンドサービス側の責務ではないため
-	// base64 のまま ImageContent.Data に格納される。
+		sent, err := json.Marshal(contents[0])
+		require.NoError(t, err)
+		var got struct{ Data, MIMEType string }
+		require.NoError(t, json.Unmarshal(sent, &got))
+		require.Equal(t, base64.StdEncoding.EncodeToString(raw), got.Data)
+		require.Equal(t, contentType, got.MIMEType)
+	}
+}
+
+// 画像と音声以外は base64 のテキストで返すので、中身を検査できるように別に記録する。
+func TestGenerateContent_BinaryDocument_NoopUploader_RecordsFile(t *testing.T) {
+	raw := []byte("%PDF-1.7\n\xff")
+	ctx := withUploadedFiles(t.Context())
 	contents, err := generateContent(
-		context.Background(),
-		"image/png",
-		encoded,
-		storage.NewNoopUploader(),
+		ctx, "application/pdf",
+		[]byte(base64.URLEncoding.EncodeToString(raw)), storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
-	require.Len(t, contents, 1)
-
-	img, ok := contents[0].(*mcp.ImageContent)
-	require.True(t, ok)
-	require.Equal(t, encoded, img.Data)
+	require.IsType(t, &mcp.TextContent{}, contents[0])
+	require.Equal(t,
+		[]guardrail.File{{MIMEType: "application/pdf", Data: raw}}, uploadedFilesFrom(ctx))
 }
 
 func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
