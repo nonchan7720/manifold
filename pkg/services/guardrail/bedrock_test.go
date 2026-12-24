@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -189,16 +188,23 @@ func TestBedrockHandler_RequestTooLarge(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 }
 
-// 応答には送った画像がそのまま載ることがあるので、ファイルの上限を上げたら応答の上限も上がる。
-func TestMaxResponseSize(t *testing.T) {
-	require.EqualValues(t, maxTextResponseSize, maxResponseSize(config.GuardrailConfig{}))
-	for _, maxBytes := range []int64{0, 200 << 20, math.MaxInt64} {
-		files := config.GuardrailFilesConfig{Enabled: true, MaxBytes: maxBytes}
-		got := maxResponseSize(config.GuardrailConfig{Files: files})
-		require.Less(t, got, int64(math.MaxInt64))
-		if maxBytes < math.MaxInt64 {
-			encoded := base64.StdEncoding.EncodedLen(int(files.MaxBytesOrDefault()))
-			require.Greater(t, got, int64(encoded))
-		}
-	}
+// 書き換えた応答には送ったテキストがすべて載る。エスケープの仕方が違って膨らんでも受け取れる。
+func TestHTTPGuardrail_LargeRewrittenResponse(t *testing.T) {
+	text := strings.Repeat("a", 4<<20)
+	escaped := `{"action":"GUARDRAIL_INTERVENED","texts":["` + strings.Repeat(
+		`\u0061`,
+		len(text),
+	) + `"]}`
+	g := newGuardrailStub(t, http.StatusOK, escaped, nil, nil)
+	res, err := g.Apply(t.Context(), Request{Texts: []string{text}})
+	require.NoError(t, err)
+	require.True(t, res.Texts[0] == text)
+}
+
+func TestHTTPGuardrail_ResponseTooLarge(t *testing.T) {
+	g := newGuardrailStub(
+		t, http.StatusOK, `{"action":"NONE"}`+strings.Repeat(" ", 17<<20), nil, nil,
+	)
+	_, err := g.Apply(t.Context(), Request{Texts: []string{"x"}})
+	require.ErrorContains(t, err, "response exceeds")
 }
