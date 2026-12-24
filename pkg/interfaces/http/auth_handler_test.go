@@ -1094,7 +1094,7 @@ func TestLoginEndpoint_ValidClientAndRedirectURI(t *testing.T) {
 	st := newMockStore(map[string]string{
 		"oauth_client:client1": string(regJSON),
 	})
-	h := &AuthHandler{store: st, servers: config.Servers{}}
+	h := NewAuthHandler(st, config.Servers{})
 	srv := &config.Server{
 		Name: "testserver",
 		OAuth2: &config.OAuth2{
@@ -1302,14 +1302,14 @@ func upstreamAuthQuery(t *testing.T, rw *httptest.ResponseRecorder) url.Values {
 const hashedSecretKeyPrefix = "sha256/"
 
 // storedAuthSession は store に保存された唯一の認証セッションを返す。
-func storedAuthSession(t *testing.T, st *mockStore) AuthSession {
+func storedAuthSession(t *testing.T, h *AuthHandler, st *mockStore) AuthSession {
 	t.Helper()
 	for k, v := range st.data {
 		if !strings.HasPrefix(k, hashedSecretKeyPrefix+authSessionKeyPrefix) {
 			continue
 		}
-		var session AuthSession
-		require.NoError(t, json.Unmarshal([]byte(v), &session))
+		session, err := h.decodeAuthSession(v)
+		require.NoError(t, err)
 		return session
 	}
 	t.Fatal("auth_session should be stored")
@@ -1336,7 +1336,7 @@ func TestLoginEndpoint_MappedUpstreamClient(t *testing.T) {
 	require.Equal(t, http.StatusFound, rw.Code)
 	require.Equal(t, "mapped-client", upstreamAuthQuery(t, rw).Get("client_id"))
 
-	session := storedAuthSession(t, st)
+	session := storedAuthSession(t, h, st)
 	require.Equal(t, "mapped-client", session.OAuth2ClientID)
 	require.Equal(t, "mapped-secret", session.OAuth2ClientSecret)
 }
@@ -1484,7 +1484,7 @@ func TestLoginEndpoint_SessionStoresMCPServerName(t *testing.T) {
 	st := newMockStore(map[string]string{
 		"oauth_client:client1": string(regJSON),
 	})
-	h := &AuthHandler{store: st, servers: config.Servers{}}
+	h := NewAuthHandler(st, config.Servers{})
 	srv := &config.Server{
 		Name: "myserver",
 		OAuth2: &config.OAuth2{
@@ -1508,18 +1508,7 @@ func TestLoginEndpoint_SessionStoresMCPServerName(t *testing.T) {
 	require.Equal(t, http.StatusFound, rw.Code)
 
 	// 保存されたセッションに MCPServerName が設定されていることを確認
-	var sessionKey string
-	for k := range st.data {
-		if strings.HasPrefix(k, hashedSecretKeyPrefix+authSessionKeyPrefix) {
-			sessionKey = k
-			break
-		}
-	}
-	require.NotEmpty(t, sessionKey, "auth_session should be stored")
-
-	var session AuthSession
-	require.NoError(t, json.Unmarshal([]byte(st.data[sessionKey]), &session))
-	require.Equal(t, "myserver", session.MCPServerName)
+	require.Equal(t, "myserver", storedAuthSession(t, h, st).MCPServerName)
 }
 
 // --- CallbackEndpoint: MCPServerName が authCodeData に保存される ---
@@ -2369,7 +2358,7 @@ func TestLoginEndpoint_DCRClientAllowedOnRegisteringServer(t *testing.T) {
 
 	require.Equal(t, http.StatusFound, rw.Code)
 	require.Contains(t, rw.Header().Get("Location"), "https://auth.example.com/auth")
-	require.Equal(t, "server-a", storedAuthSession(t, st).MCPServerName)
+	require.Equal(t, "server-a", storedAuthSession(t, h, st).MCPServerName)
 }
 
 // 束縛の検証は redirect_uri の照合より前に行うため、未登録の redirect_uri でも
