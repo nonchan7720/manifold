@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -186,4 +187,18 @@ func TestBedrockHandler_RequestTooLarge(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+}
+
+// 応答には送った画像がそのまま載ることがあるので、ファイルの上限を上げたら応答の上限も上がる。
+func TestMaxResponseSize(t *testing.T) {
+	require.EqualValues(t, maxTextResponseSize, maxResponseSize(config.GuardrailConfig{}))
+	for _, maxBytes := range []int64{0, 200 << 20, math.MaxInt64} {
+		files := config.GuardrailFilesConfig{Enabled: true, MaxBytes: maxBytes}
+		got := maxResponseSize(config.GuardrailConfig{Files: files})
+		require.Less(t, got, int64(math.MaxInt64))
+		if maxBytes < math.MaxInt64 {
+			encoded := base64.StdEncoding.EncodedLen(int(files.MaxBytesOrDefault()))
+			require.Greater(t, got, int64(encoded))
+		}
+	}
 }
