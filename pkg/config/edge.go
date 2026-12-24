@@ -93,40 +93,34 @@ func (c PairingConfig) ValidateWithContext(ctx context.Context) error {
 
 // NormalizeOrigin validates that raw is a bare origin (scheme + host, no
 // path/query/fragment/userinfo) and returns it with a lowercased scheme and
-// host. Only http/https are accepted.
+// host. Only http/https are accepted. Errors never include raw (nor the
+// url.Parse error, which quotes it): it may carry credentials by mistake.
 func NormalizeOrigin(raw string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("origin is required")
 	}
 	u, err := url.Parse(raw)
-	// 誤って書かれた資格情報を、エラー文に出さない。url.Parse のエラーも元の値を含む。
-	if at := strings.LastIndex(raw, "@"); at >= 0 {
-		raw = "***" + raw[at:]
-		if err != nil {
-			return "", fmt.Errorf("invalid origin %q", raw)
-		}
-	}
 	if err != nil {
-		return "", fmt.Errorf("invalid origin %q: %w", raw, err)
+		return "", fmt.Errorf("origin must be a valid URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("origin %q must use http or https", raw)
+		return "", fmt.Errorf("origin must use http or https")
 	}
 	if u.Host == "" {
-		return "", fmt.Errorf("origin %q must include a host", raw)
+		return "", fmt.Errorf("origin must include a host")
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("origin %q must not contain userinfo", raw)
+		return "", fmt.Errorf("origin must not contain userinfo")
 	}
 	if path := u.EscapedPath(); path != "" && path != "/" {
-		return "", fmt.Errorf("origin %q must not contain a path", raw)
+		return "", fmt.Errorf("origin must not contain a path")
 	}
 	if u.RawQuery != "" {
-		return "", fmt.Errorf("origin %q must not contain a query", raw)
+		return "", fmt.Errorf("origin must not contain a query")
 	}
 	if u.Fragment != "" {
-		return "", fmt.Errorf("origin %q must not contain a fragment", raw)
+		return "", fmt.Errorf("origin must not contain a fragment")
 	}
 	return scheme + "://" + strings.ToLower(stripDefaultPort(scheme, u.Host)), nil
 }

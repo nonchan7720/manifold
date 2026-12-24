@@ -1200,6 +1200,8 @@ func TestGateway_PublicURL(t *testing.T) {
 		"https://admin:s3cret@gateway.example.com", // userinfo
 		"ftp://admin:s3cret@gateway.example.com",   // scheme
 		"https://admin:s3cret@gateway:bad",         // 解析できない
+		"https://admin:s3cret%40gateway.example.com",
+		"https://gateway.example.com/?token=s3cret",
 	} {
 		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
 		require.Error(t, err)
