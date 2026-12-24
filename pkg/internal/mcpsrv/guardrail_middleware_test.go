@@ -447,6 +447,41 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
+// 説明の中に URI が書かれていても、署名などをガードレールへ送らず、呼び出し元には元のまま返す。
+func TestGuardrailPostCall_ResourceLinkURIInDescription(t *testing.T) {
+	const uri = "https://s3.example/k?X-Amz-Signature=secret"
+	for _, tt := range []struct{ name, uri, description, sent, want string }{
+		{
+			"rewritten", uri, "Get " + uri + " (a@example.com)",
+			"Get https://s3.example/REDACTED (a@example.com)", "Get " + uri + " ([EMAIL])",
+		},
+		{
+			"not rewritten", uri, uri + " or https://s3.example/REDACTED",
+			"https://s3.example/REDACTED or https://s3.example/REDACTED",
+			uri + " or https://s3.example/REDACTED",
+		},
+		// ホストの無い URI で、説明の一部を検査から隠せないようにする。
+		{"not a URL", "e", "secret", "secret", "secret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &fakeGuardrail{fn: maskEmail}
+			got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+				GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{
+					&mcp.ResourceLink{
+						URI:         tt.uri,
+						Name:        "a@example.com",
+						Description: tt.description,
+					},
+				}})
+			require.NoError(t, err)
+			require.Equal(t, []string{"a@example.com", tt.sent}, g.requests[0].Texts)
+			link := got.(*mcp.CallToolResult).Content[0].(*mcp.ResourceLink)
+			require.Equal(t, "[EMAIL]", link.Name)
+			require.Equal(t, tt.want, link.Description)
+		})
+	}
+}
+
 // storage が無いとき、文書は base64 のテキストで返る。中身はファイルとして検査し、同じ中身の
 // base64 はテキストとして送らない（ガードレールが受け付ける大きさを超えやすくなる）。
 // base64 にしないで返した応答は、これまでどおりテキストとして検査する。

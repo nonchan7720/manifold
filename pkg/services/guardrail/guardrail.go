@@ -247,13 +247,13 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 // それ以外を運ぶ files に分ける。
 func splitFiles(files []File) (images []string, rest []apiFile) {
 	for _, f := range files {
-		if isImage(f) {
-			images = append(images, base64.StdEncoding.EncodeToString(f.Data))
-			continue
-		}
 		if IsRTF(f.Data) {
 			// text/rtf のままだと、そのまま読めるテキストとして検査され、中の文章が読まれない。
+			// image/* の申告も信じない。images には種類が付かず、画像として扱われてしまう。
 			f.MIMEType = rtfType
+		} else if isImage(f) {
+			images = append(images, base64.StdEncoding.EncodeToString(f.Data))
+			continue
 		}
 		rest = append(rest, apiFile(f))
 	}
