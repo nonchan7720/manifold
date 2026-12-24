@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 )
 
@@ -25,17 +24,15 @@ func withUploadedFiles(ctx context.Context) context.Context {
 	return context.WithValue(ctx, uploadedFilesKey{}, &uploadedFiles{})
 }
 
-// recordUploadedFile は、保存したファイルを記録する。data は保存するときに渡したもの。ctx が
-// withUploadedFiles のものでなければ何もしない（大きなファイルを無駄にデコードしない）。
-func recordUploadedFile(ctx context.Context, id, contentType string, data []byte) {
-	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
-	if !ok {
-		return
+// recordUploadedFile は、保存したファイルを記録する。ctx が withUploadedFiles のもので
+// なければ何もしない。中身の用意に大きなメモリを使うことがあるので、file は記録するときだけ呼ぶ。
+func recordUploadedFile(ctx context.Context, file func() guardrail.File) {
+	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok {
+		f := file()
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.files = append(u.files, f)
 	}
-	file := guardrail.File{URI: id, MIMEType: contentType, Data: storage.StoredContent(data)}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.files = append(u.files, file)
 }
 
 // uploadedFilesFrom は、ctx に集めたファイルを返す。
