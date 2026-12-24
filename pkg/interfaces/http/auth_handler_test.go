@@ -69,30 +69,6 @@ func TestGenerateS256Challenge_Different(t *testing.T) {
 	require.NotEqual(t, c1, c2)
 }
 
-// --- getBaseURL ---
-
-func TestGetBaseURL_HTTP(t *testing.T) {
-	h := &AuthHandler{}
-	req := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		"http://example.com/path",
-		nil,
-	)
-	req.Host = "example.com"
-	got := h.getBaseURL(req)
-	require.Equal(t, "http://example.com", got)
-}
-
-func TestGetBaseURL_XForwardedProto(t *testing.T) {
-	h := &AuthHandler{}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/path", nil)
-	req.Host = "example.com"
-	req.Header.Set("X-Forwarded-Proto", "https")
-	got := h.getBaseURL(req)
-	require.Equal(t, "https://example.com", got)
-}
-
 // --- OauthProtectedResource ---
 
 func TestOauthProtectedResource(t *testing.T) {
@@ -148,8 +124,8 @@ func TestOauthProtectedResource_EscapesServerName(t *testing.T) {
 	}
 }
 
-func TestOauthProtectedResource_InvalidForwardedProto(t *testing.T) {
-	// X-Forwarded-Proto は外部から来る値。ベース URL として解析できない値でも panic せず 400 を返す。
+func TestOauthProtectedResource_InvalidHost(t *testing.T) {
+	// Host は外部から来る値。ベース URL として解析できない値でも panic せず 400 を返す。
 	h := &AuthHandler{}
 	srv := &config.Server{Name: "myserver"}
 
@@ -159,8 +135,7 @@ func TestOauthProtectedResource_InvalidForwardedProto(t *testing.T) {
 		"/.well-known/oauth-protected-resource/mcp/myserver",
 		nil,
 	)
-	req.Host = "gateway.example.com"
-	req.Header.Set("X-Forwarded-Proto", "1http")
+	req.Host = "gateway%zz.example.com"
 	rw := httptest.NewRecorder()
 
 	require.NotPanics(t, func() { h.OauthProtectedResource(rw, req, srv) })
@@ -413,6 +388,30 @@ func TestRegisterClientEndpoint_InvalidJSON(t *testing.T) {
 	err := json.Unmarshal(rw.Body.Bytes(), &body)
 	require.NoError(t, err)
 	require.Equal(t, "invalid_client_metadata", body["error"])
+}
+
+// 登録は未認証で受け付けて長く保存するので、大きな登録は保存しない。
+func TestRegisterClientEndpoint_OversizedBody_Rejected(t *testing.T) {
+	const valid = `{"redirect_uris":["https://client.example.com/cb"]}`
+	for name, body := range map[string]string{
+		"long value": `{"redirect_uris":["https://client.example.com/cb"],"client_name":"` +
+			strings.Repeat("x", maxDCRBodyBytes) + `"}`,
+		"trailing spaces": valid + strings.Repeat(" ", maxDCRBodyBytes),
+		"trailing value":  valid + valid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newMockStore(map[string]string{})
+			h := &AuthHandler{store: st}
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, "/myserver/auth/clients", strings.NewReader(body),
+			)
+			rw := httptest.NewRecorder()
+			h.RegisterClientEndpoint(rw, req, &config.Server{Name: "myserver"})
+			require.Equal(t, http.StatusBadRequest, rw.Code)
+			require.Contains(t, rw.Body.String(), "invalid_client_metadata")
+			require.Empty(t, st.data)
+		})
+	}
 }
 
 func TestRegisterClientEndpoint_NoRedirectURIs(t *testing.T) {

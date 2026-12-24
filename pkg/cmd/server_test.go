@@ -716,7 +716,7 @@ func TestNewHTTPHandler_WebSocketUpgradeSucceedsThroughLogging(t *testing.T) {
 		conn.Close(websocket.StatusNormalClosure, "")
 	})
 
-	handler := newHTTPHandler(mux)
+	handler := newHTTPHandler(mux, "")
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
@@ -742,7 +742,7 @@ func TestNewHTTPHandler_Logs(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	handler := newHTTPHandler(mux)
+	handler := newHTTPHandler(mux, "")
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
@@ -766,7 +766,7 @@ func TestNewHTTPHandler_SkipsProbeLogs(t *testing.T) {
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	srv := httptest.NewServer(newHTTPHandler(mux))
+	srv := httptest.NewServer(newHTTPHandler(mux, ""))
 	defer srv.Close()
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/readyz", nil)

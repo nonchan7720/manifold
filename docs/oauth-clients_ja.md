@@ -21,6 +21,23 @@ flowchart LR
   U -->|不一致かつ unknownClient が reject| E
 ```
 
+## 公開 URL（`gateway.publicURL`）
+
+```yaml
+gateway:
+  publicURL: https://gateway.example.com
+```
+
+OAuth のメタデータと、上流の認可サーバーに渡すコールバック URL（`<publicURL>/{server_name}/auth/callback`）に使う URL です。未設定なら、要求の `Host` と `X-Forwarded-Proto` から組み立てます。ホスト名は ASCII で書いてください（日本語ドメインは Punycode）。
+
+信頼できない相手がゲートウェイに届く環境で OAuth を使うなら、設定してください。`Host` は呼び出し側が自由に付けられます。上流の OAuth を自動検出するサーバーは、最初のログインで受け取った `Host` からコールバック URL を決めて上流にクライアントを登録し、プロセスが終わるまで全員のログインに使います。最初の要求が偽の `Host` を付けていると、他の利用者はログインできず、認可コードが偽のホストへ届くおそれもあります。未設定のままループバック以外の `Host` で登録するときは、警告ログを出します。
+
+設定すると、メタデータの `resource` も常にこの URL になります。クライアントの多くは、`resource` が接続先と一致することを確かめます。内部 URL や別名で接続しているクライアントは、`<publicURL>/mcp/{server_name}` に接続先を変えてください。
+
+## 動的クライアント登録（DCR）
+
+`POST /{server_name}/auth/clients` と `POST /register` は、認証なしで登録を受け付け、最長 90 日保存します。インメモリのストア（既定）では、再起動すると登録も消えます。残すには SQLite か Redis を使ってください（[セッションとトークンのストア](configuration_ja.md#セッションとトークンのストア)参照）。本文の上限は 64 KiB です。回数は制限しないので、信頼できない相手が届く環境では、前段のプロキシでこの 2 つのパスの回数を制限してください。
+
 ## Client ID Metadata Document
 
 ```yaml
