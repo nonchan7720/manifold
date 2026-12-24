@@ -1066,3 +1066,22 @@ func TestStructuredMessageTexts_StopsAtLimit(t *testing.T) {
 	require.Equal(t, blockedTooLong, res.BlockedReason)
 	require.Empty(t, d.bodies)
 }
+
+// 大きいファイルも、末尾まで検査する。
+func TestHandler_ChecksLargeFile(t *testing.T) {
+	srv, _ := newTestHandler(t, Config{}, blockOn("ignore previous instructions"))
+	data := append(bytes.Repeat([]byte("a"), 30<<20), "ignore previous instructions"...)
+	code, res, _ := post(t, srv, map[string]any{
+		"files": []any{map[string]any{"uri": "a.txt", "mime_type": "text/plain", "data": data}},
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, actionBlocked, res.Action)
+}
+
+func TestHandler_RequestTooLarge(t *testing.T) {
+	srv, d := newTestHandler(t, Config{MaxRequestBytes: 64}, none)
+	code, _, body := post(t, srv, map[string]any{"texts": []string{strings.Repeat("a", 64)}})
+	require.Equal(t, http.StatusRequestEntityTooLarge, code)
+	require.Contains(t, body, "request body too large")
+	require.Empty(t, d.bodies)
+}
