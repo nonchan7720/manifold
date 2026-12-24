@@ -761,6 +761,97 @@ func (h *AuthHandler) ownAuthServerDisabled(name string) bool {
 	return ok && v != nil && !v.UsesOwnAuthorizationServer()
 }
 
+// grantIsForServer は、name のサーバーに発行した認可コードやリフレッシュトークンを、srv の
+// トークンエンドポイントで使えるかを返す。別のサーバーで使えると、上流のトークンが、呼び出し側では
+// srv のものとして扱われ、srv のバックエンドへ送られうる。
+// srv が nil（パスにサーバー名の無い /token）か、name が空（古いデータ）なら区別しない。
+func grantIsForServer(name string, srv *config.Server) bool {
+	return srv == nil || name == "" || name == srv.Name
+}
+
+// refreshIsForServer は、session のリフレッシュトークンを srv のトークンエンドポイントで使えるかを
+// 返す。上流は、同じ利用者とクライアントに同じリフレッシュトークンを返すことがある。そのとき
+// 保存データは最後にログインしたサーバーの名前で上書きされるので、名前が違っても、srv が同じ上流の
+// クライアントを使うなら受け付ける（srv にログインしても同じトークンが得られる）。
+// srv に上流の OAuth 設定が無ければ拒否する。srv がこのトークンを発行したはずがなく、受け付けると、
+// 呼び出し元のトークンを転送するだけのサーバーへ、別のサーバーの上流のトークンが渡る。自動検出の
+// 前（再起動の直後など）も同じで、srv にログインし直せば検出される。
+func (h *AuthHandler) refreshIsForServer(session RefreshTokenSession, srv *config.Server) bool {
+	if grantIsForServer(session.MCPServerName, srv) {
+		return true
+	}
+	upstream := srv.EffectiveOAuth2()
+	if upstream == nil {
+		return false
+	}
+	clientID, _, err := h.resolveUpstreamClient(srv, session.ClientID)
+	return err == nil && clientID == session.OAuth2ClientID &&
+		upstream.TokenURL == session.OAuth2TokenURL
+}
+
+// withTokenHTTPClient は、上流のトークンエンドポイントへの要求に使うクライアントを ctx に入れる。
+// 本文に client_secret や認可コードが載るので、別のホストへのリダイレクトはたどらない。
+func (h *AuthHandler) withTokenHTTPClient(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oauth2.HTTPClient, client.WithSameHostRedirect(h.httpClient))
+}
+
+// rejectCallback は、srv のコールバックで session のログインを完了させてよいかを調べる。
+// 完了させないなら、応答を書き出して true を返す。
+func rejectCallback(
+	ctx context.Context, w http.ResponseWriter, session AuthSession, srv *config.Server,
+) bool {
+	// 別のサーバーで始めたログインを、このサーバーのものとして完了させない。保存した
+	// コールバック URL で交換するので、パスの取り違えを上流は拒否してくれない。
+	if !grantIsForServer(session.MCPServerName, srv) {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: session belongs to another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("session_mcp_server", util.SanitizeLog(session.MCPServerName)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
+		return true
+	}
+	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
+	if !srv.UsesOwnAuthorizationServer() {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
+		return true
+	}
+	return false
+}
+
+// rejectAuthCode は、code を srv のトークンエンドポイントで使えるかを調べる。
+// 使えないなら、応答を書き出して true を返す。
+func (h *AuthHandler) rejectAuthCode(
+	ctx context.Context, w http.ResponseWriter, data AuthCodeData, code string, srv *config.Server,
+) bool {
+	// forwardCallerToken へ切り替えたサーバーのコードは使わせない（コードは消費する）
+	if h.ownAuthServerDisabled(data.MCPServerName) {
+		slog.WarnContext(
+			ctx,
+			"auth code rejected: server no longer uses its own authorization server",
+			slog.String("mcp_server", util.SanitizeLog(data.MCPServerName)),
+		)
+		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		return true
+	}
+
+	if !grantIsForServer(data.MCPServerName, srv) {
+		slog.WarnContext(ctx, "auth code rejected: issued for another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("issued_for", util.SanitizeLog(data.MCPServerName)))
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		return true
+	}
+	return false
+}
+
 func (h *AuthHandler) CallbackEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -813,26 +904,7 @@ func (h *AuthHandler) CallbackEndpoint(
 		http.Error(w, "server not found", http.StatusNotFound)
 		return
 	}
-	// 別のサーバーで始めたログインを、このサーバーのものとして完了させない。保存した
-	// コールバック URL で交換するので、パスの取り違えを上流は拒否してくれない。
-	if session.MCPServerName != "" && session.MCPServerName != srv.Name {
-		slog.WarnContext(
-			ctx,
-			"callback rejected: session belongs to another server",
-			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
-			slog.String("session_mcp_server", util.SanitizeLog(session.MCPServerName)),
-		)
-		http.Error(w, "invalid or expired session", http.StatusBadRequest)
-		return
-	}
-	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
-	if !srv.UsesOwnAuthorizationServer() {
-		slog.WarnContext(
-			ctx,
-			"callback rejected: server no longer uses its own authorization server",
-			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
-		)
-		http.Error(w, "invalid or expired session", http.StatusBadRequest)
+	if rejectCallback(ctx, w, session, srv) {
 		return
 	}
 
@@ -955,7 +1027,7 @@ func (h *AuthHandler) TokenEndpoint(
 	)
 
 	if grantType == "refresh_token" {
-		h.handleRefreshTokenGrant(w, r, clientID)
+		h.handleRefreshTokenGrant(w, r, clientID, srv)
 		return
 	}
 
@@ -993,15 +1065,7 @@ func (h *AuthHandler) TokenEndpoint(
 		return
 	}
 
-	// forwardCallerToken へ切り替えたサーバーのコードは使わせない（コードは消費する）
-	if h.ownAuthServerDisabled(authCodeData.MCPServerName) {
-		slog.WarnContext(
-			ctx,
-			"auth code rejected: server no longer uses its own authorization server",
-			slog.String("mcp_server", util.SanitizeLog(authCodeData.MCPServerName)),
-		)
-		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+	if h.rejectAuthCode(ctx, w, authCodeData, code, srv) {
 		return
 	}
 
@@ -1112,7 +1176,7 @@ func (h *AuthHandler) exchangeUpstreamToken(
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/exchangeUpstreamToken")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, h.httpClient)
+	ctx = h.withTokenHTTPClient(ctx)
 	oauthCfg := &oauth2.Config{
 		ClientID:     session.OAuth2ClientID,
 		ClientSecret: session.OAuth2ClientSecret,
@@ -1551,6 +1615,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	w http.ResponseWriter,
 	r *http.Request,
 	clientID string,
+	srv *config.Server,
 ) {
 	ctx := r.Context()
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/handleRefreshTokenGrant")
@@ -1600,6 +1665,14 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		return
 	}
 
+	if !h.refreshIsForServer(rtSession, srv) {
+		slog.WarnContext(ctx, "refresh rejected: issued for another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("issued_for", util.SanitizeLog(rtSession.MCPServerName)))
+		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		return
+	}
+
 	if rtSession.ClientID != "" && clientID != rtSession.ClientID {
 		slog.WarnContext(ctx, "client_id mismatch in refresh request",
 			slog.String("expected", rtSession.ClientID),
@@ -1617,7 +1690,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 			AuthStyle: upstreamAuthStyle(rtSession.OAuth2ClientSecret),
 		},
 	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, h.httpClient)
+	ctx = h.withTokenHTTPClient(ctx)
 	ts := oauthCfg.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken})
 	newToken, err := ts.Token()
 	if err != nil {

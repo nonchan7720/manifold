@@ -142,12 +142,13 @@ type HTTPGuardrail struct {
 var _ Guardrail = (*HTTPGuardrail)(nil)
 
 // NewHTTPGuardrail は cfg の URL を呼ぶ Guardrail を返す。httpClient が nil なら
-// cfg.Timeout を持つ既定のクライアントを使う。
+// cfg.Timeout を持ち、別のホストへのリダイレクトをたどらない既定のクライアントを使う。
 func NewHTTPGuardrail(cfg config.GuardrailConfig, httpClient *http.Client) *HTTPGuardrail {
 	if httpClient == nil {
 		httpClient = &http.Client{
-			Transport: client.CustomTransport(),
-			Timeout:   cfg.TimeoutOrDefault(),
+			Transport:     client.CustomTransport(),
+			Timeout:       cfg.TimeoutOrDefault(),
+			CheckRedirect: client.SameHostRedirect,
 		}
 	}
 	return &HTTPGuardrail{url: cfg.URL, headers: cfg.Headers, httpClient: httpClient}
