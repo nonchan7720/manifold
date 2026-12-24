@@ -28,7 +28,7 @@ gateway:
   publicURL: https://gateway.example.com
 ```
 
-The URL used in the OAuth metadata and in the callback URL given to the upstream authorization server (`<publicURL>/{server_name}/auth/callback`). When unset, it is built from the request's `Host` and `X-Forwarded-Proto`.
+The URL used in the OAuth metadata and in the callback URL given to the upstream authorization server (`<publicURL>/{server_name}/auth/callback`). When unset, it is built from the request's `Host` and `X-Forwarded-Proto`. Write the host name in ASCII (use Punycode for internationalized names).
 
 Set it if you use OAuth where untrusted parties can reach the gateway. A caller can send any `Host`. A server whose upstream OAuth is auto-discovered takes the callback URL from the `Host` of the first login, registers a client with the upstream using it, and uses that client for everyone's logins until the process exits. If that first request carried a forged `Host`, other users cannot log in, and an authorization code could reach the forged host. Manifold logs a warning when it registers a client with a non-loopback `Host` and this setting is unset.
 
