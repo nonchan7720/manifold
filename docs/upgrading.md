@@ -178,7 +178,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **For MCP servers whose upstream OAuth is discovered automatically, only the needed scopes are requested.** 1.32.x and earlier requested every scope the authorization server advertised (`scopes_supported`), so the gateway could end up holding a token with scopes for other APIs or for administration. It now requests the scopes the backend advertises (see [Authentication](authentication.md)).
 
-- If you relied on a scope the backend does not advertise, the permission is missing after the next login. Configure `oauth2` and list the scopes you need in `scopes`.
+- If you relied on a scope the backend does not advertise, the permission is missing after the next login. Configure `oauth2` and list the scopes you need in `scopes`. Do the same if the login now fails with an error such as `invalid_scope`, because the authorization server does not accept a scope the backend advertises.
 - Clients that are already logged in keep their current scopes until they log in again.
 - Persistent data does not change. During a **rolling update**, pods still on 1.32.x request scopes as before. A **rollback** restores the previous behavior.
 
