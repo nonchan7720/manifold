@@ -28,6 +28,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/api"
 	"github.com/nonchan7720/manifold/pkg/internal/client"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 type ToolFunc func(ctx context.Context, input map[string]any) (body []byte, contentType string, _ error)
@@ -73,11 +74,11 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 		specClient := client.HTTPClient()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, specPath, nil)
 		if err != nil {
-			return nil, err
+			return nil, util.RedactError(err)
 		}
 		r, err := specClient.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, util.RedactError(err)
 		}
 		defer r.Body.Close() //nolint: errcheck
 		if r.StatusCode >= 400 {

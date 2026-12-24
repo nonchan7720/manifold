@@ -193,6 +193,20 @@ func TestDoRequest_InvalidURL(t *testing.T) {
 	require.Error(t, err)
 }
 
+// エラーはツールの結果として呼び出し元に返るので、クエリに載せた API キーを残さない。
+func TestDoRequest_ConnectError_RedactsURL(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	resp, err := DoRequestWithBody(
+		context.Background(), &http.Client{}, server.URL+"/pets?custom=SECRET", "get", nil, "", nil,
+	)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	require.ErrorContains(t, err, server.URL)
+	require.NotContains(t, err.Error(), "SECRET")
+}
+
 // GET でも body を渡せばそのまま送る（GET に body を取る API のため）。
 func TestDoRequest_GET_WithBody(t *testing.T) {
 	var receivedContentType string

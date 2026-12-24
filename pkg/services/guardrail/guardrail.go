@@ -227,8 +227,10 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 		// 送った画像と同じものを返しただけなら、書き換えではない。images を返したのに
 		// 送ったものと違えば、空（すべて取り除いた）でも書き換えとして扱う。
 		filesRewritten := out.Images != nil && !slices.Equal(out.Images, images)
-		if len(req.Texts) == 0 && (len(files) > 0 || len(images) > 0 && out.Images == nil) {
-			// 送ったのがファイルだけなら、書き換えたいのはファイルしかない。
+		if slices.Equal(out.Texts, req.Texts) &&
+			(len(files) > 0 || len(images) > 0 && out.Images == nil) {
+			// テキストを変えていない（テキストを送っていないときも含む）なら、書き換えたいのは
+			// ファイルしかない。
 			filesRewritten = true
 		}
 		return Result{
@@ -245,13 +247,27 @@ func (g *HTTPGuardrail) Apply(ctx context.Context, req Request) (_ Result, rErr 
 // それ以外を運ぶ files に分ける。
 func splitFiles(files []File) (images []string, rest []apiFile) {
 	for _, f := range files {
-		if isImage(f) {
+		if IsRTF(f.Data) {
+			// text/rtf のままだと、そのまま読めるテキストとして検査され、中の文章が読まれない。
+			// image/* の申告も信じない。images には種類が付かず、画像として扱われてしまう。
+			f.MIMEType = rtfType
+		} else if isImage(f) {
 			images = append(images, base64.StdEncoding.EncodeToString(f.Data))
 			continue
 		}
 		rest = append(rest, apiFile(f))
 	}
 	return images, rest
+}
+
+const rtfType = "application/rtf"
+
+// IsRTF は data が RTF かを返す。RTF は ASCII だけで書かれるのでテキストとして読めるが、中の文章を
+// \'68 や \u104 のように符号化できるので、開かないと何が書いてあるか分からない。
+func IsRTF(data []byte) bool {
+	// 読み手は、先頭の {\rtf1 の "f1" が無くても、前に空白があっても開くことがある。
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte(`{\rt`))
 }
 
 // isImage は f が画像かを返す。申告された種類（image/*）に加えて、中身からも判定する。

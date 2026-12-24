@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/storage"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
@@ -415,6 +416,72 @@ func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	require.Equal(t, map[string]any{"email": "a@example.com"}, result.StructuredContent)
 }
 
+// リソースリンクの名前と説明は、呼び出し元の LLM が読むので検査する。URI は秘匿値を含みうる
+// ので送らない。
+func TestGuardrailPostCall_ResourceLink(t *testing.T) {
+	link := &mcp.ResourceLink{
+		URI:         "https://s3.example/x?X-Amz-Signature=secret",
+		Name:        "a@example.com.txt",
+		Description: "from a@example.com",
+	}
+	g := &fakeGuardrail{fn: maskEmail}
+
+	got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{link}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"a@example.com.txt", "from a@example.com"}, g.requests[0].Texts)
+	require.Equal(t, &mcp.ResourceLink{
+		URI:         "https://s3.example/x?X-Amz-Signature=secret",
+		Name:        "[EMAIL].txt",
+		Description: "from [EMAIL]",
+	}, got.(*mcp.CallToolResult).Content[0])
+	require.Equal(t, "from a@example.com", link.Description, "the original is not changed")
+
+	// A2A エージェントのファイルは、名前が無ければ URL を名前にする。
+	g = &fakeGuardrail{fn: maskEmail}
+	_, err = guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.ResourceLink{URI: link.URI, Name: link.URI},
+		}})
+	require.NoError(t, err)
+	require.Empty(t, g.requests)
+}
+
+// 説明の中に URI が書かれていても、署名などをガードレールへ送らず、呼び出し元には元のまま返す。
+func TestGuardrailPostCall_ResourceLinkURIInDescription(t *testing.T) {
+	const uri = "https://s3.example/k?X-Amz-Signature=secret"
+	for _, tt := range []struct{ name, uri, description, sent, want string }{
+		{
+			"rewritten", uri, "Get " + uri + " (a@example.com)",
+			"Get https://s3.example/REDACTED (a@example.com)", "Get " + uri + " ([EMAIL])",
+		},
+		{
+			"not rewritten", uri, uri + " or https://s3.example/REDACTED",
+			"https://s3.example/REDACTED or https://s3.example/REDACTED",
+			uri + " or https://s3.example/REDACTED",
+		},
+		// ホストの無い URI で、説明の一部を検査から隠せないようにする。
+		{"not a URL", "e", "secret", "secret", "secret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &fakeGuardrail{fn: maskEmail}
+			got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+				GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{
+					&mcp.ResourceLink{
+						URI:         tt.uri,
+						Name:        "a@example.com",
+						Description: tt.description,
+					},
+				}})
+			require.NoError(t, err)
+			require.Equal(t, []string{"a@example.com", tt.sent}, g.requests[0].Texts)
+			link := got.(*mcp.CallToolResult).Content[0].(*mcp.ResourceLink)
+			require.Equal(t, "[EMAIL]", link.Name)
+			require.Equal(t, tt.want, link.Description)
+		})
+	}
+}
+
 // storage が無いとき、文書は base64 のテキストで返る。中身はファイルとして検査し、同じ中身の
 // base64 はテキストとして送らない（ガードレールが受け付ける大きさを超えやすくなる）。
 // base64 にしないで返した応答は、これまでどおりテキストとして検査する。
@@ -532,8 +599,19 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			require.Equal(t, presigned, res.Content[0].(*mcp.ResourceLink).URI)
 			require.Len(t, g.requests, 1)
 			require.Equal(t, []guardrail.File{want}, g.requests[0].Files)
+			require.Empty(t, g.requests[0].Texts, "the link is made by the gateway")
 		})
 	}
+	t.Run("intervened", func(t *testing.T) {
+		stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"action":"GUARDRAIL_INTERVENED"}`))
+		}))
+		t.Cleanup(stub.Close)
+		g := guardrail.NewHTTPGuardrail(config.GuardrailConfig{URL: stub.URL}, http.DefaultClient)
+		_, err := newClient(t, g, files).CallTool(t.Context(), &mcp.CallToolParams{Name: "field"})
+		require.ErrorContains(t, err, "the guardrail would rewrite a file")
+		require.NotContains(t, err.Error(), "s3.example")
+	})
 	t.Run("blocked", func(t *testing.T) {
 		g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
 			return guardrail.Result{Action: guardrail.ActionBlocked, BlockedReason: "bad"}, nil
@@ -555,6 +633,7 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 		_, err := newClient(t, g, GuardrailOptions{PostCall: true}).
 			CallTool(t.Context(), &mcp.CallToolParams{Name: "image"})
 		require.NoError(t, err)
-		require.Empty(t, g.requests)
+		require.Len(t, g.requests, 1, "the name and description of the link are checked")
+		require.Empty(t, g.requests[0].Files)
 	})
 }

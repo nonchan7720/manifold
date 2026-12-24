@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // OpenAPI モードのサーバーの prompts（mcpServers.<name>.prompts）。
@@ -260,7 +261,7 @@ func (s *urlPromptSource) prompts(ctx context.Context) (_ *promptSet, rErr error
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch prompts: %w", err)
+		return nil, fmt.Errorf("fetch prompts: %w", util.RedactError(err))
 	}
 	defer resp.Body.Close() //nolint: errcheck
 	if resp.StatusCode >= http.StatusBadRequest {
