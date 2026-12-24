@@ -321,7 +321,7 @@ func TestAuditMiddleware_RecordsResourceReads(t *testing.T) {
 	lines := decodeAuditLines(t, &buf)
 	require.Len(t, lines, 2)
 	require.Equal(t, "resource_read", lines[0]["event"])
-	require.Equal(t, "https://files.example.com/a?page=2&token=REDACTED", lines[0]["resource"])
+	require.Equal(t, "https://files.example.com/a?REDACTED", lines[0]["resource"])
 	require.NotContains(t, lines[0], "tool")
 	require.Equal(t, AuditOutcomeSuccess, lines[0]["outcome"])
 	require.Equal(t, AuditOutcomeError, lines[1]["outcome"])
