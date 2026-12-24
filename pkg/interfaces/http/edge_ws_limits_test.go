@@ -3,7 +3,9 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
@@ -419,4 +421,142 @@ func TestEdgeWSHandler_TooManyTabsOrLongAppSession_RejectsAppUp(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the connection did not survive the rejected app.up")
 	}
+}
+
+// blockingFrameSender は、release が閉じるまでどの書き込みも終わらない（読まない相手）。
+type blockingFrameSender struct{ blocked, release chan struct{} }
+
+func (s *blockingFrameSender) SendEdgeFrame(context.Context, mcpsrv.EdgeEnvelope) error {
+	select {
+	case s.blocked <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return errors.New("closed")
+}
+
+// 同じタブの app.up を繰り返しても、処理中の数は上限で止まり、ゲートウェイの処理は 1 つずつ進む。
+func TestEdgeConnSession_AppUpFlood_BoundsPendingWork(t *testing.T) {
+	handler, _, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	replies := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		var f mcpsrv.EdgeEnvelope
+		if wsjson.Read(r.Context(), conn, &f) == nil {
+			replies <- f.Message
+		}
+	}))
+	defer server.Close()
+	conn, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow()
+
+	sess := newEdgeConnSession(
+		"conn-1", conn, []domainedge.IdentityKey{domainedge.StaticIdentityKey}, handler.gateway,
+	)
+	sender := &blockingFrameSender{
+		blocked: make(chan struct{}, 1), release: make(chan struct{}),
+	}
+	sess.sender = sender
+	pending := func() int {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.pendingAppUps
+	}
+	up := mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAppUp, Origin: edgeTestOrigin, AppSession: "tab",
+	}
+	sess.handleAppUp(t.Context(), up)
+	<-sender.blocked // ここから後の app.up は、これが終わるまで進まない
+	for range edgeMaxPendingAppUps {
+		sess.handleAppUp(t.Context(), up)
+	}
+	require.Contains(t, <-replies, "too many app.up")
+	require.Equal(t, edgeMaxPendingAppUps, pending())
+
+	sess.closeAllChannels()
+	close(sender.release)
+	require.Eventually(t, func() bool { return pending() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// app.down を挟んでも、同じタブの次の app.up は前の処理の終了を待つ。待たないと、遅れて終わった
+// 前の処理の後始末が、新しいバインドを外してしまう。
+func TestEdgeConnSession_AppUpAfterAppDown_WaitsForPrevious(t *testing.T) {
+	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	key := domainedge.StaticIdentityKey
+	sess := newEdgeConnSession("conn-1", nil, []domainedge.IdentityKey{key}, handler.gateway)
+	sender := &blockingFrameSender{
+		blocked: make(chan struct{}, 1), release: make(chan struct{}),
+	}
+	sess.sender = sender
+	frame := mcpsrv.EdgeEnvelope{Origin: edgeTestOrigin, AppSession: "tab"}
+	sess.handleAppUp(t.Context(), frame)
+	<-sender.blocked
+	sess.handleAppDown(t.Context(), frame)
+
+	connectFakeTabToSession(t, sess, edgeTestOrigin, "tab")
+	time.Sleep(50 * time.Millisecond)
+	_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+	require.False(t, ok, "the second app.up must wait for the first")
+
+	close(sender.release)
+	require.Eventually(t, func() bool {
+		_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+		return ok
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool {
+		_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+		return !ok
+	}, 100*time.Millisecond, 10*time.Millisecond)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	require.Empty(t, sess.lastAppUp)
+}
+
+// app.up の処理の間にタブが閉じたら、バインドを残さない。
+func TestEdgeConnSession_AppDownDuringAppUp_LeavesNoBinding(t *testing.T) {
+	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	key := domainedge.StaticIdentityKey
+	sess := newEdgeConnSession("conn-1", nil, []domainedge.IdentityKey{key}, handler.gateway)
+	bind := func(connID string) {
+		registry.Bind(t.Context(), domainedge.Binding{
+			IdentityKey: key, Origin: edgeTestOrigin, AppSession: "tab", ConnID: connID,
+		}, nil)
+	}
+	sess.sender = &detachingSender{sess: sess, key: "k"}
+	up := mcpsrv.EdgeEnvelope{Origin: edgeTestOrigin, AppSession: "tab"}
+
+	bind("conn-1")
+	tab := &edgeTabChannel{ch: make(chan json.RawMessage)}
+	sess.channels["k"] = tab
+	sess.bringAppUp(t.Context(), up, "k", tab)
+	_, ok := registry.Resolve(t.Context(), key, edgeTestOrigin)
+	require.False(t, ok)
+
+	// 同じタブが新しい接続でつながり直していれば、そのバインドには触らない。
+	bind("conn-2")
+	tab = &edgeTabChannel{ch: make(chan json.RawMessage)}
+	sess.channels["k"] = tab
+	sess.bringAppUp(t.Context(), up, "k", tab)
+	_, ok = registry.Resolve(t.Context(), key, edgeTestOrigin)
+	require.True(t, ok)
+}
+
+// detachingSender は、最初の書き込みのときにタブのチャネルを閉じて外す（app.down と同じ）。
+type detachingSender struct {
+	sess *edgeConnSession
+	key  string
+}
+
+func (s *detachingSender) SendEdgeFrame(context.Context, mcpsrv.EdgeEnvelope) error {
+	s.sess.mu.Lock()
+	defer s.sess.mu.Unlock()
+	if tab, ok := s.sess.channels[s.key]; ok {
+		delete(s.sess.channels, s.key)
+		close(tab.ch)
+	}
+	return nil
 }

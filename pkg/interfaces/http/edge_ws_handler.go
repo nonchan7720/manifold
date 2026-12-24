@@ -40,6 +40,12 @@ const (
 	edgeIncomingBuffer = 32
 	// edgeMaxTabs は、1 接続で同時に扱うタブ（origin と appSession の組）の上限。
 	edgeMaxTabs = 256
+	// edgeMaxPendingAppUps は、1 接続で処理中の app.up の上限。同じタブの app.up は前のものを
+	// 置き換えるので edgeMaxTabs には数えられず、繰り返し送られると処理が溜まる。
+	edgeMaxPendingAppUps = 2 * edgeMaxTabs
+	// edgeWriteTimeout は、拡張へ 1 フレームを書き終えるまでの上限。過ぎると接続を閉じる。
+	// 上限が無いと、読まない相手への書き込みを待つ処理が残り続ける。
+	edgeWriteTimeout = edgeHeartbeatTimeout
 	// edgeMaxAppSessionLen は appSession の長さの上限（拡張が作るのは UUID 程度の長さ）。
 	// appSession はタブが消えるまで保持するキーに入るので、edgeMaxBufferedBytes とは別に抑える。
 	edgeMaxAppSessionLen = 256
@@ -106,7 +112,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
-	err = wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+	err = writeEdgeFrame(ctx, conn, mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
 		Origins:      h.gateway.Origins(),
@@ -187,6 +193,11 @@ type edgeConnSession struct {
 
 	mu       sync.Mutex
 	channels map[string]*edgeTabChannel
+	// pendingAppUps は処理中の app.up の数。
+	pendingAppUps int
+	// lastAppUp は、タブごとの最後の app.up の ready。処理中のものだけを持つ。app.down で
+	// channels から消えたあとも残り、次の app.up が前の処理の終了を待てるようにする。
+	lastAppUp map[string]chan struct{}
 	// closing は、閉じたあとも未読の payload が残っているチャネル。セッションが読み終わる
 	// まではメモリに残るので、edgeMaxBufferedBytes に数える。
 	closing []*edgeTabChannel
@@ -198,6 +209,8 @@ type edgeTabChannel struct {
 	// sizes は直近に送った payload のバイト数（古い順）。受信側は先頭から読むので、
 	// 末尾の len(ch) 件がチャネルに残っている分になる。
 	sizes []int
+	// ready は、このチャネルを作った app.up の処理が終わると閉じる。
+	ready chan struct{}
 }
 
 // send は payload をチャネルへ入れる。満杯なら false を返す。
@@ -302,6 +315,11 @@ func (s *edgeConnSession) closeAllChannels() {
 	}
 }
 
+// reply は、拡張へフレームを返す。書けなければ接続が閉じ、読み取りループが終わる。
+func (s *edgeConnSession) reply(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	_ = writeEdgeFrame(ctx, s.conn, frame)
+}
+
 // closeTabLocked は、channels から外した tab を閉じる。s.mu を持って呼ぶこと。
 // 未読の payload は捨てない。結果を返した直後にページが移動して app.down が届いても、
 // その結果は呼び出し元に渡せるようにするため。
@@ -311,7 +329,7 @@ func (s *edgeConnSession) closeTabLocked(tab *edgeTabChannel) {
 	s.pruneClosingLocked()
 }
 
-// discardTab は、登録に失敗した tab を閉じ、未読の payload を捨てる。
+// discardTab は、登録に失敗した（または登録の間に閉じられた）tab を閉じ、未読の payload を捨てる。
 //
 // channels から外すと closeAllChannels の対象でなくなるので、ここで閉じる。閉じないと、
 // HandleAppUp が止められなかった SDK の読み取りゴルーチンがこのチャネルを待ち続けて残る。
@@ -345,14 +363,14 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 	case mcpsrv.EdgeFrameMCP:
 		s.routeMCPFrame(frame)
 	case mcpsrv.EdgeFramePing:
-		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePong})
+		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePong})
 	case mcpsrv.EdgeFramePong:
 		// heartbeat の応答。特に処理は無い。
 	case mcpsrv.EdgeFrameAuth, mcpsrv.EdgeFrameReady, mcpsrv.EdgeFrameError:
 		// これらは M → 拡張方向専用のフレーム。拡張から送られてきたら不正入力として扱う。
 		fallthrough
 	default:
-		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
 			Message: "unknown frame type: " + string(frame.Type),
 		})
@@ -361,7 +379,7 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 
 func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
 	if !s.gateway.IsKnownOrigin(frame.Origin) {
-		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
 			Message: "origin not allowed: " + frame.Origin,
 		})
@@ -369,7 +387,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	}
 
 	if len(frame.AppSession) > edgeMaxAppSessionLen {
-		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
 			Message: "appSession is too long",
 		})
@@ -382,41 +400,96 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
 	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
-	tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
+	tab := &edgeTabChannel{
+		ch:    make(chan json.RawMessage, edgeIncomingBuffer),
+		ready: make(chan struct{}),
+	}
 	s.mu.Lock()
 	// A second app.up for the same (origin, appSession) replaces the
 	// binding; close the entry it displaces so its HandleAppUp goroutine
 	// doesn't leak (see routeMCPFrame/closeAllChannels for the rest of this
 	// channel's ownership contract: s is always the one that closes it).
 	previous, replaced := s.channels[key]
-	if !replaced && len(s.channels) >= edgeMaxTabs {
+	rejected := ""
+	switch {
+	case !replaced && len(s.channels) >= edgeMaxTabs:
+		rejected = "too many tabs on this connection"
+	case s.pendingAppUps >= edgeMaxPendingAppUps:
+		rejected = "too many app.up frames in progress on this connection"
+	}
+	if rejected != "" {
 		s.mu.Unlock()
-		_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
-			Type:    mcpsrv.EdgeFrameError,
-			Message: "too many tabs on this connection",
-		})
+		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: rejected})
 		return
 	}
 	if replaced {
 		s.closeTabLocked(previous)
 	}
 	s.channels[key] = tab
+	s.pendingAppUps++
+	previousReady := s.lastAppUp[key]
+	if s.lastAppUp == nil {
+		s.lastAppUp = map[string]chan struct{}{}
+	}
+	s.lastAppUp[key] = tab.ready
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
 	// 塞がないよう非同期に実行する。
 	go func() {
-		err := s.runAppUp(ctx, frame, tab.ch)
-		if err != nil {
-			slog.ErrorContext(ctx, "edge app.up failed",
-				slog.String("origin", frame.Origin), slog.Any("error", err))
-			_ = wsjson.Write(ctx, s.conn, mcpsrv.EdgeEnvelope{
-				Type:    mcpsrv.EdgeFrameError,
-				Message: err.Error(),
-			})
-			s.discardTab(key, tab)
+		defer func() {
+			close(tab.ready)
+			s.mu.Lock()
+			s.pendingAppUps--
+			if s.lastAppUp[key] == tab.ready {
+				delete(s.lastAppUp, key)
+			}
+			s.mu.Unlock()
+		}()
+		if previousReady != nil {
+			// 前の app.up が後から終わって、新しいほうのバインドを置き換えたり外したり
+			// しないように待つ。前のチャネルは閉じてあるので、待つのは短い間だけ。
+			<-previousReady
 		}
+		s.bringAppUp(ctx, frame, key, tab)
 	}()
+}
+
+// isCurrent は、tab がまだ key のチャネルかを返す。置き換え、app.down、切断のあとは false。
+func (s *edgeConnSession) isCurrent(key string, tab *edgeTabChannel) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.channels[key] == tab
+}
+
+// bringAppUp は 1 つの app.up を処理する。失敗したとき、または処理の間にタブが閉じたときは、
+// このタブのバインドを残さない（残ると、死んだセッションがそのタブとして見え続ける）。
+func (s *edgeConnSession) bringAppUp(
+	ctx context.Context,
+	frame mcpsrv.EdgeEnvelope,
+	key string,
+	tab *edgeTabChannel,
+) {
+	if !s.isCurrent(key, tab) {
+		// 待っている間に置き換えられたか、閉じられた
+		s.discardTab(key, tab)
+		return
+	}
+	err := s.runAppUp(ctx, frame, tab.ch)
+	current := s.isCurrent(key, tab)
+	if err == nil && current {
+		return
+	}
+	s.gateway.HandleAppDown(
+		context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
+	)
+	s.discardTab(key, tab)
+	if err == nil || !current {
+		return
+	}
+	slog.ErrorContext(ctx, "edge app.up failed",
+		slog.String("origin", frame.Origin), slog.Any("error", err))
+	s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: err.Error()})
 }
 
 // runAppUp runs HandleAppUp for one app.up frame and converts a panic into an
@@ -456,7 +529,7 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 	}
 	s.mu.Unlock()
 
-	s.gateway.HandleAppDown(ctx, s.identityKeys, frame.Origin, frame.AppSession)
+	s.gateway.HandleAppDown(ctx, s.identityKeys, frame.Origin, frame.AppSession, s.connID)
 }
 
 // routeMCPFrame sends under s.mu so it can never race with the close calls in
@@ -492,5 +565,11 @@ type wsFrameSender struct {
 }
 
 func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnvelope) error {
-	return wsjson.Write(ctx, s.conn, frame)
+	return writeEdgeFrame(ctx, s.conn, frame)
+}
+
+func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
+	ctx, cancel := context.WithTimeout(ctx, edgeWriteTimeout)
+	defer cancel()
+	return wsjson.Write(ctx, conn, frame)
 }

@@ -230,6 +230,54 @@ func TestReverseGateway_HandleAppUp_ThenResolveServer_ForwardsToolCall(t *testin
 	require.Equal(t, "dom-snapshot", text.Text)
 }
 
+// 置き換えられるタブが遅いツールを実行していても、新しいタブの app.up は待たされない。
+// 実行中の呼び出しは、最後まで結果を返す。
+func TestReverseGateway_HandleAppUp_DoesNotWaitForDisplacedTabCalls(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey, Origin: "https://app1.example.com",
+		AppSession: "tab-a", ConnID: "conn-a",
+	}
+	page := connectFakeTab(t, gateway, binding)
+	started, release := make(chan struct{}), make(chan struct{})
+	page.AddTool(
+		&mcp.Tool{Name: "read_dom", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(started)
+			<-release
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow"}}}, nil
+		},
+	)
+	srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
+	require.NoError(t, err)
+	session := connectSession(t, srv)
+	called := make(chan string, 1)
+	go func() {
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_dom"})
+		if err != nil || len(res.Content) == 0 {
+			called <- fmt.Sprint(err)
+			return
+		}
+		called <- res.Content[0].(*mcp.TextContent).Text
+	}()
+	<-started
+
+	bound := make(chan struct{})
+	binding.AppSession, binding.ConnID = "tab-b", "conn-b"
+	go func() {
+		defer close(bound)
+		connectFakeTab(t, gateway, binding)
+	}()
+	select {
+	case <-bound:
+	case <-time.After(5 * time.Second):
+		t.Error("app.up waited for the displaced tab's running call")
+	}
+	close(release)
+	require.Equal(t, "slow", <-called)
+	<-bound
+}
+
 func TestReverseGateway_HandleAppDown_ToolCallReturnsFriendlyError(t *testing.T) {
 	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
 	binding := domainedge.Binding{
@@ -244,6 +292,7 @@ func TestReverseGateway_HandleAppDown_ToolCallReturnsFriendlyError(t *testing.T)
 		[]domainedge.IdentityKey{binding.IdentityKey},
 		binding.Origin,
 		binding.AppSession,
+		binding.ConnID,
 	)
 
 	srv, err := gateway.ResolveServer(staticResolveCtx(t), "app1")
@@ -385,6 +434,58 @@ func TestReverseGateway_HandleAppUp_MultipleIdentityKeys_BindsEachKey(t *testing
 	}
 }
 
+// 2 つの identityKey を持つタブが、片方を別のブラウザのタブに取られても、残りからは使い続けられる。
+func TestReverseGateway_HandleAppUp_PartlyDisplacedTab_KeepsServingOtherKeys(t *testing.T) {
+	gateway, registry := newTestReverseGatewayWithRegistry(
+		t, staticReverseServers(), staticEdgeConfig(),
+	)
+	const origin = "https://app1.example.com"
+	pageA := connectFakeTabMultiKey(
+		t, gateway, []domainedge.IdentityKey{"oauth:u", "saml:u"},
+		domainedge.Binding{Origin: origin, AppSession: "tab-a", ConnID: "conn-a"},
+	)
+	handleA, ok := registry.Resolve(t.Context(), "saml:u", origin)
+	require.True(t, ok)
+	connectFakeTab(t, gateway, domainedge.Binding{
+		IdentityKey: "oauth:u", Origin: origin, AppSession: "tab-b", ConnID: "conn-b",
+	})
+	handleB, ok := registry.Resolve(t.Context(), "oauth:u", origin)
+	require.True(t, ok)
+	require.False(t, handleA == handleB) //nolint:testifylint // NotEqual は中身まで比べ、通信中のセッションと競合する
+
+	toolNames := func(key domainedge.IdentityKey) []string {
+		srv, err := gateway.ResolveServer(domainedge.WithIdentityKey(t.Context(), key), "app1")
+		require.NoError(t, err)
+		result, err := connectSession(t, srv).ListTools(t.Context(), nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(result.Tools))
+		for _, tool := range result.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+	// A のツールの変更は、A がまだ持っている identityKey の一覧にだけ反映する。
+	pageA.AddTool(
+		&mcp.Tool{Name: "only_in_a", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	)
+	require.Eventually(t, func() bool {
+		return slices.Contains(toolNames("saml:u"), "only_in_a")
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NotContains(t, toolNames("oauth:u"), "only_in_a")
+
+	// 残りの identityKey も取られたら、A のセッションは閉じる。
+	connectFakeTab(t, gateway, domainedge.Binding{
+		IdentityKey: "saml:u", Origin: origin, AppSession: "tab-c", ConnID: "conn-c",
+	})
+	require.Eventually(t, func() bool {
+		_, err := handleA.(*mcp.ClientSession).ListTools(t.Context(), nil)
+		return err != nil
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestReverseGateway_HandleAppDown_MultipleIdentityKeys_UnbindsAllKeys(t *testing.T) {
 	gateway, registry := newTestReverseGatewayWithRegistry(
 		t,
@@ -399,7 +500,9 @@ func TestReverseGateway_HandleAppDown_MultipleIdentityKeys_UnbindsAllKeys(t *tes
 	identityKeys := []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}
 	connectFakeTabMultiKey(t, gateway, identityKeys, binding)
 
-	gateway.HandleAppDown(t.Context(), identityKeys, binding.Origin, binding.AppSession)
+	gateway.HandleAppDown(
+		t.Context(), identityKeys, binding.Origin, binding.AppSession, binding.ConnID,
+	)
 
 	for _, key := range identityKeys {
 		_, ok := registry.Resolve(t.Context(), key, binding.Origin)
@@ -722,44 +825,29 @@ func TestReverseGateway_ResolveServer_RemotePairing_DifferentIdentityKeys_Distin
 	require.NotSame(t, srvA, srvB, "each identityKey must get its own per-user server")
 }
 
-func TestReverseGateway_ResolveServer_ConcurrentFirstAccess_BuildsOnce(t *testing.T) {
+// identityKey はヘッダーの値のまま（未検証）のことがあるので、タブがつながっていない
+// identityKey のサーバーは残さない。
+func TestReverseGateway_ResolveServer_WithoutTab_KeepsNothing(t *testing.T) {
 	gateway := newTestReverseGateway(
 		t,
 		staticReverseServers(),
 		config.EdgeConfig{Pairing: config.PairingConfig{Type: config.PairingTypeRemote}},
 	)
-	ctx := domainedge.WithIdentityKey(t.Context(), domainedge.IdentityKey("oauth:user-concurrent"))
-
-	const n = 20
-	servers := make([]*mcp.Server, n)
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	wg.Add(n)
-	for i := range n {
-		go func(i int) {
-			defer wg.Done()
-			servers[i], errs[i] = gateway.ResolveServer(ctx, "app1")
-		}(i)
-	}
-	wg.Wait()
-
-	for i := range n {
-		require.NoError(t, errs[i])
-		require.Same(
-			t,
-			servers[0],
-			servers[i],
-			"concurrent first access must not build more than one server",
+	for i := range 20 {
+		ctx := domainedge.WithIdentityKey(
+			t.Context(), domainedge.IdentityKey(fmt.Sprintf("header:%d", i)),
 		)
+		srv, err := gateway.ResolveServer(ctx, "app1")
+		require.NoError(t, err)
+		require.NotNil(t, srv)
 	}
+	require.Empty(t, gateway.userServers)
 }
 
 // TestReverseGateway_ConcurrentResolveServerAndHandleAppUp_SessionToolsSurvive guards
-// against ResolveServer's lazy first-build racing HandleAppUp's rebuild for
-// the same brand-new identityKey: both write to g.userServers under
-// g.mu, so if ResolveServer's base (session=nil) build wins the write after
-// HandleAppUp's session-carrying build already landed, the session's tools
-// would silently disappear behind create_pairing_code-only again.
+// against ResolveServer racing HandleAppUp for the same brand-new identityKey:
+// the base server ResolveServer builds must never replace the session-carrying
+// one, or the session's tools would silently disappear.
 func TestReverseGateway_ConcurrentResolveServerAndHandleAppUp_SessionToolsSurvive(t *testing.T) {
 	gateway := newTestReverseGateway(
 		t,
@@ -1148,6 +1236,53 @@ func TestReverseGateway_HandleAppUp_ListChangedDuringInit_ReplayedAfterBinding(t
 	}, 2*time.Second, 10*time.Millisecond, "the change during app.up must be reflected after binding")
 }
 
+// バインド後の作り直しは、終わるのを待たない。待つと、タブが tools/list_changed を送り続ける間
+// app.up が終わらず、同じタブの次の app.up も処理できない。
+func TestReverseGateway_HandleAppUp_DoesNotWaitForReplayedRebuild(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	release := make(chan struct{})
+	replayed := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- appUpWithListHook(
+			t,
+			gateway,
+			binding,
+			func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+				switch call {
+				case 1:
+					stale, err := next()
+					page.AddTool(addedTool())
+					time.Sleep(100 * time.Millisecond)
+					return stale, err
+				case 2:
+					close(replayed)
+					<-release
+				}
+				return next()
+			},
+		)
+	}()
+
+	<-replayed
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Error("HandleAppUp must return while the replayed rebuild is still running")
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), "added")
+	}, 2*time.Second, 10*time.Millisecond, "the replayed rebuild must still be published")
+}
+
 func lateTool() (*mcp.Tool, mcp.ToolHandler) {
 	return &mcp.Tool{Name: "late", InputSchema: map[string]any{"type": "object"}},
 		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1200,4 +1335,56 @@ func TestReverseGateway_HandleAppUp_ReplayAndLaterChange_Serialized(t *testing.T
 	// No stale publish may follow.
 	time.Sleep(300 * time.Millisecond)
 	require.Contains(t, listUserServerTools(t, gateway), "late")
+}
+
+// タブが tools/list_changed を連投しても、処理中の作り直しが終わったあとの 1 回にまとめる。
+func TestReverseGateway_HandleAppUp_ListChangedFlood_IsCoalesced(t *testing.T) {
+	gateway := newTestReverseGateway(t, staticReverseServers(), staticEdgeConfig())
+	binding := domainedge.Binding{
+		IdentityKey: domainedge.StaticIdentityKey,
+		Origin:      "https://app1.example.com",
+		AppSession:  "session-1",
+		ConnID:      "conn-1",
+	}
+	var (
+		calls   atomic.Int32
+		release = make(chan struct{})
+		started = make(chan struct{})
+		pageCh  = make(chan *mcp.Server, 1)
+	)
+	require.NoError(t, appUpWithListHook(
+		t,
+		gateway,
+		binding,
+		func(_ context.Context, call int32, page *mcp.Server, next func() (mcp.Result, error)) (mcp.Result, error) {
+			calls.Store(call)
+			switch call {
+			case 1:
+				pageCh <- page
+			case 2:
+				close(started)
+				<-release
+			}
+			return next()
+		},
+	))
+	page := <-pageCh
+	page.AddTool(addedTool())
+	<-started
+	const last = 30
+	for i := range last + 1 {
+		page.AddTool(
+			&mcp.Tool{Name: fmt.Sprintf("t%d", i), InputSchema: map[string]any{"type": "object"}},
+			func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{}, nil
+			},
+		)
+		// SDK は近い変更の通知を 1 つにまとめるので、間を空けて通知を分ける。
+		time.Sleep(15 * time.Millisecond)
+	}
+	close(release)
+	require.Eventually(t, func() bool {
+		return slices.Contains(listUserServerTools(t, gateway), fmt.Sprintf("t%d", last))
+	}, 5*time.Second, 10*time.Millisecond)
+	require.LessOrEqual(t, calls.Load(), int32(4))
 }

@@ -47,17 +47,24 @@ func (r *InMemoryRegistry) Bind(
 	key := bindingKey(binding.IdentityKey, binding.Origin)
 	prev, existed := r.bindings[key]
 	r.bindings[key] = &bindingEntry{binding: binding, handle: handle}
-	if existed {
-		return prev.handle, true
+	if !existed {
+		return nil, false
 	}
-	return nil, false
+	// 1 つのタブを複数の identityKey にバインドすることがある。ほかの identityKey がまだ使っている
+	// なら、呼び出し元に閉じさせない。
+	for _, entry := range r.bindings {
+		if entry.handle == prev.handle {
+			return nil, false
+		}
+	}
+	return prev.handle, true
 }
 
 // Unbind implements edge.Registry.
 func (r *InMemoryRegistry) Unbind(
 	ctx context.Context,
 	identityKey edge.IdentityKey,
-	origin, appSession string,
+	origin, appSession, connID string,
 ) (handle any, ok bool) {
 	ctx = trace.StartSpan(ctx, "edge/InMemoryRegistry/Unbind")
 	defer func() { trace.EndSpan(ctx, nil) }()
@@ -67,7 +74,7 @@ func (r *InMemoryRegistry) Unbind(
 
 	key := bindingKey(identityKey, origin)
 	entry, exists := r.bindings[key]
-	if !exists || entry.binding.AppSession != appSession {
+	if !exists || entry.binding.AppSession != appSession || entry.binding.ConnID != connID {
 		return nil, false
 	}
 	delete(r.bindings, key)
