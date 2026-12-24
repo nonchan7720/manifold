@@ -16,7 +16,7 @@ guardrail:
   mode: [pre_call, post_call] # default: these two; resource_read only when listed
   files:                      # optional: also check the files in a result
     enabled: true             # default false (files pass through unchecked)
-    maxBytes: 8388608         # cap on the total size of the files of one call (default 8MiB)
+    maxBytes: 104857600       # cap on the total size of the files of one call (default 100MiB)
 ```
 
 ## How calls are checked
@@ -49,6 +49,8 @@ The guardrail is called synchronously, so its latency adds to every `tools/call`
 
 Each text is sent to `ApplyGuardrail` on its own (`input_type: request` → source `INPUT`, `response` → `OUTPUT`), so the answer's `texts` line up with the request's. A text whose sensitive-information filters `ANONYMIZE` comes back masked (`GUARDRAIL_INTERVENED`); if any policy `BLOCKED` it — or Bedrock intervened without returning a rewrite — the whole request is `BLOCKED` with Bedrock's `actionReason`. A Bedrock error is answered with `502`, which the gateway turns into `guardrail check failed`. `GET /healthz` answers `200` for probes.
 
+A request can be up to 160 MiB (`--max-request-bytes`; `413` beyond that). Files are part of the body even though they are not checked, so when you raise `files.maxBytes`, set this to more than 4/3 of it.
+
 The sidecar checks `texts` only. It does not look at `images` or `files` yet, so with `files.enabled: true` files still pass through the sidecar unchecked. To check files, put the [file guardrail](#file-guardrail-manifold-guardrail-file) in front of it.
 
 ## File guardrail (`manifold-guardrail file`)
@@ -69,6 +71,8 @@ guardrail:
     enabled: true
 ```
 
+To check files over 50 MB or so, also review the limits of the transcription service (4.5 MB per document for Bedrock, for example) and the timeouts. See [Checking large files](../guardrails/README.md#checking-large-files).
+
 `manifold-guardrail` is a Go module of its own ([`guardrails/`](../guardrails)), separate from Manifold: a different binary and a different image. It is split off so that the dependencies of the LLM and OCR SDKs stay out of the gateway, and it is versioned independently (currently experimental: the version number is 1.x, but it is not a stable release). It also works on its own as a LiteLLM guardrail. See [`guardrails/README.md`](../guardrails/README.md) for the transcription methods, the flags and the caveats.
 
 ## Configuration reference
@@ -81,4 +85,4 @@ guardrail:
 | `timeout` | duration          | Timeout of one guardrail call (default `5s`) |
 | `mode`    | []string          | Any of `pre_call`, `post_call` and `resource_read` (default: `pre_call` and `post_call`) |
 | `files.enabled`  | bool       | Also send the files in a checked result (images, audio, resource blobs, files saved to `storage`) to the guardrail (default: `false`) |
-| `files.maxBytes` | int        | Cap on the total size in bytes of the files sent for one call; a call over it is rejected (default: `8388608`) |
+| `files.maxBytes` | int        | Cap on the total size in bytes of the files sent for one call; a call over it is rejected (default: `104857600`, 100 MiB) |

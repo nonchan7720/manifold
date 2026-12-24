@@ -3,6 +3,7 @@ package guardrail
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,8 +19,10 @@ import (
 // APIPath は Generic Guardrail API のエンドポイントのパス。
 const APIPath = "/beta/litellm_basic_guardrail_api"
 
-// maxRequestSize は BedrockHandler が受け付けるリクエストの最大バイト数。
-const maxRequestSize = 16 << 20
+// DefaultBedrockMaxRequestBytes は BedrockHandler が受け付けるリクエストの最大バイト数の
+// 既定値。ファイルは検査しないが、本文には含まれるので、guardrail.files.maxBytes の既定
+// （100MiB。base64 で約 134MiB）とテキストが収まる大きさにしている。
+const DefaultBedrockMaxRequestBytes = 160 << 20
 
 // bedrockApplyConcurrency は1リクエストの texts を並行して ApplyGuardrail する数。
 const bedrockApplyConcurrency = 4
@@ -42,15 +45,20 @@ type BedrockApplier interface {
 // （BLOCKED のポリシーがある）なら全体を BLOCKED、書き換えがあれば
 // GUARDRAIL_INTERVENED、どれも変更が無ければ NONE を返す。
 type BedrockHandler struct {
-	client  BedrockApplier
-	id      string
-	version string
+	client          BedrockApplier
+	id              string
+	version         string
+	maxRequestBytes int64
 }
 
 // NewBedrockHandler は guardrail id / version の Bedrock Guardrail を使う
-// BedrockHandler を返す。
-func NewBedrockHandler(client BedrockApplier, id, version string) *BedrockHandler {
-	return &BedrockHandler{client: client, id: id, version: version}
+// BedrockHandler を返す。maxRequestBytes を超えるリクエストは 413 で断る。
+func NewBedrockHandler(
+	client BedrockApplier, id, version string, maxRequestBytes int64,
+) *BedrockHandler {
+	return &BedrockHandler{
+		client: client, id: id, version: version, maxRequestBytes: maxRequestBytes,
+	}
 }
 
 func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -60,8 +68,14 @@ func (h *BedrockHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req apiRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestSize)).
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, h.maxRequestBytes)).
 		Decode(&req); err != nil {
+		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			slog.WarnContext(r.Context(), "bedrock guardrail refused a request over the size limit",
+				slog.Int64("limit", tooLarge.Limit))
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
