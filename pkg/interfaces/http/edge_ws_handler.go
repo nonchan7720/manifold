@@ -198,6 +198,9 @@ type edgeConnSession struct {
 	// lastAppUp は、タブごとの最後の app.up の ready。処理中のものだけを持つ。app.down で
 	// channels から消えたあとも残り、次の app.up が前の処理の終了を待てるようにする。
 	lastAppUp map[string]chan struct{}
+	// closing は、閉じたあとも未読の payload が残っているチャネル。セッションが読み終わる
+	// まではメモリに残るので、edgeMaxBufferedBytes に数える。
+	closing []*edgeTabChannel
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -317,6 +320,40 @@ func (s *edgeConnSession) reply(ctx context.Context, frame mcpsrv.EdgeEnvelope) 
 	_ = writeEdgeFrame(ctx, s.conn, frame)
 }
 
+// closeTabLocked は、channels から外した tab を閉じる。s.mu を持って呼ぶこと。
+// 未読の payload は捨てない。結果を返した直後にページが移動して app.down が届いても、
+// その結果は呼び出し元に渡せるようにするため。
+func (s *edgeConnSession) closeTabLocked(tab *edgeTabChannel) {
+	close(tab.ch)
+	s.closing = append(s.closing, tab)
+	s.pruneClosingLocked()
+}
+
+// discardTab は、登録に失敗した（または登録の間に閉じられた）tab を閉じ、未読の payload を捨てる。
+//
+// channels から外すと closeAllChannels の対象でなくなるので、ここで閉じる。閉じないと、
+// HandleAppUp が止められなかった SDK の読み取りゴルーチンがこのチャネルを待ち続けて残る。
+// 読むセッションがいないこともあるので、未読分は自分で読み捨てる。残すと、接続が切れるまで
+// edgeMaxBufferedBytes の枠を使い続ける。
+func (s *edgeConnSession) discardTab(key string, tab *edgeTabChannel) {
+	s.mu.Lock()
+	// A later app.up for the same key may have already replaced (and closed) it.
+	if s.channels[key] == tab {
+		delete(s.channels, key)
+		s.closeTabLocked(tab)
+	}
+	s.mu.Unlock()
+	for range tab.ch { // tab は必ず閉じているので終わる
+	}
+}
+
+// pruneClosingLocked は、読み終わったチャネルを closing から外す。s.mu を持って呼ぶこと。
+func (s *edgeConnSession) pruneClosingLocked() {
+	s.closing = slices.DeleteFunc(s.closing, func(tab *edgeTabChannel) bool {
+		return len(tab.ch) == 0
+	})
+}
+
 func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
 	switch frame.Type {
 	case mcpsrv.EdgeFrameAppUp:
@@ -357,6 +394,11 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		return
 	}
 
+	// 以下の処理は、タブが initialize に応答するまで frame を持ち続ける。app.up に要らない
+	// フィールド（最大 edgeMaxFrameBytes）が残らないよう、使うものだけにする。
+	frame = mcpsrv.EdgeEnvelope{
+		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
+	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	tab := &edgeTabChannel{
 		ch:    make(chan json.RawMessage, edgeIncomingBuffer),
@@ -381,7 +423,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		return
 	}
 	if replaced {
-		close(previous.ch)
+		s.closeTabLocked(previous)
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
@@ -429,7 +471,9 @@ func (s *edgeConnSession) bringAppUp(
 	tab *edgeTabChannel,
 ) {
 	if !s.isCurrent(key, tab) {
-		return // 待っている間に置き換えられたか、閉じられた
+		// 待っている間に置き換えられたか、閉じられた
+		s.discardTab(key, tab)
+		return
 	}
 	err := s.runAppUp(ctx, frame, tab.ch)
 	current := s.isCurrent(key, tab)
@@ -439,23 +483,13 @@ func (s *edgeConnSession) bringAppUp(
 	s.gateway.HandleAppDown(
 		context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
 	)
+	s.discardTab(key, tab)
 	if err == nil || !current {
 		return
 	}
 	slog.ErrorContext(ctx, "edge app.up failed",
 		slog.String("origin", frame.Origin), slog.Any("error", err))
 	s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: err.Error()})
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// Only remove this binding's own entry: a later app.up for the
-	// same key may have already replaced (and closed) it.
-	// map から消すと closeAllChannels の対象から外れるので、ここで閉じる。
-	// 閉じないと、HandleAppUp が止められなかった SDK の読み取りゴルーチンが
-	// このチャネルを待ち続けて残る。
-	if s.channels[key] == tab {
-		delete(s.channels, key)
-		close(tab.ch)
-	}
 }
 
 // runAppUp runs HandleAppUp for one app.up frame and converts a panic into an
@@ -491,7 +525,7 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 	s.mu.Lock()
 	if tab, ok := s.channels[key]; ok {
 		delete(s.channels, key)
-		close(tab.ch)
+		s.closeTabLocked(tab)
 	}
 	s.mu.Unlock()
 
@@ -512,6 +546,10 @@ func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
 	}
 	buffered := len(frame.Payload)
 	for _, c := range s.channels {
+		buffered += c.bufferedBytes()
+	}
+	s.pruneClosingLocked()
+	for _, c := range s.closing {
 		buffered += c.bufferedBytes()
 	}
 	if buffered > edgeMaxBufferedBytes || !tab.send(frame.Payload) {
