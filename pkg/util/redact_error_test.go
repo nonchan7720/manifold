@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,24 @@ func TestRedactError(t *testing.T) {
 				Op: "Get", URL: "https://idp.example/SECRET?x=SECRET", Err: refused,
 			}}, nil,
 			`Post "https://api.example.com:8443": Get "https://idp.example": connection refused`,
+		},
+		{
+			"query-escaped in the text",
+			errors.New("fetch?u=" + url.QueryEscape(secretURL+" SECRET") + " failed"),
+			[]string{secretURL + " SECRET"},
+			"fetch?u=https%3A%2F%2Fapi.example.com%3A8443 failed",
+		},
+		{
+			"component-escaped in the text",
+			errors.New("fetch?u=" + strings.ReplaceAll(
+				url.QueryEscape(secretURL+" SECRET"), "+", "%20",
+			)),
+			[]string{secretURL + " SECRET"},
+			"fetch?u=https%3A%2F%2Fapi.example.com%3A8443",
+		},
+		{
+			"path-escaped in the text", errors.New("GET /" + url.PathEscape(secretURL)),
+			[]string{secretURL}, "GET /https:%2F%2Fapi.example.com:8443",
 		},
 		{
 			"another URL in the text", errors.New("moved to https://b.example/x?token=SECRET"), nil,

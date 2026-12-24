@@ -67,6 +67,85 @@ func TestA2ABackendClient_CleartextEndpoint_DoesNotReceiveCredentials(t *testing
 	}
 }
 
+// ホスト名の無い https のエンドポイントが Card に混ざっていても、送信先の制限は外れない。
+func TestA2ABackendClient_HostlessEndpoint_KeepsCredentialGuard(t *testing.T) {
+	agent := newStubA2AAgent(t, false)
+	agent.result = a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("ok"))
+	card := agent.card()
+	card.SupportedInterfaces = append(card.SupportedInterfaces, &a2a.AgentInterface{
+		URL: "https:///rpc", ProtocolBinding: a2a.TransportProtocolJSONRPC, ProtocolVersion: "9.0",
+	})
+	cards := httptest.NewTLSServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(card) },
+	))
+	t.Cleanup(cards.Close)
+	c := NewA2ABackendClient("translator", &config.Server{
+		Name: "translator", Transport: config.MCPTransportA2A, URL: cards.URL,
+		ExtraHeaders: map[string]string{"X-Api-Key": "secret"},
+	}, nil)
+	c.cardHTTPClient = cards.Client()
+	t.Cleanup(c.Close)
+
+	res, err := c.CallTool(
+		t.Context(), stubSkillTranslate, []byte(`{"sessionId":"s","message":"hi"}`),
+	)
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	require.Len(t, agent.headers, 1)
+	require.Empty(t, agent.headers[0].Get("X-Api-Key"))
+}
+
+// 平文のエンドポイントからのリダイレクトで資格情報を送ってよいのは、Card が書いたホストの https だけ。
+// Card の取得元は、メッセージの送信先ではないので含めない。
+func TestA2ABackendClient_CredentialEndpoints(t *testing.T) {
+	c := NewA2ABackendClient("translator", &config.Server{URL: "https://cards.example"}, nil)
+	t.Cleanup(c.Close)
+	for name, tt := range map[string]struct{ urls, want []string }{
+		"https":         {[]string{"https://a.example/rpc"}, []string{"https://a.example/rpc"}},
+		"cleartext":     {[]string{"http://a.example/rpc"}, []string{"https://a.example/rpc"}},
+		"without host":  {[]string{"https:///rpc", "http://a.example"}, []string{"https://a.example"}},
+		"no usable one": {[]string{"https:///rpc"}, []string{"https://cards.example"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			card := &a2a.AgentCard{}
+			for _, u := range tt.urls {
+				card.SupportedInterfaces = append(card.SupportedInterfaces, &a2a.AgentInterface{
+					URL: u, ProtocolBinding: a2a.TransportProtocolJSONRPC,
+				})
+			}
+			require.Equal(t, tt.want, c.credentialEndpoints(card))
+		})
+	}
+}
+
+// _meta.a2a.protocolVersion は、Card の先頭ではなく、実際に使ったエンドポイントのもの。
+func TestA2ABackendClient_ReportsSelectedProtocolVersion(t *testing.T) {
+	agent := newStubA2AAgent(t, false)
+	agent.result = a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("ok"))
+	card := agent.card()
+	card.SupportedInterfaces = append([]*a2a.AgentInterface{{
+		URL: "http://127.0.0.1:1", ProtocolBinding: a2a.TransportProtocolJSONRPC,
+		ProtocolVersion: "0.3",
+	}}, card.SupportedInterfaces...)
+	cards := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(card) },
+	))
+	t.Cleanup(cards.Close)
+	c := NewA2ABackendClient("translator", &config.Server{
+		Name: "translator", Transport: config.MCPTransportA2A, URL: cards.URL,
+	}, nil)
+	t.Cleanup(c.Close)
+
+	res, err := c.CallTool(
+		t.Context(), stubSkillTranslate, []byte(`{"sessionId":"s","message":"hi"}`),
+	)
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	require.Equal(t, string(a2a.Version), resultMeta(t, res).ProtocolVersion)
+}
+
 // https のエンドポイントが使えるなら、Card での並び順やプロトコルの新しさにかかわらず、平文の
 // エンドポイントへは送らない。使えないときは平文へ送り、資格情報を付けないことを警告する。
 func TestA2ABackendClient_PrefersHTTPSEndpoint(t *testing.T) {
