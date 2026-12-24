@@ -1168,6 +1168,21 @@ func TestGateway_AllowedOrigins(t *testing.T) {
 	require.False(t, g.AllowsOrigin("null"))
 
 	require.NoError(t, Gateway{AllowedOrigins: []string{"*"}}.ValidateWithContext(t.Context()))
+
+	// デスクトップやモバイルのアプリの画面は、独自のスキームの Origin を送る。
+	g = Gateway{AllowedOrigins: []string{"tauri://localhost", "app://obsidian.md"}}
+	require.NoError(t, g.ValidateWithContext(t.Context()))
+	require.True(t, g.AllowsOrigin("tauri://localhost"))
+	require.True(t, g.AllowsOrigin("app://obsidian.md"))
+	require.False(t, g.AllowsOrigin("app://other"))
+	require.False(t, g.AllowsOrigin("http://localhost"))
+	for _, invalid := range []string{"", "null", "localhost", "tauri://", "tauri://localhost/x"} {
+		require.Error(
+			t,
+			Gateway{AllowedOrigins: []string{invalid}}.ValidateWithContext(t.Context()),
+			invalid,
+		)
+	}
 	require.Error(
 		t,
 		Gateway{
