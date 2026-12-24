@@ -208,3 +208,16 @@ func TestHTTPGuardrail_ImageDetectedFromContent(t *testing.T) {
 	require.Equal(t, []any{encoded, encoded}, got["images"])
 	require.NotContains(t, got, "files")
 }
+
+// 画像の目印（BMP の "BM"）で始まるだけのテキストは、画像として送らない。
+func TestHTTPGuardrail_TextThatLooksLikeAnImage(t *testing.T) {
+	var got map[string]any
+	g := newGuardrailStub(t, http.StatusOK, `{"action":"NONE"}`, &got, nil)
+	_, err := g.Apply(t.Context(), Request{
+		Files:     []File{{MIMEType: "text/csv", Data: []byte("BMI,身長,体重\n")}},
+		InputType: InputTypeResponse,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, got, "images")
+	require.Len(t, got["files"], 1)
+}

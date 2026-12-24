@@ -18,7 +18,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 // SourceFile は検査するファイル。
@@ -138,7 +142,22 @@ func NormalizeMIME(declared string, data []byte) string {
 	if err != nil {
 		return "application/octet-stream"
 	}
+	if hasShortMagic(mediaType) && isUTF8Text(data) {
+		return "text/plain"
+	}
 	return mediaType
+}
+
+// hasShortMagic は、http.DetectContentType が、テキストにも現れる短い目印だけで mediaType と
+// 判定しうるかを返す（"BM" で始まる BMP、34 バイト目が "LP" のフォント、"ID3" で始まる
+// 音声など）。PDF と PostScript は、中身がテキストだけのファイルもあるので含めない。
+func hasShortMagic(mediaType string) bool {
+	kind, _, _ := strings.Cut(mediaType, "/")
+	switch kind {
+	case "image", "audio", "video", "font":
+		return true
+	}
+	return mediaType == "application/vnd.ms-fontobject"
 }
 
 // textMIMETypes は text/* 以外で、そのままテキストとして読める種類。
@@ -236,18 +255,18 @@ const unknownCharset = "unknown"
 func charsetOf(contentType string) string {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err == nil {
-		return strings.ToLower(strings.TrimSpace(params["charset"]))
+		return normalizeCharset(params["charset"])
 	}
 	// 書式に合わないパラメータが他にあっても、charset が 1 つに決まるなら使う。
 	var charsets []string
 	for param := range strings.SplitSeq(contentType, ";") {
-		key, value, _ := strings.Cut(param, "=")
-		if strings.EqualFold(strings.TrimSpace(key), "charset") {
-			charsets = append(charsets, strings.ToLower(strings.Trim(value, " \t\"")))
+		key, value, ok := strings.Cut(param, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "charset") {
+			charsets = append(charsets, normalizeCharset(value))
 		}
 	}
 	switch {
-	case len(charsets) == 1 && charsets[0] != "":
+	case len(charsets) == 1:
 		return charsets[0]
 	case strings.Contains(strings.ToLower(contentType), "charset"):
 		return unknownCharset
@@ -255,39 +274,154 @@ func charsetOf(contentType string) string {
 	return ""
 }
 
+// charsetAliases は、htmlindex（WHATWG の一覧）に無いが、よく使われる文字コードの名前。
+// "_" は "-" に置き換えてから引く。空は、文字コードを申告していないのと同じ名前。
+var charsetAliases = map[string]string{
+	"binary":       "",
+	"8bit":         "",
+	"unknown-8bit": "",
+	"utf-8-sig":    "utf-8",
+	"utf-8-bom":    "utf-8",
+	"utf8mb4":      "utf-8",
+	"cp65001":      "utf-8",
+	"unicode":      "utf-16",
+	"latin-1":      "windows-1252",
+	"cp932":        "shift_jis",
+	"ms932":        "shift_jis",
+	"windows-932":  "shift_jis",
+	"sjis-win":     "shift_jis",
+	"eucjp":        "euc-jp",
+	"eucjp-win":    "euc-jp",
+	"eucjp-ms":     "euc-jp",
+	"jis":          "iso-2022-jp",
+	"cp50220":      "iso-2022-jp",
+	"cp50221":      "iso-2022-jp",
+	"cp936":        "gbk",
+	"cp949":        "euc-kr",
+	"cp950":        "big5",
+}
+
+// normalizeCharset は、申告された文字コードの名前を小文字にし、引用符と表記の揺れを除く。
+// 知らない名前はそのまま返す。
+func normalizeCharset(charset string) string {
+	charset = strings.ToLower(strings.Trim(charset, " \t\"'"))
+	if _, err := htmlindex.Get(charset); err == nil {
+		return charset
+	}
+	charset = strings.ReplaceAll(charset, "_", "-")
+	if alias, ok := charsetAliases[charset]; ok {
+		return alias
+	}
+	return charset
+}
+
 // Text は、f が LLM を通さずにそのままテキストとして検査できるなら、検査するテキストを返す。
 //
-// 文字コードの申告があれば、それでデコードする。申告を無視すると、ASCII の範囲に収まる
-// 文字コード（ISO-2022-JP など）の本文を、意味の無い文字列として検査してしまう。
-// 申告が正しいとは限らないので、UTF-8 としても読めるなら両方を検査する。
+// 文字コードの申告は、付け忘れや既定値のせいで間違っていることが多く、わざと間違えることも
+// できる。ファイルを使う側が申告と中身のどちらを信じるかは分からないので、申告どおりに
+// 読んだテキストと、中身から考えられるテキストの両方を検査する（guessCharsets）。
+//
 // 知らない文字コードと、テキストにならない中身は、検査できないものとして false を返す。
+// UTF-8 として読めるものは、申告どおりに読むと文字にならない箇所があっても、両方を検査する。
 func Text(f SourceFile) (string, bool) {
 	if !isTextType(f.MIMEType) {
 		return "", false
 	}
 	var texts []string
-	if isUTF8Text(f.Data) {
-		texts = append(texts, string(f.Data))
+	add := func(text string) {
+		if !slices.Contains(texts, text) {
+			texts = append(texts, text)
+		}
+	}
+	isUTF8 := isUTF8Text(f.Data)
+	if isUTF8 {
+		add(string(f.Data))
 	}
 	charsets := decodeCharsets(f)
-	if len(charsets) == 0 {
-		return strings.Join(texts, "\n"), len(texts) > 0
-	}
-	decodedAny := false
+	readable := isUTF8 && len(charsets) == 0
 	for _, charset := range charsets {
-		decoded, ok := decode(f.Data, charset)
-		if !ok {
-			continue
-		}
-		decodedAny = true
-		if !slices.Contains(texts, decoded) {
-			texts = append(texts, decoded)
+		if decoded, ok := decode(f.Data, charset, isUTF8); ok {
+			readable = true
+			add(decoded)
 		}
 	}
-	if !decodedAny {
+	if !readable {
 		return "", false
 	}
+	for _, charset := range guessCharsets(f, isUTF8) {
+		if decoded, ok := decode(f.Data, charset, true); ok {
+			add(decoded)
+		}
+	}
 	return strings.Join(texts, "\n"), true
+}
+
+// guessCharsets は、申告とは別に、f の中身から考えられる文字コードを返す。
+//
+// 1 バイトの文字コード（iso-8859-1 など）は、どんなバイト列も何かの文字にする。それらを
+// 申告した日本語のテキストは、文字化けしたまま「読めた」ことになり、検査をすり抜ける。
+func guessCharsets(f SourceFile, isUTF8 bool) []string {
+	var guesses []string
+	if bytes.Contains(f.Data, []byte("\x1b$")) {
+		// ISO-2022-JP は ASCII の範囲に収まるので、UTF-8 としても正しい。
+		guesses = append(guesses, "iso-2022-jp")
+	}
+	if isUTF8 || bomCharset(f.Data) != "" {
+		return guesses
+	}
+	if mostlyReadable(
+		f.Data,
+		unicode.UTF8.NewDecoder(),
+		func(r rune) bool { return r >= utf8.RuneSelf },
+	) {
+		guesses = append(guesses, "utf-8")
+	}
+	if mostlyReadable(f.Data, japanese.EUCJP.NewDecoder(), isJapanese) {
+		guesses = append(guesses, "euc-jp")
+	}
+	// EUC-JP の本文は Shift_JIS としても（半角カナの列に）読める。逆は読めないので、EUC-JP と
+	// 申告されて実際に読めたものは、Shift_JIS ではない。
+	if f.Charset != "euc-jp" && mostlyReadable(f.Data, japanese.ShiftJIS.NewDecoder(), isJapanese) {
+		guesses = append(guesses, "shift_jis")
+	}
+	return guesses
+}
+
+// isJapanese は、r がかなか漢字かを返す。漢字は、Shift_JIS と EUC-JP で表せる範囲だけを見る。
+func isJapanese(r rune) bool {
+	return r >= 0x3040 && r <= 0x30ff || // ひらがな・カタカナ
+		r >= 0x4e00 && r <= 0x9fff || // 漢字
+		r >= 0xff66 && r <= 0xff9f // 半角カナ
+}
+
+// mostlyReadable は、data を dec で読むと expected にあたる文字が現れ、読めない箇所がその
+// 1 割以下かを返す。読めないバイトを少し混ぜるだけで、検査を外せないようにする。
+// 大きなファイルでもメモリを使わないように、少しずつ読み、読んだ文字は残さない。
+func mostlyReadable(data []byte, dec transform.Transformer, expected func(rune) bool) bool {
+	matched, broken := 0, 0
+	buf := make([]byte, 32<<10)
+	for len(data) > 0 {
+		written, read, err := dec.Transform(buf, data, true)
+		for text := buf[:written]; len(text) > 0; {
+			if text[0] < utf8.RuneSelf {
+				text = text[1:]
+				continue
+			}
+			c, size := utf8.DecodeRune(text)
+			text = text[size:]
+			switch {
+			case c == utf8.RuneError:
+				broken++
+			case expected(c):
+				matched++
+			}
+		}
+		data = data[read:]
+		if err != nil && !errors.Is(err, transform.ErrShortDst) {
+			return false
+		}
+	}
+	return matched > 0 && broken*10 <= matched
 }
 
 // decodeCharsets は、f のデコードに使う文字コードを返す。UTF-8（と ASCII）なら空。
@@ -313,14 +447,20 @@ func isUTF8Text(data []byte) bool {
 
 // decode は、charset の data を UTF-8 にする。1 バイトの文字コードは、どんなバイト列も何かの
 // 文字にするので、デコードできただけでは中身がテキストだったことにならない。テキストに
-// 現れない制御文字があれば、テキストではないとみなして false を返す。
-func decode(data []byte, charset string) (string, bool) {
+// 現れない制御文字か、文字にならない箇所があれば、テキストではないとみなして false を返す。
+//
+// data がテキストだと別に分かっているときは lenient を真にする。文字にならない箇所があっても、
+// 残りを検査できるように返す。
+func decode(data []byte, charset string, lenient bool) (string, bool) {
 	enc, err := htmlindex.Get(charset)
-	if err != nil {
+	if err != nil || enc == encoding.Replacement {
 		return "", false
 	}
 	decoded, err := enc.NewDecoder().Bytes(data)
-	if err != nil || bytes.ContainsFunc(decoded, func(r rune) bool {
+	if err != nil {
+		return "", false
+	}
+	if !lenient && bytes.ContainsFunc(decoded, func(r rune) bool {
 		return r == utf8.RuneError || r < ' ' && !strings.ContainsRune("\t\n\r\f\v\b\x1b", r)
 	}) {
 		return "", false

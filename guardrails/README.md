@@ -121,7 +121,7 @@ Point the `api_base` of LiteLLM's `generic_guardrail_api` at it. How LiteLLM beh
 ## How a request is handled
 
 1. The original request is sent downstream as it came (without `images` / `files`) and the decision is returned as is. What the downstream guardrail rewrites (masked `texts`, and `tools`, `tool_calls`, `structured_messages`, ...) goes back to the caller unchanged. A request without text is still sent when it has tool calls (`tool_calls`) or messages (`structured_messages`). When a request has no `texts`, the text inside its messages is taken out and checked like the text of a file (pass or block only), so that it does not go unchecked through a downstream guardrail that looks at `texts` alone.
-2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. A file declared as text whose content is recognizably an image, a PDF, and so on is transcribed as that type. Everything else goes through `--extractor`.
+2. Each file is transcribed. Text files (`text/*`, JSON, XML, YAML, SVG, ... that are valid in UTF-8 or in the declared `charset`) are used as text directly. The declaration can be wrong, so content that also reads as UTF-8 or as a Japanese encoding is checked as that text too. A file declared as text whose content is recognizably an image, a PDF, and so on is transcribed as that type. Everything else goes through `--extractor`.
 3. The transcribed text is sent downstream in a call of its own. Its `input_type` is `request` by default: the content of a file is untrusted input from outside, and prompt-injection filters often apply to the input side only (change it with `--extracted-input-type`).
 4. A downstream rejection returns `BLOCKED`. When the downstream guardrail would rewrite the transcribed text (mask PII, ...), the file itself cannot be rewritten, so that is `BLOCKED` by default too (`--allow-intervened` lets it through).
 
@@ -131,7 +131,7 @@ These also return `BLOCKED`, because what cannot be checked does not go through:
 - A file whose transcription was cut off at the output limit (`--max-output-tokens`): the rest would go unchecked.
 - A file larger than `--max-file-bytes`.
 - A file whose content makes it impossible to transcribe: it is corrupt or encrypted, the service answered 400, 413, 415, or 422, or the LLM refused to transcribe it or output nothing.
-- A file declared as text that cannot be read as text: its declared `charset` is unknown or does not match the content, or the content has NUL characters or starts like a PDF. `--allow-unsupported-files` does not let these through. When the extractor supports the type, the file is transcribed instead.
+- A file declared as text that cannot be read as text: its declared `charset` is unknown, the content is neither UTF-8 nor valid in the declared `charset`, or the content has NUL characters or starts like a PDF. `--allow-unsupported-files` does not let these through. When the extractor supports the type, the file is transcribed instead.
 
 Misreading the structure of a message would leave a part unchecked, so a request with keys that differ only in case, such as `content` and `Content`, is answered with `400`. When a part passes a file in several ways (such as `file_data` and `file_url`), all of them are checked.
 
@@ -173,7 +173,7 @@ args:
 
 ### Checking large files
 
-To check files over 50 MB or so, look at every limit on the way. A file over any one of them is rejected as one that cannot be checked (it never passes unchecked).
+To check files over 50 MB or so, look at every limit on the way. Manifold rejects a file over any one of them. With another caller that fails open, the ones that answer `502` in the table pass unchecked.
 
 | Limit | Default | Over it |
 |---|---|---|

@@ -57,6 +57,14 @@ func (d *Downstream) Apply(
 		return apiResponse{}, fmt.Errorf("downstream: call: %s", extract.RequestFailure(err))
 	}
 	defer resp.Body.Close() //nolint: errcheck
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		// 大きさはファイルの送り手が決められる。障害（502）として返すと、障害のときは通す設定の
+		// 呼び出し側で、ファイルを大きくするだけで検査を外せてしまう。
+		return apiResponse{
+			Action:        actionBlocked,
+			BlockedReason: "the content is too large for the guardrail check",
+		}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return apiResponse{}, fmt.Errorf("downstream: returned status %d", resp.StatusCode)
 	}
