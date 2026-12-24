@@ -47,10 +47,17 @@ func (r *InMemoryRegistry) Bind(
 	key := bindingKey(binding.IdentityKey, binding.Origin)
 	prev, existed := r.bindings[key]
 	r.bindings[key] = &bindingEntry{binding: binding, handle: handle}
-	if existed {
-		return prev.handle, true
+	if !existed {
+		return nil, false
 	}
-	return nil, false
+	// 1 つのタブを複数の identityKey にバインドすることがある。ほかの identityKey がまだ使っている
+	// なら、呼び出し元に閉じさせない。
+	for _, entry := range r.bindings {
+		if entry.handle == prev.handle {
+			return nil, false
+		}
+	}
+	return prev.handle, true
 }
 
 // Unbind implements edge.Registry.
