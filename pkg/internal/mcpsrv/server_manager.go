@@ -1,7 +1,6 @@
 package mcpsrv
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -743,20 +742,25 @@ func generateContent(
 
 // lineTextTypes は、IsTextContentType には含まれないが、中身がそのまま読めるテキストの種類。
 var lineTextTypes = []string{
-	"application/x-ndjson", "application/ndjson", "application/jsonl", "application/csv",
+	"application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonl",
+	"application/jsonlines", "application/x-jsonlines", "application/csv",
+	"application/toml", "application/sql", "application/graphql",
+	"application/javascript", "application/x-javascript", "application/x-sh",
 }
 
 // isPlainText は、data をテキストとして検査すれば、中の文章が分かるかを返す。baseType は、パラメータを
 // 除いた種類。
 //
 // ASCII だけの PDF や RTF は、テキストとして読めても、中の文章を符号化できる。RTF は text/rtf とも
-// 申告されるので、種類だけでは決めない。JSON は、profile の URI が種類になっていることがある
+// 申告されるので、種類だけでは決めない。フォーム（application/x-www-form-urlencoded）や JWT も
+// 中の文章を符号化できるので、テキストには含めない。JSON は、profile の URI が種類になっていることがある
 // （wrapsJSONArray を参照）ので、中身でも判定する。
 func isPlainText(baseType string, data []byte) bool {
-	if guardrail.IsRTF(data) || bytes.HasPrefix(data, []byte("%PDF-")) {
+	if guardrail.IsRTF(data) || guardrail.IsPDF(data) {
 		return false
 	}
 	baseType = strings.ToLower(baseType)
 	return oastomcptool.IsTextContentType(baseType) ||
+		strings.HasSuffix(baseType, "+yaml") ||
 		slices.Contains(lineTextTypes, baseType) || json.Valid(data)
 }

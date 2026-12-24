@@ -108,13 +108,18 @@ func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
 	}
 
 	// base64 にしていなくても、中の文章を符号化できるものは記録する。
-	for contentType, body := range map[string]string{
-		"application/pdf": "%PDF-1.7\n",
-		"application/rtf": `{\rtf1 \'68\'69}`,
-		"text/rtf":        `{\rtf1 \'68\'69}`,
-		"text/plain":      `{\rtf1 \'68\'69}`,
-		"application/zip": "PK\x03\x04\xff",
+	for _, tc := range []struct{ contentType, body string }{
+		{"application/pdf", "%PDF-1.7\n"},
+		{"application/rtf", `{\rtf1 \'68\'69}`},
+		{"text/rtf", `{\rtf1 \'68\'69}`},
+		{"text/plain", `{\rtf1 \'68\'69}`},
+		{"text/plain", "%PDF-1.7\n<6869>"},
+		{"text/plain", "\n%PDF-1.7\n<6869>"},
+		{"application/json", "\ufeff %PDF-1.7\n<6869>"},
+		{"application/x-www-form-urlencoded", "a=%68%69"},
+		{"application/zip", "PK\x03\x04\xff"},
 	} {
+		contentType, body := tc.contentType, tc.body
 		ctx := withUploadedFiles(t.Context())
 		contents, err := generateContent(
 			ctx, contentType, []byte(body), false, storage.NewNoopUploader(),
@@ -135,6 +140,11 @@ func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
 		{contentType: "application/x-ndjson", body: "null\n"},
 		{contentType: "application/x-ndjson", body: "{\"a\":\"caf\xe9\"}\n{\"a\":\"b\"}\n"},
 		{contentType: "application/csv", body: "name,mail\ncaf\xe9,a@example.com\n"},
+		{contentType: "application/x-jsonlines", body: "{}\n{}\n"},
+		{contentType: "application/toml", body: "a = 1\n"},
+		{contentType: "application/javascript", body: "f(1)\n"},
+		{contentType: "application/vnd.oai.openapi+yaml", body: "a: 1\n"},
+		{contentType: "text/markdown", body: "A PDF starts with %PDF-1.7 and has endobj.\n"},
 		{contentType: "application/pdf", encoded: true},
 	} {
 		ctx := withUploadedFiles(t.Context())
