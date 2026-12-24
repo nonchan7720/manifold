@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -243,4 +244,60 @@ func TestDiscoverOAuth2_RequestsOnlyBackendScopes(t *testing.T) {
 		t.Context(), srv, "https://gateway.example.com")
 	require.NoError(t, err)
 	require.Equal(t, []string{"tools:list", "tools:call"}, got.Scopes)
+}
+
+// あるサーバーに発行した認可コードとリフレッシュトークンは、別のサーバーの /token では使えない。
+func TestTokenEndpoint_RejectsGrantOfAnotherServer(t *testing.T) {
+	refreshed := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refreshed = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new","token_type":"Bearer"}`))
+	}))
+	defer upstream.Close()
+	h := NewAuthHandler(
+		newMockStore(map[string]string{}),
+		config.Servers{},
+		WithEncryptKey(make([]byte, 32)),
+	)
+	h.httpClient = http.DefaultClient
+	put := func(key string, value any, encrypt bool) {
+		raw, err := json.Marshal(value)
+		require.NoError(t, err)
+		stored := string(raw)
+		if encrypt {
+			stored, err = h.encryptToken(raw)
+			require.NoError(t, err)
+		}
+		require.NoError(t, h.store.Set(t.Context(), key, stored, time.Hour))
+	}
+	verifier := strings.Repeat("v", 43)
+	put("upstream_token:k", map[string]string{"access_token": "at", "token_type": "Bearer"}, true)
+	put(secretStoreKey(authCodeKeyPrefix, "code"), AuthCodeData{
+		CodeChallenge: generateS256Challenge(verifier), UpstreamTokenKey: "upstream_token:k",
+		MCPServerName: "a",
+	}, false)
+	put(secretStoreKey(refreshSessionKeyPrefix, "rt"), RefreshTokenSession{
+		OAuth2ClientID: "c", OAuth2TokenURL: upstream.URL, MCPServerName: "a",
+	}, true)
+	post := func(server, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+			"/"+server+"/auth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.TokenEndpoint(rec, req, &config.Server{Name: server})
+		return rec
+	}
+	for _, body := range []string{
+		"grant_type=authorization_code&code=code&code_verifier=" + verifier,
+		"grant_type=refresh_token&refresh_token=rt",
+	} {
+		rec := post("b", body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Contains(t, rec.Body.String(), "invalid_grant")
+		require.False(t, refreshed)
+
+		rec = post("a", body)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", body, rec.Body.String())
+	}
 }

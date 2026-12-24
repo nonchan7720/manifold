@@ -1208,3 +1208,19 @@ func TestGateway_PublicURL(t *testing.T) {
 		require.NotContains(t, err.Error(), "s3cret")
 	}
 }
+
+// URL に誤って書かれた資格情報を、検証エラーに出さない。
+func TestURLValidationErrors_DoNotContainCredentials(t *testing.T) {
+	for name, err := range map[string]error{
+		"unparsable url": validateHTTPURL("https://admin:s3cret@host:bad"),
+		"google service account over http": Server{
+			Transport: MCPTransportHTTP, URL: "http://admin:s3cret@api.example.com",
+			GoogleServiceAccount: &GoogleServiceAccount{},
+		}.validateGoogleServiceAccount(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}

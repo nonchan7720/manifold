@@ -761,6 +761,14 @@ func (h *AuthHandler) ownAuthServerDisabled(name string) bool {
 	return ok && v != nil && !v.UsesOwnAuthorizationServer()
 }
 
+// grantIsForServer は、name のサーバーに発行した認可コードやリフレッシュトークンを、srv の
+// トークンエンドポイントで使えるかを返す。別のサーバーで使えると、上流のトークンが、呼び出し側では
+// srv のものとして扱われ、srv のバックエンドへ送られうる。
+// srv が nil（パスにサーバー名の無い /token）か、name が空（古いデータ）なら区別しない。
+func grantIsForServer(name string, srv *config.Server) bool {
+	return srv == nil || name == "" || name == srv.Name
+}
+
 func (h *AuthHandler) CallbackEndpoint(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -822,7 +830,7 @@ func (h *AuthHandler) CallbackEndpoint(
 	}
 	// 別のサーバーで始めたログインを、このサーバーのものとして完了させない。保存した
 	// コールバック URL で交換するので、パスの取り違えを上流は拒否してくれない。
-	if session.MCPServerName != "" && session.MCPServerName != srv.Name {
+	if !grantIsForServer(session.MCPServerName, srv) {
 		slog.WarnContext(
 			ctx,
 			"callback rejected: session belongs to another server",
@@ -976,7 +984,7 @@ func (h *AuthHandler) TokenEndpoint(
 	)
 
 	if grantType == "refresh_token" {
-		h.handleRefreshTokenGrant(w, r, clientID)
+		h.handleRefreshTokenGrant(w, r, clientID, srv)
 		return
 	}
 
@@ -1028,6 +1036,14 @@ func (h *AuthHandler) TokenEndpoint(
 			slog.String("mcp_server", util.SanitizeLog(authCodeData.MCPServerName)),
 		)
 		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		return
+	}
+
+	if !grantIsForServer(authCodeData.MCPServerName, srv) {
+		slog.WarnContext(ctx, "auth code rejected: issued for another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("issued_for", util.SanitizeLog(authCodeData.MCPServerName)))
 		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return
 	}
@@ -1625,6 +1641,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	w http.ResponseWriter,
 	r *http.Request,
 	clientID string,
+	srv *config.Server,
 ) {
 	ctx := r.Context()
 	ctx = trace.StartSpan(ctx, "httphandler/AuthHandler/handleRefreshTokenGrant")
@@ -1670,6 +1687,14 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 			slog.String("mcp_server", util.SanitizeLog(rtSession.MCPServerName)),
 		)
 		h.delSecretKeyed(r.Context(), refreshSessionKeyPrefix, refreshToken)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
+		return
+	}
+
+	if !grantIsForServer(rtSession.MCPServerName, srv) {
+		slog.WarnContext(ctx, "refresh rejected: issued for another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("issued_for", util.SanitizeLog(rtSession.MCPServerName)))
 		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return
 	}

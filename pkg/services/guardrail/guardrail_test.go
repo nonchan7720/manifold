@@ -208,3 +208,43 @@ func TestHTTPGuardrail_ImageDetectedFromContent(t *testing.T) {
 	require.Equal(t, []any{encoded, encoded}, got["images"])
 	require.NotContains(t, got, "files")
 }
+
+// 別のホストへのリダイレクトはたどらず、認証ヘッダーと検査中の本文を送らない。
+func TestHTTPGuardrail_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	leaked := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		leaked = true
+		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(
+		other.URL+"/?token=s3cret", http.StatusTemporaryRedirect))
+	defer srv.Close()
+
+	_, err := NewHTTPGuardrail(config.GuardrailConfig{
+		URL: srv.URL, Headers: map[string]string{"X-Api-Key": "secret"},
+	}, nil).Apply(t.Context(), Request{Texts: []string{"x"}, InputType: InputTypeRequest})
+	require.ErrorContains(t, err, "returned status 307")
+	require.NotContains(t, err.Error(), "s3cret")
+	require.False(t, leaked)
+}
+
+// 同じホストの中のリダイレクト（末尾の / を足すなど）は、これまでどおりたどる。
+func TestHTTPGuardrail_FollowsRedirectOnSameHost(t *testing.T) {
+	var got string
+	mux := http.NewServeMux()
+	mux.Handle("/check", http.RedirectHandler("/check/", http.StatusTemporaryRedirect))
+	mux.HandleFunc("/check/", func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Api-Key")
+		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res, err := NewHTTPGuardrail(config.GuardrailConfig{
+		URL: srv.URL + "/check", Headers: map[string]string{"X-Api-Key": "secret"},
+	}, nil).Apply(t.Context(), Request{Texts: []string{"x"}, InputType: InputTypeRequest})
+	require.NoError(t, err)
+	require.Equal(t, ActionNone, res.Action)
+	require.Equal(t, "secret", got)
+}
