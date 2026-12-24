@@ -64,6 +64,33 @@ describe("createEdgeConnection", () => {
     return { registry, onReady, connection };
   }
 
+  it("ignores the late close event of a socket that stop() already released", async () => {
+    const { connection } = setup();
+    await connection.start();
+    const old = lastSocket();
+    const onclose = old.onclose;
+    old.onclose = null; // browsers fire close asynchronously, after stop() returns
+    connection.stop();
+    await connection.start();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    onclose?.({ code: 1000 });
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    lastSocket().open();
+    expect(lastSocket().sent).toHaveLength(1);
+  });
+
+  it("does not open a socket when stopped while reading the credentials", async () => {
+    const { connection } = setup();
+    const starting = connection.start();
+    connection.stop();
+    await starting;
+
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
   it("sends the auth frame as soon as the socket opens", async () => {
     const { connection } = setup();
     await connection.start();

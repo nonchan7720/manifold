@@ -2,7 +2,7 @@ import { GET_STATUS_MESSAGE } from "../background/app";
 import type { EdgeStatusSnapshot } from "../background/app";
 import { RECONNECT_REQUEST_MESSAGE } from "../shared/messages";
 import { clearEdgeToken, getEdgeSettings, saveEdgeToken, saveEdgeUrl } from "../shared/storage";
-import { exchangePairingCode } from "./pairing";
+import { exchangePairingCode, revokeEdgeToken } from "./pairing";
 
 export interface PopupState {
   edgeUrl: string;
@@ -65,8 +65,24 @@ export function createPopupController(deps: PopupControllerDeps): PopupControlle
       }
     },
     async logout() {
+      const { edgeUrl, edgeToken } = await getEdgeSettings(deps.storageArea);
+      // Clear first: the background drops its connection when the token goes
+      // away, and logging out must work even if the gateway is unreachable.
       await clearEdgeToken(deps.storageArea);
-      return loadState();
+      if (!edgeUrl || !edgeToken) return loadState();
+      // Send the request before anything else is awaited: the popup may close
+      // right after the click, and only a request already sent survives that.
+      const failure = revokeEdgeToken(edgeUrl, edgeToken, deps.fetchImpl).then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      );
+      const state = await loadState();
+      const reason = await failure;
+      if (reason === undefined) return state;
+      return {
+        ...state,
+        error: `Logged out here, but the gateway could not revoke the token (${reason}). It expires after 30 days without use.`,
+      };
     },
     async reconnect() {
       try {

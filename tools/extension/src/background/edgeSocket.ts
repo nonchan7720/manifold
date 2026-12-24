@@ -141,6 +141,7 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
 
   async function connect(): Promise<void> {
     const credentials = await deps.getCredentials();
+    if (stopped) return; // stop() ran while the credentials were being read
     if (!credentials) {
       setStatus("closed");
       return;
@@ -152,6 +153,8 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
     ws.onopen = () => send(buildAuthFrame(credentials.edgeToken));
     ws.onmessage = (event) => handleMessage(event.data);
     ws.onclose = (event) => {
+      // stop() already let go of this socket; a later start() may own a new one.
+      if (socket !== ws) return;
       socket = undefined;
       if (event.code === AUTH_FAILURE_CLOSE_CODE) {
         clearHeartbeat();
@@ -177,8 +180,9 @@ export function createEdgeConnection(deps: EdgeConnectionDeps): EdgeConnection {
         clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
       }
-      socket?.close();
+      const closing = socket;
       socket = undefined;
+      closing?.close();
       setStatus("closed");
     },
     sendMcpFrame(origin, appSession, payload) {

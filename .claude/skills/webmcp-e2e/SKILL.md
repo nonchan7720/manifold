@@ -63,6 +63,7 @@ node .claude/skills/webmcp-e2e/scripts/e2e.mjs
 | `echo("...")` | 入力文字列がそのまま返る |
 | `increment_counter(by: 3)` | `"3"` が返り、ページ内カウンタ表示も一致 |
 | タブを閉じて tools/call | `isError: true` + 「対象アプリのタブが開かれていません。…」の案内文 |
+| タブを接続したまま拡張でログアウト | `echo` が `isError: true` になり、ログアウト前の edge token での再接続は close(4401) になる |
 
 ## remote モードの手順
 

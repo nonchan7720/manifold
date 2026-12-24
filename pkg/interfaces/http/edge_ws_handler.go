@@ -26,6 +26,9 @@ const (
 	edgeHeartbeatSec     = 20
 	edgeHeartbeatTimeout = 2 * edgeHeartbeatSec * time.Second
 	edgeAuthTimeout      = 5 * time.Second
+	// edgeReauthInterval は、接続中の edge token を確かめ直す間隔。token を失効させても、
+	// 接続は（別の Pod のものも含めて）自分では切れないので、この間隔で気づいて閉じる。
+	edgeReauthInterval = time.Minute
 	// edgeMaxFrameBytes は、認証済みの edge 接続から受け取る 1 フレームの上限。
 	// 超えるフレームを受け取ると、接続を 1009（Message Too Big）で閉じる。
 	edgeMaxFrameBytes = 16 << 20
@@ -93,7 +96,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow() //nolint: errcheck
 
-	identityKeys, ok := h.authenticate(ctx, conn)
+	token, identityKeys, ok := h.authenticate(ctx, conn)
 	if !ok {
 		return
 	}
@@ -113,32 +116,56 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
+	session.reauthenticate = func(ctx context.Context) error {
+		_, err := h.pairing.Authenticate(ctx, token)
+		return err
+	}
 	session.run(ctx)
 }
 
 // authenticate reads the first frame (must arrive within edgeAuthTimeout) and
 // validates it as an auth frame carrying a valid edge token. A token with no
 // identityKey binding (edgeservices.ErrNotPaired) is rejected the same way
-// as an unknown/expired one.
+// as an unknown/expired one. ストアの障害では、拡張が再接続できるように別のコードで閉じる。
 func (h *EdgeWSHandler) authenticate(
 	ctx context.Context,
 	conn *websocket.Conn,
-) ([]domainedge.IdentityKey, bool) {
+) (token string, _ []domainedge.IdentityKey, ok bool) {
 	authCtx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
 	defer cancel()
 
 	var frame mcpsrv.EdgeEnvelope
 	if err := wsjson.Read(authCtx, conn, &frame); err != nil || frame.Type != mcpsrv.EdgeFrameAuth {
 		_ = conn.Close(closeStatusUnauthorized, "auth required")
-		return nil, false
+		return "", nil, false
 	}
 
 	identityKeys, err := h.pairing.Authenticate(ctx, frame.Token)
 	if err != nil {
-		_ = conn.Close(closeStatusUnauthorized, "invalid edge token")
-		return nil, false
+		h.closeUnauthenticated(ctx, conn, err)
+		return "", nil, false
 	}
-	return identityKeys, true
+	return frame.Token, identityKeys, true
+}
+
+func (h *EdgeWSHandler) closeUnauthenticated(
+	ctx context.Context,
+	conn *websocket.Conn,
+	err error,
+) {
+	if isEdgeTokenRejected(err) {
+		_ = conn.Close(closeStatusUnauthorized, "invalid edge token")
+		return
+	}
+	slog.ErrorContext(ctx, "edge: could not authenticate the connection", slog.Any("error", err))
+	_ = conn.Close(websocket.StatusTryAgainLater, "temporarily unavailable")
+}
+
+// isEdgeTokenRejected は、err が token そのものの拒否（同じ token では何度試しても
+// 通らない）かを返す。それ以外はストアの障害など、一時的なもの。
+func isEdgeTokenRejected(err error) bool {
+	return errors.Is(err, edgeservices.ErrInvalidToken) ||
+		errors.Is(err, edgeservices.ErrNotPaired)
 }
 
 // edgeConnSession demultiplexes one physical edge WebSocket connection's
@@ -152,6 +179,11 @@ type edgeConnSession struct {
 	identityKeys []domainedge.IdentityKey
 	gateway      *mcpsrv.ReverseGateway
 	sender       mcpsrv.EdgeFrameSender
+
+	// reauthenticate は、この接続の edge token がまだ有効かを確かめる。
+	reauthenticate func(context.Context) error
+	// authenticatedAt は最後に確かめた時刻。run のゴルーチンだけが触る。
+	authenticatedAt time.Time
 
 	mu       sync.Mutex
 	channels map[string]*edgeTabChannel
@@ -204,7 +236,26 @@ func newEdgeConnSession(
 		gateway:      gateway,
 		sender:       &wsFrameSender{conn: conn},
 		channels:     map[string]*edgeTabChannel{},
+
+		authenticatedAt: time.Now(),
 	}
+}
+
+// revoked は、前回から edgeReauthInterval が過ぎていれば edge token を確かめ直し、失効して
+// いれば true を返す。ストアの障害では切らず、次の機会に確かめ直す。
+func (s *edgeConnSession) revoked(ctx context.Context) bool {
+	if s.reauthenticate == nil || time.Since(s.authenticatedAt) < edgeReauthInterval {
+		return false
+	}
+	s.authenticatedAt = time.Now()
+	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
+	defer cancel()
+	err := s.reauthenticate(ctx)
+	if err != nil && !isEdgeTokenRejected(err) {
+		slog.WarnContext(ctx, "edge: could not re-check the edge token", slog.Any("error", err))
+		return false
+	}
+	return err != nil
 }
 
 func bindingChanKey(origin, appSession string) string {
@@ -220,6 +271,12 @@ func (s *edgeConnSession) run(ctx context.Context) {
 		err := wsjson.Read(readCtx, s.conn, &frame)
 		cancel()
 		if err != nil {
+			break
+		}
+		if s.revoked(ctx) {
+			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
+			s.closeAllChannels()
+			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
 			break
 		}
 		s.dispatch(ctx, frame)
