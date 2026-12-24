@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -62,6 +63,36 @@ func TestAuditRedactor_Arguments(t *testing.T) {
 func TestAuditRedactor_InvalidPattern(t *testing.T) {
 	_, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{"("}})
 	require.Error(t, err)
+}
+
+// リソースの URI はバックエンドが決めるので、秘匿値がどこに入るか分からない。URI にも、URI を含む
+// エラーにも残さない。
+func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
+	for _, tc := range []struct{ name, uri, want string }{
+		{"unknown query parameter", "https://b.example/r/1?secret=s3cret",
+			"https://b.example/r/1?REDACTED"},
+		{"credentials of a nested URL", "https://b.example/proxy/https://s3cret@c.example/x",
+			"https://b.example/proxy/https:/REDACTED"},
+		{"no host", "db:user:s3cret@c.example/x", "db:REDACTED@c.example/x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+			read := newAuditMiddleware("petstore", "pets", logger)(
+				func(context.Context, string, mcp.Request) (mcp.Result, error) {
+					return nil, fmt.Errorf("cannot read %q: %s is gone", tc.uri, tc.uri)
+				},
+			)
+			_, err := read(t.Context(), authzMethodResourcesRead,
+				&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: tc.uri}})
+			require.ErrorContains(t, err, tc.uri, "the caller still gets the error as is")
+			require.NotContains(t, buf.String(), "s3cret")
+			lines := decodeAuditLines(t, &buf)
+			require.Len(t, lines, 1)
+			require.Equal(t, tc.want, lines[0]["resource"])
+			require.Contains(t, lines[0]["error"], "cannot read")
+		})
+	}
 }
 
 // 監査ログには、伏せた引数とエラーメッセージが書かれる。

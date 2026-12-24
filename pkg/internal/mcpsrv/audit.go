@@ -124,6 +124,8 @@ type auditTarget struct {
 	event     string
 	name      slog.Attr
 	arguments json.RawMessage
+	// uri は、読もうとしたリソースの URI。エラーに含まれるものを伏せるためのもので、記録しない。
+	uri string
 }
 
 // target は req が記録の対象（tools/call か resources/read）なら、その内容を返す。
@@ -138,9 +140,10 @@ func (l *AuditLogger) target(method string, req mcp.Request) (auditTarget, bool)
 		}
 	case authzMethodResourcesRead:
 		if params, ok := req.GetParams().(*mcp.ReadResourceParams); ok && params != nil {
-			// URI のクエリは秘匿値を含みうる。
-			uri := l.redactor.redactString(util.RedactURL(params.URI))
-			return auditTarget{event: "resource_read", name: slog.String("resource", uri)}, true
+			uri := l.redactor.redactString(resourceURIForLog(params.URI))
+			return auditTarget{
+				event: "resource_read", name: slog.String("resource", uri), uri: params.URI,
+			}, true
 		}
 	}
 	return auditTarget{}, false
@@ -181,7 +184,7 @@ func (l *AuditLogger) record(
 	}
 	if err != nil {
 		attrs = append(attrs, slog.String(
-			"error", l.redactor.redactString(util.RedactText(err.Error())),
+			"error", l.redactor.redactString(util.RedactError(err, target.uri).Error()),
 		))
 	}
 	if l.includeArguments && len(target.arguments) > 0 {
