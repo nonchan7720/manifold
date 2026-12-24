@@ -263,6 +263,11 @@ func TestMCPBackendClient_HTTP_EachCallUsesIndependentSession(t *testing.T) {
 	_, err = c.ListTools(ctxUserB, nil)
 	require.NoError(t, err)
 
+	// 記録はハンドラが応答を返し終えてから行うので、クライアントが先に進んでいることがある。
+	// Close は処理中のリクエストが終わるまで待つ。
+	c.Close()
+	httpSrv.Close()
+
 	// 2回の呼び出しはそれぞれ別の initialize ハンドシェイクを行い、
 	// 別の Mcp-Session-Id を割り当てられている（セッションが共有されていない）。
 	require.Len(t, sessionIDs, 2)
