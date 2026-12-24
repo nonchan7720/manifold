@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -380,9 +381,13 @@ const maxDCRBodyBytes = 64 << 10
 // decodeDCRRequest はボディを maxDCRBodyBytes までに制限して DCR リクエストをデコードする。
 // 失敗したときは 400 invalid_client_metadata を書き込み、デコードのエラーを返す。
 func decodeDCRRequest(w http.ResponseWriter, r *http.Request) (dcrRequest, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDCRBodyBytes)
+	// json.Decoder は先頭の値だけで読むのを止め、その後ろの上限超過に気づかない。全体を読む。
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDCRBodyBytes))
 	var req dcrRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err == nil {
+		err = json.Unmarshal(body, &req)
+	}
+	if err != nil {
 		writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata")
 		return dcrRequest{}, err
 	}
