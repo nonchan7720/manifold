@@ -235,6 +235,13 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 	}
 
 	results, err := h.extractAll(ctx, files)
+	// 拒否すると決まったファイルが 1 件でもあれば、ほかのファイルの失敗より優先する。失敗（502）と
+	// して返すと、障害のときは通す設定の呼び出し側で、拒否するはずのファイルが通る。
+	for _, res := range results {
+		if res.blocked != "" {
+			return apiResponse{Action: actionBlocked, BlockedReason: res.blocked}, nil
+		}
+	}
 	if err != nil {
 		return apiResponse{}, err
 	}
@@ -249,24 +256,23 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 	// 元のリクエストと、ファイルから起こしたテキストを、並行して下流へ送る。
 	var original, fromFiles apiResponse
 	original.Action, fromFiles.Action = actionNone, actionNone
-	eg, egCtx := errgroup.WithContext(ctx)
+	// 片方が失敗しても、もう片方の判定を待つ。拒否は、失敗より優先して返す。
+	var eg errgroup.Group
 	// テキストが無くても、ツール呼び出しやメッセージがあれば下流はそれを検査するので送る。
 	if len(texts) > 0 || hasItems(req[keyToolCalls]) || hasItems(req[keyStructuredMessages]) {
 		eg.Go(func() (err error) {
-			original, err = h.cfg.Downstream.Apply(egCtx, originalRequest(req), len(texts))
+			original, err = h.cfg.Downstream.Apply(ctx, originalRequest(req), len(texts))
 			return err
 		})
 	}
 	if len(fileTexts) > 0 {
 		eg.Go(func() (err error) {
 			body := extractedRequest(req, fileTexts, h.cfg.ExtractedInputType)
-			fromFiles, err = h.cfg.Downstream.Apply(egCtx, body, len(fileTexts))
+			fromFiles, err = h.cfg.Downstream.Apply(ctx, body, len(fileTexts))
 			return err
 		})
 	}
-	if err := eg.Wait(); err != nil {
-		return apiResponse{}, err
-	}
+	err = eg.Wait()
 
 	switch {
 	case original.Action == actionBlocked:
@@ -278,6 +284,8 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 			Action:        actionBlocked,
 			BlockedReason: "the guardrail would rewrite the content of a file, which cannot be rewritten",
 		}, nil
+	case err != nil:
+		return apiResponse{}, err
 	}
 	return original, nil
 }
@@ -327,10 +335,11 @@ func (h *Handler) checkOnlyTexts(
 	return pieces, "", nil
 }
 
-// extractAll は files を並行してテキストに起こす。結果は files と同じ順序。
+// extractAll は files を並行してテキストに起こす。結果は files と同じ順序。1 件が失敗しても
+// 残りを続け、得られた結果をエラーと一緒に返す（失敗したものは空）。
 func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracted, error) {
 	results := make([]extracted, len(files))
-	eg, egCtx := errgroup.WithContext(ctx)
+	var eg errgroup.Group
 	eg.SetLimit(h.cfg.Concurrency)
 	for i, f := range files {
 		eg.Go(func() (rErr error) {
@@ -340,7 +349,7 @@ func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracte
 					rErr = fmt.Errorf("files[%d]: extractor panicked: %v", i, r)
 				}
 			}()
-			res, err := h.extractOne(egCtx, f)
+			res, err := h.extractOne(ctx, f)
 			if err != nil {
 				return fmt.Errorf("files[%d] (%s): %w", i, f.MIMEType, err)
 			}
@@ -348,10 +357,7 @@ func (h *Handler) extractAll(ctx context.Context, files []inputFile) ([]extracte
 			return nil
 		})
 	}
-	if err := eg.Wait(); err != nil {
-		return nil, err
-	}
-	return results, nil
+	return results, eg.Wait()
 }
 
 func (h *Handler) extractOne(ctx context.Context, in inputFile) (extracted, error) {

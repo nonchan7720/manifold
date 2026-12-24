@@ -1190,6 +1190,45 @@ func TestHandler_UnreadableFileIsBlocked(t *testing.T) {
 	require.NotContains(t, raw, "10.0.0.1")
 }
 
+// 拒否と失敗の両方があれば、拒否を返す。失敗を返すと、fail open の呼び出し側では通ってしまう。
+func TestHandler_BlockedWinsOverFailure(t *testing.T) {
+	t.Run("files", func(t *testing.T) {
+		failed := make(chan struct{})
+		srv, _ := newTestHandler(t, Config{Extractor: &fakeExtractor{
+			fn: func(f extract.SourceFile) (string, error) {
+				if string(f.Data) == "%PDF-down" {
+					defer close(failed)
+					return "", errors.New("llm down")
+				}
+				<-failed
+				return "", extract.ErrUnreadable
+			},
+		}, Concurrency: 2}, none)
+		status, res, _ := post(t, srv, map[string]any{
+			"files": []any{pdf("%PDF-down"), pdf("%PDF-bad")},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, actionBlocked, res.Action)
+	})
+	t.Run("downstream", func(t *testing.T) {
+		failed := make(chan struct{})
+		srv, _ := newTestHandler(t, Config{}, func(texts []string) (int, string) {
+			if texts[0] == "original" {
+				defer close(failed)
+				return http.StatusInternalServerError, ""
+			}
+			<-failed
+			return http.StatusOK, `{"action":"BLOCKED","blocked_reason":"bad file"}`
+		})
+		status, res, _ := post(t, srv, map[string]any{
+			"texts": []string{"original"},
+			"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, apiResponse{Action: actionBlocked, BlockedReason: "bad file"}, res)
+	})
+}
+
 // 下流が大きさを理由に断ったときも同じ。大きさはファイルの送り手が決められる。
 func TestHandler_DownstreamTooLargeIsBlocked(t *testing.T) {
 	srv, _ := newTestHandler(t, Config{}, func([]string) (int, string) {
