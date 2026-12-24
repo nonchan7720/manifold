@@ -57,6 +57,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
 - No config file or persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
 
+**A spec refreshed by `gateway.specRefresh` is no longer adopted when it moves the API to another host.** A server without `baseURL` sends the operator's API key and the caller's token to the host in the spec's `servers`. In 1.32.x and earlier, rewriting the spec at its source changed that destination at the next refresh. The previous spec and tools now keep being served, and an `ERROR` is logged.
+
+- If you move the API to another host and relied on the spec's `servers` alone to switch, set `baseURL`, or restart the gateway after the move. A change from `http` to `https` on the same host, or of the path only, is still adopted.
+- No persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
+
 **Authorization (`authz`) now decides `resources/*` of MCP backends.** In 1.32.x and earlier, `resources/list`, `resources/templates/list`, and `resources/read` were forwarded to the backend without a decision. A user denied every tool by the policy, or a request without identity headers, could still list and read the backend's resources. They now query the same `decisionPath.call` / `decisionPath.list` as tools, under the URI prefixed with `resource:` (such as `resource:file:///reports/q1.csv`).
 
 - If `authz` is enabled and you use an MCP backend's resources (including the `ui://` resources of [MCP Apps](mcp-backends.md#mcp-apps-apps)), add `<server>/resource:<uri>` rules to the policy **before upgrading**. Until then, resources are not listed and cannot be read. For only the MCP Apps UI, grant `<server>/resource:ui://**`. With a glob that uses `/` as its delimiter, `<server>/*` does not match a URI that contains `/` (`file:///...`, `ui://...`) but does match one that does not (such as `memo:today`) (see [Authorization](authorization.md#decision-contract)).

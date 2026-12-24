@@ -12,7 +12,9 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oasbreaking"
+	"github.com/nonchan7720/manifold/pkg/util"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -25,6 +27,8 @@ type openAPIServerState struct {
 	cfg       *config.Server
 	toolInfos []ToolInfo
 	specHash  string
+	// baseURL は toolInfos のツールが呼ぶ API のベース URL。起動時の取得に失敗していれば空。
+	baseURL string
 	// spec は toolInfos の元になった OpenAPI 3.x ドキュメントで、リフレッシュ時の
 	// 破壊的変更検出の base になる。起動時の取得に失敗した場合や Swagger 2.x の
 	// 場合は nil で、その間は検出しない。
@@ -40,6 +44,7 @@ type openAPIServerState struct {
 func (st *openAPIServerState) adopt(register *MCPToolRegistry, toolInfos []ToolInfo) {
 	st.toolInfos = toolInfos
 	st.specHash = register.SpecHash()
+	st.baseURL = register.BaseURL()
 	st.spec = register.OpenAPISpec()
 	st.operations = toolOperations(register)
 	st.rejectedHash = ""
@@ -55,6 +60,30 @@ func toolOperations(register *MCPToolRegistry) map[string]string {
 	return ops
 }
 
+// errBaseURLChanged は、取り直した spec が、API の呼び先を別のホストへ変えたことを表す。
+var errBaseURLChanged = errors.New(
+	"the refreshed spec moves the API to another host; " +
+		"set mcpServers.<name>.baseURL, or restart to accept it",
+)
+
+// checkRefreshedBaseURL は、取り直した spec のベース URL を採用してよいかを確かめる。
+// よくなければ、拒否の理由（メトリクスの reason）とエラーを返す。
+//
+// baseURL を設定していないと、呼び先は spec の servers で決まり、運用者の API キーや呼び出し元の
+// トークンをそこへ送る。spec を配る側（API とは別のことが多い）が書き換えられただけで送り先が
+// 変わらないように、起動時に採用したホストから動かさない。current が空（まだ採用した spec が
+// 無い）なら、起動時と同じく受け入れる。
+func checkRefreshedBaseURL(current string, register *MCPToolRegistry) (reason string, _ error) {
+	if err := CheckCatalogBaseURL(register); err != nil {
+		return rejectReasonBaseURL, err
+	}
+	if current != "" && !client.SameCredentialDestination(current, register.BaseURL()) {
+		return rejectReasonBaseURLChanged, fmt.Errorf("%w (current %q, refreshed %q)",
+			errBaseURLChanged, util.RedactURL(current), util.RedactURL(register.BaseURL()))
+	}
+	return "", nil
+}
+
 // refreshServer は spec を取り直し、内容が変わっていればツール定義を入れ替える。
 // 入れ替えを行った場合のみ true を返す。変更が specRefreshRejectOn 以上の
 // 破壊的変更を含む場合は入れ替えず、既存のツールを提供し続ける（false, nil）。
@@ -65,11 +94,13 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		baseSpec     *openapi3.T
 		baseOps      map[string]string
 		baseHash     string
+		baseURL      string
 		rejectedHash string
 		rejectOn     oasbreaking.Level
 	)
 	if ok {
 		baseSpec, baseOps, baseHash = state.spec, state.operations, state.specHash
+		baseURL = state.baseURL
 		rejectedHash = state.rejectedHash
 		rejectOn = state.cfg.EffectiveSpecRefreshRejectOn(s.refreshRejectOn)
 	}
@@ -105,12 +136,12 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 	// the current tools instead of adopting it. Remember the revision like a
 	// rejected breaking change, so the WARN is logged once per revision
 	// rather than on every tick until the spec is fixed.
-	if err := CheckCatalogBaseURL(register); err != nil {
+	if reason, err := checkRefreshedBaseURL(baseURL, register); err != nil {
 		s.mu.Lock()
 		state.rejectedHash = newHash
 		s.mu.Unlock()
 		s.metrics.rejected.Add(ctx, 1, metric.WithAttributes(
-			attribute.String("server", name), attribute.String("reason", rejectReasonBaseURL),
+			attribute.String("server", name), attribute.String("reason", reason),
 		))
 		return false, err
 	}
@@ -119,6 +150,11 @@ func (s *MCPServer) refreshServer(ctx context.Context, name string) (bool, error
 		state.rejectedHash = newHash
 		s.mu.Unlock()
 		return false, nil
+	}
+
+	if baseURL == "" {
+		// 起動時の取得に失敗していて、これが最初に採用する spec になる。
+		warnUnpinnedCredentialDestination(ctx, name, state.cfg, register.BaseURL())
 	}
 
 	s.mu.Lock()
@@ -240,8 +276,9 @@ func changesAtOrAbove(
 
 // Values of the "reason" attribute on the rejected metric.
 const (
-	rejectReasonBreaking = "breaking_change" // specRefreshRejectOn
-	rejectReasonBaseURL  = "base_url_unresolved"
+	rejectReasonBreaking       = "breaking_change" // specRefreshRejectOn
+	rejectReasonBaseURL        = "base_url_unresolved"
+	rejectReasonBaseURLChanged = "base_url_changed"
 )
 
 const metricUnmatchedOperationOverrides = "manifold.openapi.operation_overrides.unmatched"
@@ -307,7 +344,7 @@ func newSpecRefreshMetrics(mp metric.MeterProvider) *specRefreshMetrics {
 		rejected: counter(
 			"manifold.openapi.spec_refresh.rejected",
 			"{spec}",
-			"Refreshed OpenAPI specs rejected (breaking changes per specRefreshRejectOn, or an unresolvable baseURL), by reason and, for breaking changes, the highest change level",
+			"Refreshed OpenAPI specs rejected (breaking changes per specRefreshRejectOn, an unresolvable baseURL, or a baseURL on another host), by reason and, for breaking changes, the highest change level",
 		),
 	}
 }
@@ -366,6 +403,10 @@ func (s *MCPServer) refreshLoop(ctx context.Context, name string, interval time.
 			case errors.Is(err, errBaseURLUnresolved):
 				slog.ErrorContext(ctx, "spec refresh rejected; keeping the previous spec and tools",
 					slog.String("server", name), slog.String("reason", rejectReasonBaseURL),
+					slog.Any("error", err))
+			case errors.Is(err, errBaseURLChanged):
+				slog.ErrorContext(ctx, "spec refresh rejected; keeping the previous spec and tools",
+					slog.String("server", name), slog.String("reason", rejectReasonBaseURLChanged),
 					slog.Any("error", err))
 			case err != nil:
 				slog.WarnContext(ctx, "spec refresh failed",
