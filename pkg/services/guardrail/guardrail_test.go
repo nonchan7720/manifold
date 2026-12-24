@@ -249,6 +249,25 @@ func TestHTTPGuardrail_ImageDetectedFromContent(t *testing.T) {
 	require.NotContains(t, got, "files")
 }
 
+// RTF は、テキストと申告されていても、そのまま読めるテキストとしては送らない。
+func TestHTTPGuardrail_RTFIsNotSentAsText(t *testing.T) {
+	var got map[string]any
+	g := newGuardrailStub(t, http.StatusOK, `{"action":"NONE"}`, &got, nil)
+	files := []File{
+		{MIMEType: "text/rtf", Data: []byte(`{\rtf1 \'68\'69}`)},
+		{MIMEType: "text/plain", Data: []byte("\xef\xbb\xbf\r\n{\\rt \\'68}")},
+		{MIMEType: "text/plain", Data: []byte(`see {\rtf1}`)},
+	}
+	_, err := g.Apply(t.Context(), Request{Files: files, InputType: InputTypeResponse})
+	require.NoError(t, err)
+	sent := got["files"].([]any)
+	require.Len(t, sent, len(files))
+	for i, want := range []string{"application/rtf", "application/rtf", "text/plain"} {
+		require.Equal(t, want, sent[i].(map[string]any)["mime_type"])
+	}
+	require.Equal(t, "text/rtf", files[0].MIMEType, "the original is not changed")
+}
+
 // 別のホストへのリダイレクトはたどらず、認証ヘッダーと検査中の本文を送らない。
 func TestHTTPGuardrail_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
 	leaked := false
