@@ -57,6 +57,20 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - For an OpenAPI / Swagger server with no authentication settings, the caller's token forwarded upstream is likewise no longer sent to another host on a redirect.
 - No config file or persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
 
+**Calls to the guardrail, OPA, identity introspection and token endpoints no longer follow redirects to another host.** In 1.32.x and earlier, a redirect from any of these URLs was followed to any host. The content being checked, user details and credentials, and the `client_secret` were sent to that host, and its answer was used as the decision or the token.
+
+- A setup that relies on a redirect to another host (including another port, or from `https` to `http`; `http` on port 80 to `https` on port 443 of the same host is excepted) now fails the calls or logins. Set `guardrail.url`, `authz.opaURL`, `identities.<name>.url`, `oauth2.tokenURL` and the `tokenExchange` URL (for `googleServiceAccount`, the `token_uri` in the key) to the final destination. A refresh token is renewed at the `oauth2.tokenURL` in effect when it was issued, so users need to log in again after you correct `tokenURL`.
+- Within the same host, only `307` and `308` are followed. `301`, `302` and `303` are not, because they drop the request body.
+- No persisted data change. **Rolling update**: 1.32.x pods still follow such redirects. **Rolling back** returns to the old behavior.
+
+**Authorization codes and refresh tokens no longer work at another server's `/{server_name}/auth/token`.** In 1.32.x and earlier, a grant obtained by logging in to server `a` could be used at the token endpoint of `b`, so a client could end up sending `a`'s upstream token to `b`. Such a request now gets `400 invalid_grant`.
+
+- Clients that follow the metadata are not affected. A refresh token still works between servers whose upstream client ID and token endpoint URL are both the same.
+- A server whose OAuth settings are auto-discovered accepts another server's refresh token only when the pod that receives the request has already discovered them. Each pod keeps the result in its own memory, so if you run several pods and get `invalid_grant`, configure `oauth2`.
+- Renaming a key in `mcpServers` (the server name) removes the endpoint under the old name. Refresh tokens obtained before the change work at the endpoint under the new name if they meet the conditions above. Otherwise, or if a client keeps using the old URL, users need to log in again.
+- `/token`, which has no server name in its path, still accepts grants for any server.
+- No change to the config or the persisted data format. **Rolling update**: 1.32.x pods still accept such grants. **Rolling back** returns to the old behavior.
+
 **A spec refreshed by `gateway.specRefresh` is no longer adopted when it moves the API to another host.** A server without `baseURL` sends the operator's API key and the caller's token to the host in the spec's `servers`. In 1.32.x and earlier, rewriting the spec at its source changed that destination at the next refresh. The previous spec and tools now keep being served, and an `ERROR` is logged.
 
 - If you move the API to another host and relied on the spec's `servers` alone to switch, set `baseURL`, or restart the gateway after the move. A change from `http` to `https` on the same host, or of the path only, is still adopted.
