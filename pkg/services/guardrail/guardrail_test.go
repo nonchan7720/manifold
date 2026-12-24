@@ -188,6 +188,31 @@ func TestHTTPGuardrail_FilesRewritten(t *testing.T) {
 			require.Equal(t, tc.want, res.FilesRewritten)
 		})
 	}
+
+	// テキストを送っていなければ、書き換えの対象はファイルしかない。送った画像を
+	// そのまま返したときだけ、書き換えではない。
+	for _, tc := range []struct {
+		name string
+		file File
+		body string
+		want bool
+	}{
+		{name: "only a document", file: File{MIMEType: "application/pdf", Data: []byte("%PDF")},
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
+		{name: "only an image", file: req.Files[0],
+			body: `{"action":"GUARDRAIL_INTERVENED"}`, want: true},
+		{name: "only an echoed image", file: req.Files[0],
+			body: `{"action":"GUARDRAIL_INTERVENED","images":["aW1n"]}`, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGuardrailStub(t, http.StatusOK, tc.body, nil, nil)
+			res, err := g.Apply(t.Context(), Request{
+				Files: []File{tc.file}, InputType: InputTypeResponse,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, res.FilesRewritten)
+		})
+	}
 }
 
 // 種類の申告が画像でなくても、中身が画像なら images で送る。種類は検査対象の自己申告

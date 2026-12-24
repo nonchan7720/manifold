@@ -85,7 +85,7 @@ func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
 	}{
 		"application/pdf": {raw: "%PDF-1.7\n\xff", wantType: "application/pdf"},
 		// 中身から型を判定し直すと、テキストになるもの。
-		"application/octet-stream": {raw: "hello, world", wantType: "text/plain; charset=utf-8"},
+		"application/octet-stream": {raw: "hello, world", wantType: "text/plain"},
 	} {
 		ctx := withUploadedFiles(t.Context())
 		encoded := base64.URLEncoding.EncodeToString([]byte(tc.raw))

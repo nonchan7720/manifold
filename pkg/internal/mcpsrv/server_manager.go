@@ -502,7 +502,8 @@ func attachTools(
 					return resp, nil
 				}
 				var result mcp.CallToolResult
-				resp, contentType, err := tool.handler(ctx, input)
+				toolCtx, encoded := oastomcptool.WithEncodedReport(ctx)
+				resp, contentType, err := tool.handler(toolCtx, input)
 				if err != nil {
 					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
 						return upstreamErrorResult(upstreamErr), nil
@@ -521,8 +522,7 @@ func attachTools(
 						return &result, nil
 					}
 				}
-				encoded := oastomcptool.EncodesResponse(tool.isBinaryResponse, contentType)
-				content, err := generateContent(ctx, contentType, resp, encoded, mediaUploader)
+				content, err := generateContent(ctx, contentType, resp, encoded(), mediaUploader)
 				content = append(content, extraLinks...)
 				if err != nil {
 					result.SetError(err)
@@ -656,6 +656,7 @@ func generateContent(
 ) ([]mcp.Content, error) {
 	// 上流が octet-stream しか返さない場合に備え、実体から型を判定し直す。
 	// 判定できた型は振り分け（image/audio/その他）と resource_link の両方に使う。
+	declaredType := contentType
 	contentType = storage.ResolveContentType(contentType, data)
 	baseType, _, _ := strings.Cut(contentType, ";")
 	baseType = strings.TrimSpace(baseType)
@@ -673,8 +674,13 @@ func generateContent(
 	textContent := func() []mcp.Content {
 		text := string(data)
 		if encoded && text != "" {
+			fileType := contentType
+			if contentType != declaredType {
+				// 判定し直した型の charset は、先頭だけを見た推測なので、申告として渡さない。
+				fileType = baseType
+			}
 			recordEncodedFile(ctx, text, func() guardrail.File {
-				return guardrail.File{MIMEType: contentType, Data: raw()}
+				return guardrail.File{MIMEType: fileType, Data: raw()}
 			})
 		}
 		return []mcp.Content{&mcp.TextContent{Text: text}}
