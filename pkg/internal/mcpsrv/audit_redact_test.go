@@ -73,6 +73,11 @@ func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
 			"https://b.example/r/1?REDACTED"},
 		{"credentials of a nested URL", "https://b.example/proxy/https://s3cret@c.example/x",
 			"https://b.example/proxy/https:/REDACTED"},
+		{"nested URL with backslashes", `https://b.example/proxy/https:\\s3cret@c.example/x`,
+			`https://b.example/proxy/https:\REDACTED`},
+		{"nested URL with escaped backslashes",
+			"https://b.example/proxy/https%3A%5C%5Cs3cret@c.example/x",
+			"https://b.example/proxy/https%3A%5CREDACTED"},
 		{"no host", "db:user:s3cret@c.example/x", "db:REDACTED@c.example/x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +98,23 @@ func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
 			require.Contains(t, lines[0]["error"], "cannot read")
 		})
 	}
+}
+
+// 伏せるものの無い URI は、エラーでもそのまま残す。短い URI を呼び出し元が送っても、エラーは読める。
+func TestAuditMiddleware_ShortResourceURI_KeepsErrorReadable(t *testing.T) {
+	var buf bytes.Buffer
+	read := newAuditMiddleware("petstore", "pets",
+		newAuditLoggerTo(&buf, config.AuthzHeaders{}, true))(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return nil, errors.New("resource not found")
+		},
+	)
+	_, err := read(t.Context(), authzMethodResourcesRead,
+		&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "e"}})
+	require.Error(t, err)
+	lines := decodeAuditLines(t, &buf)
+	require.Len(t, lines, 1)
+	require.Equal(t, "resource not found", lines[0]["error"])
 }
 
 // 監査ログには、伏せた引数とエラーメッセージが書かれる。
