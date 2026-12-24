@@ -267,7 +267,12 @@ func (h *Handler) apply(ctx context.Context, req map[string]json.RawMessage) (ap
 	if len(fileTexts) > 0 {
 		eg.Go(func() (err error) {
 			body := extractedRequest(req, fileTexts, h.cfg.ExtractedInputType)
-			fromFiles, err = h.cfg.Downstream.Apply(sendCtx, body, anyTexts)
+			// 書き換えを拒否にするなら、書き換えたテキストの数は問わない。
+			wantTexts := anyTexts
+			if h.cfg.AllowIntervened {
+				wantTexts = len(fileTexts)
+			}
+			fromFiles, err = h.cfg.Downstream.Apply(sendCtx, body, wantTexts)
 			if fromFiles.Action == actionIntervened && !h.cfg.AllowIntervened {
 				fromFiles = apiResponse{
 					Action:        actionBlocked,

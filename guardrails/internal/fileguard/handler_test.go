@@ -1325,16 +1325,27 @@ func TestHandler_ChecksLocallyBeforeExtracting(t *testing.T) {
 	}
 }
 
-// ファイルのテキストの書き換えは、書き換えたテキストの数によらず拒否にする。
-func TestHandler_RewriteWithoutTextsIsBlocked(t *testing.T) {
-	srv, _ := newTestHandler(t, Config{}, func([]string) (int, string) {
-		return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED"}`
-	})
-	status, res, _ := post(t, srv, map[string]any{
-		"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
-	})
-	require.Equal(t, http.StatusOK, status)
-	require.Equal(t, actionBlocked, res.Action)
+// ファイルのテキストの書き換えは、書き換えたテキストの数によらず拒否にする。書き換えを
+// 許しているときは、数の合わない応答は不正なものとして失敗にする（通さない）。
+func TestHandler_RewriteWithoutTexts(t *testing.T) {
+	for _, tc := range []struct {
+		allow  bool
+		status int
+		action string
+	}{
+		{allow: false, status: http.StatusOK, action: actionBlocked},
+		{allow: true, status: http.StatusBadGateway},
+	} {
+		srv, _ := newTestHandler(t, Config{AllowIntervened: tc.allow},
+			func([]string) (int, string) {
+				return http.StatusOK, `{"action":"GUARDRAIL_INTERVENED"}`
+			})
+		status, res, _ := post(t, srv, map[string]any{
+			"files": []any{map[string]any{"mime_type": "text/plain", "data": []byte("file")}},
+		})
+		require.Equal(t, tc.status, status)
+		require.Equal(t, tc.action, res.Action)
+	}
 }
 
 // 拒否と決まったら、残りを待たずに返す。
