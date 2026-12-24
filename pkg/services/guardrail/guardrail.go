@@ -251,9 +251,23 @@ func splitFiles(files []File) (images []string, rest []apiFile) {
 			images = append(images, base64.StdEncoding.EncodeToString(f.Data))
 			continue
 		}
+		if IsRTF(f.Data) {
+			// text/rtf のままだと、そのまま読めるテキストとして検査され、中の文章が読まれない。
+			f.MIMEType = rtfType
+		}
 		rest = append(rest, apiFile(f))
 	}
 	return images, rest
+}
+
+const rtfType = "application/rtf"
+
+// IsRTF は data が RTF かを返す。RTF は ASCII だけで書かれるのでテキストとして読めるが、中の文章を
+// \'68 や \u104 のように符号化できるので、開かないと何が書いてあるか分からない。
+func IsRTF(data []byte) bool {
+	// 読み手は、先頭の {\rtf1 の "f1" が無くても、前に空白があっても開くことがある。
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte(`{\rt`))
 }
 
 // isImage は f が画像かを返す。申告された種類（image/*）に加えて、中身からも判定する。
