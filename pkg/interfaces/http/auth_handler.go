@@ -813,6 +813,18 @@ func (h *AuthHandler) CallbackEndpoint(
 		http.Error(w, "server not found", http.StatusNotFound)
 		return
 	}
+	// 別のサーバーで始めたログインを、このサーバーのものとして完了させない。保存した
+	// コールバック URL で交換するので、パスの取り違えを上流は拒否してくれない。
+	if session.MCPServerName != "" && session.MCPServerName != srv.Name {
+		slog.WarnContext(
+			ctx,
+			"callback rejected: session belongs to another server",
+			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
+			slog.String("session_mcp_server", util.SanitizeLog(session.MCPServerName)),
+		)
+		http.Error(w, "invalid or expired session", http.StatusBadRequest)
+		return
+	}
 	// 切り替え前に始まったログインは、上流のトークン交換をせずに拒否する
 	if !srv.UsesOwnAuthorizationServer() {
 		slog.WarnContext(
@@ -825,8 +837,10 @@ func (h *AuthHandler) CallbackEndpoint(
 	}
 
 	callbackURL := session.UpstreamRedirectURI
-	if callbackURL == "" { // 1.32.x 以前が保存したセッション
-		callbackURL = fmt.Sprintf("%s/%s/auth/callback", middleware.BaseURL(r), srv.Name)
+	if callbackURL == "" {
+		// 1.32.x 以前が保存したセッション。上流へ渡した URL は Host から組み立てたものなので、
+		// gateway.publicURL は使わない。
+		callbackURL = fmt.Sprintf("%s/%s/auth/callback", middleware.RequestBaseURL(r), srv.Name)
 	}
 
 	// Exchange code with upstream OAuth2 server

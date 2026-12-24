@@ -96,7 +96,7 @@ func TestCallbackEndpoint_UsesRedirectURIFromLogin(t *testing.T) {
 		want  string
 	}{
 		{"uses the value sent at login", true, "https://old.example.com/api/auth/callback"},
-		{"session from an older version", false, "https://new.example.com/api/auth/callback"},
+		{"session from an older version", false, "http://old-host.example.com/api/auth/callback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var got string
@@ -123,11 +123,11 @@ func TestCallbackEndpoint_UsesRedirectURIFromLogin(t *testing.T) {
 				endpoint func(http.ResponseWriter, *http.Request, *config.Server),
 			) *httptest.ResponseRecorder {
 				rec := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+				req.Host = "old-host.example.com"
 				middleware.PublicURL(publicURL, http.HandlerFunc(
 					func(w http.ResponseWriter, r *http.Request) { endpoint(w, r, srv) },
-				)).ServeHTTP(rec, httptest.NewRequestWithContext(
-					t.Context(), http.MethodGet, target, nil,
-				))
+				)).ServeHTTP(rec, req)
 				require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 				return rec
 			}
@@ -149,6 +149,31 @@ func TestCallbackEndpoint_UsesRedirectURIFromLogin(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// あるサーバーで始めたログインを、別のサーバーのコールバックでは完了できない。
+func TestCallbackEndpoint_RejectsSessionOfAnotherServer(t *testing.T) {
+	exchanged := false
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		exchanged = true
+	}))
+	defer tokenSrv.Close()
+	sessionJSON, _ := json.Marshal(AuthSession{
+		OAuth2TokenURL: tokenSrv.URL, MCPServerName: "a",
+		UpstreamRedirectURI: "https://gateway.example.com/a/auth/callback",
+	})
+	h := NewAuthHandler(
+		newMockStore(map[string]string{"auth_session:st": string(sessionJSON)}),
+		config.Servers{}, WithEncryptKey(make([]byte, 32)),
+	)
+	h.httpClient = http.DefaultClient
+	rec := httptest.NewRecorder()
+	h.CallbackEndpoint(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/b/auth/callback?code=c&state=st", nil),
+		&config.Server{Name: "b", OAuth2: &config.OAuth2{ClientID: "b"}})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "invalid or expired session")
+	require.False(t, exchanged)
 }
 
 func TestAuthCodeRedirectURL(t *testing.T) {

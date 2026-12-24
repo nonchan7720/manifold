@@ -99,6 +99,13 @@ func NormalizeOrigin(raw string) (string, error) {
 		return "", fmt.Errorf("origin is required")
 	}
 	u, err := url.Parse(raw)
+	// 誤って書かれた資格情報を、エラー文に出さない。url.Parse のエラーも元の値を含む。
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		raw = "***" + raw[at:]
+		if err != nil {
+			return "", fmt.Errorf("invalid origin %q", raw)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("invalid origin %q: %w", raw, err)
 	}
