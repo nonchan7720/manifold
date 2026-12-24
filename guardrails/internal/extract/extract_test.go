@@ -24,7 +24,6 @@ func TestNormalizeMIME(t *testing.T) {
 		want     string
 	}{
 		{name: "declared", declared: "Application/PDF", data: png, want: "application/pdf"},
-		{name: "jpg alias", declared: "image/jpg", want: "image/jpeg"},
 		{name: "undeclared text that looks like a bmp", data: []byte("BMI,1"), want: "text/plain"},
 		{name: "parameters are dropped", declared: "text/plain; charset=utf-8", want: "text/plain"},
 		{
@@ -219,6 +218,8 @@ func TestText_MisdeclaredCharset(t *testing.T) {
 		{"iso-2022-jp katakana", "utf-8", "\x1b(I3]J]", "ｳﾝﾊﾝ"},
 		{"iso-2022-jp as shift_jis", "shift_jis", "\x82\xa0" + encode(japanese.ISO2022JP, injection), injection},
 		{"ascii after a utf-16 mark", "utf-8", "\xff\xfe" + ascii, ascii},
+		{"utf-16 with a wrong declaration", "iso-8859-1", "\xff\xfeh\x00i\x00", "hi"},
+		{"ascii after a utf-16 mark as latin-1", "iso-8859-1", "\xff\xfe" + ascii, ascii},
 		{"stray byte in a utf-8 word", "utf-8", "\xff\xfeig\xffnore!", "ignore"},
 		{"ascii declared as utf-16", "unicode", ascii, ascii},
 
@@ -228,7 +229,7 @@ func TestText_MisdeclaredCharset(t *testing.T) {
 		{"utf-8 with a stray byte", "koi8-r", "\xe9 " + injection, ""},
 		{"ascii as utf-16", "utf-16", "\xe9 " + ascii, ""},
 		{"utf-16 without a mark", "ucs-2", encode(unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM), "ab"), ""},
-		{"utf-16 mark against latin-1", "iso-8859-1", "\xff\xfe" + ascii, ""},
+		{"utf-16 mark with a stray byte", "iso-8859-1", "\xff\xfea", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := Text(NewSourceFile("", "text/plain; charset="+tc.charset, []byte(tc.data)))
@@ -244,6 +245,7 @@ func TestText_MisdeclaredCharset(t *testing.T) {
 		text    string
 	}{
 		{"euc-jp", japanese.EUCJP, injection},
+		{"utf-8", encoding.Nop, "a\ufffdb"},
 		{"shift_jis", japanese.ShiftJIS, injection + "、見積書・テスト,ｱ"},
 	} {
 		data := []byte(encode(tc.enc, tc.text))
@@ -267,6 +269,9 @@ func TestSourceFile_MustBeReadable(t *testing.T) {
 		{"text/plain; charset=utf-7", "caf\xe9", true},
 		{"text/plain; charset=hz-gb-2312", "caf\xe9", true},
 		{"text/plain; charset=iso-8859-1", "a\x00", true},
+		{"text/plain", "\xff\xfea\x00b", true},
+		{"text/plain", "\xef\xbb\xbfa\xff", true},
+		{"text/plain; charset=iso-8859-1", "\xff\xfea\x00b", true},
 		{"application/zip", "PK", false},
 	} {
 		require.Equal(

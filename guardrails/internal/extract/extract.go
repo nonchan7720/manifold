@@ -43,13 +43,13 @@ type SourceFile struct {
 //
 // 対応していない種類のファイルは、設定（--allow-unsupported-files）によっては検査せずに通る。
 // 知らない文字コードを申告したり、NUL や PDF の目印を入れたりするだけで、検査できたはずの
-// テキストまで「対応していない種類」にできてはいけない。UTF-8 でなく、文字コードの申告が無いか、
-// Text が対応していない文字コードを申告しているファイルは、対応していない種類として扱う。
+// テキストまで「対応していない種類」にできてはいけない。UTF-8 でも BOM 付きでもなく、文字コードの
+// 申告が無いか、Text が対応していない文字コードを申告しているファイルは、対応していない種類として扱う。
 func (f SourceFile) MustBeReadable() bool {
 	if !f.textual {
 		return false
 	}
-	return utf8.Valid(f.Data) ||
+	return utf8.Valid(f.Data) || bomCharset(f.Data) != "" ||
 		f.Charset != "" && (canVerify(f.Charset) || !isKnownCharset(f.Charset))
 }
 
@@ -138,11 +138,7 @@ func Transcript(output string) (string, error) {
 func NormalizeMIME(declared string, data []byte) string {
 	base, _, _ := strings.Cut(declared, ";")
 	if mediaType, _, err := mime.ParseMediaType(base); err == nil {
-		switch mediaType {
-		case "", "application/octet-stream":
-		case "image/jpg", "image/pjpeg":
-			return "image/jpeg"
-		default:
+		if mediaType != "" && mediaType != "application/octet-stream" {
 			return mediaType
 		}
 	}
@@ -396,8 +392,6 @@ func Text(f SourceFile) (string, bool) {
 		if !addDeclared(f.Data, charset, add) {
 			return "", false
 		}
-	case !canVerify(charset):
-		return "", false
 	case isUTF16(bom):
 		// BOM は申告より優先する（ブラウザなどの読み手と同じ）。申告を信じる読み手もいるので、
 		// 申告が違えば、その読み方も検査する。
@@ -406,10 +400,10 @@ func Text(f SourceFile) (string, bool) {
 			return "", false
 		}
 		add(text)
-		if !isUTF16(charset) {
-			addDeclared(f.Data, charset, add)
+		if text, ok := decode(f.Data, charset, true); ok && !isUTF16(charset) {
+			add(text)
 		}
-	case charset == utf8Charset, isUTF16(charset):
+	case !canVerify(charset), charset == utf8Charset, isUTF16(charset):
 		// BOM の無い UTF-16 は、どんなバイト列も何かの文字にするので、確かめられない。
 		return "", false
 	default:
@@ -442,7 +436,7 @@ func Text(f SourceFile) (string, bool) {
 func addDeclared(data []byte, charset string, add func(string)) bool {
 	charsets := []string{charset}
 	switch {
-	case charset == "":
+	case charset == "", charset == utf8Charset:
 		return true
 	case isUTF16(charset):
 		charsets = []string{utf16LECharset, utf16BECharset}
