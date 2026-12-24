@@ -136,6 +136,10 @@ Stores content included in OpenAPI/Swagger tool responses (images, binaries, etc
 
 Stored objects get a file extension chosen from their content type (for example `<uuid>.pdf`); when the upstream API only reports `application/octet-stream`, the type is detected from the bytes. The extension appears in the object key, the download URL, and the resource link name, so AI agents can pick the right tool to read the downloaded file. Content whose type cannot be determined is stored without an extension. Objects stored by earlier versions (no extension) remain downloadable.
 
+When `/media/download/{id}` is opened in a browser, images (PNG, JPEG, GIF, WebP, AVIF, and BMP), audio, video, PDF, and plain text are displayed, and everything else (HTML, SVG, and so on) is downloaded instead. This keeps scripts in a page returned by the upstream API from running on the gateway's origin.
+
+To check the content of stored files with the guardrail, set [`guardrail.files.enabled`](guardrails.md) to `true`.
+
 ```yaml
 storage:
   type: s3

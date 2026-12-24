@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/stretchr/testify/require"
 )
@@ -406,4 +408,80 @@ func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	require.Equal(t, "mail a@example.com", embedded.Resource.Text)
 	require.Equal(t, "to a@example.com", text.Text)
 	require.Equal(t, map[string]any{"email": "a@example.com"}, result.StructuredContent)
+}
+
+// メディアストレージへ保存したファイルは、結果に resource_link としてだけ現れる。
+// それでも files が有効なら、保存した中身をガードレールで検査する。
+func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
+	const presigned = "https://s3.example/x.png?X-Amz-Signature=secret"
+	media := &fakeMediaService{
+		enabled: true,
+		doFunc: func(context.Context, []byte, string) (string, string, error) {
+			return "x.png", presigned, nil
+		},
+	}
+	body := `{"doc":"` + base64.StdEncoding.EncodeToString([]byte("%PDF-1.7")) + `"}`
+	newClient := func(t *testing.T, g guardrail.Guardrail, opts GuardrailOptions) *mcp.ClientSession {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+		srv.AddTool(
+			&mcp.Tool{Name: "image", InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				content, err := generateContent(ctx, "image/png", []byte("img!"), media)
+				return &mcp.CallToolResult{Content: content}, err
+			},
+		)
+		srv.AddTool(
+			&mcp.Tool{Name: "field", InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				_, links, err := rewriteBinaryFields(ctx, []byte(body), []oastomcptool.BinaryField{
+					{Path: []string{"doc"}, MediaType: "application/pdf"},
+				}, media)
+				return &mcp.CallToolResult{Content: links}, err
+			},
+		)
+		srv.AddReceivingMiddleware(NewGuardrailMiddleware("svc", "svc", g, opts))
+		return connectTestClient(t, t.Context(), srv)
+	}
+	files := GuardrailOptions{PostCall: true, Files: true, MaxFileBytes: 1024}
+
+	for tool, want := range map[string]guardrail.File{
+		"image": {URI: "x.png", MIMEType: "image/png", Data: []byte("img!")},
+		"field": {URI: "x.png", MIMEType: "application/pdf", Data: []byte("%PDF-1.7")},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			g := &fakeGuardrail{fn: maskEmail}
+			res, err := newClient(
+				t,
+				g,
+				files,
+			).CallTool(t.Context(), &mcp.CallToolParams{Name: tool})
+			require.NoError(t, err)
+			require.Equal(t, presigned, res.Content[0].(*mcp.ResourceLink).URI)
+			require.Len(t, g.requests, 1)
+			require.Equal(t, []guardrail.File{want}, g.requests[0].Files)
+		})
+	}
+	t.Run("blocked", func(t *testing.T) {
+		g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
+			return guardrail.Result{Action: guardrail.ActionBlocked, BlockedReason: "bad"}, nil
+		}}
+		_, err := newClient(t, g, files).CallTool(t.Context(), &mcp.CallToolParams{Name: "image"})
+		require.ErrorContains(t, err, "blocked by guardrail: bad")
+		require.NotContains(t, err.Error(), "s3.example")
+	})
+	t.Run("over the limit", func(t *testing.T) {
+		g := &fakeGuardrail{fn: maskEmail}
+		small := files
+		small.MaxFileBytes = 3
+		_, err := newClient(t, g, small).CallTool(t.Context(), &mcp.CallToolParams{Name: "image"})
+		require.ErrorContains(t, err, "files exceed the size limit")
+		require.Empty(t, g.requests)
+	})
+	t.Run("files disabled", func(t *testing.T) {
+		g := &fakeGuardrail{fn: maskEmail}
+		_, err := newClient(t, g, GuardrailOptions{PostCall: true}).
+			CallTool(t.Context(), &mcp.CallToolParams{Name: "image"})
+		require.NoError(t, err)
+		require.Empty(t, g.requests)
+	})
 }

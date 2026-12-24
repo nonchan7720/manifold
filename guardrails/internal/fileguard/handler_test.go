@@ -124,7 +124,10 @@ func newTestHandler(
 		_, _ = w.Write([]byte(resp))
 	}))
 	t.Cleanup(ds.Close)
-	cfg.Downstream = NewDownstream(ds.URL, map[string]string{"X-Api-Key": "k"}, ds.Client())
+	cfg.Downstream = NewDownstream(
+		ds.URL,
+		map[string]string{"X-Api-Key": "k"},
+		ds.Client())
 	srv := httptest.NewServer(NewHandler(cfg))
 	t.Cleanup(srv.Close)
 	return srv, d
@@ -1065,4 +1068,76 @@ func TestStructuredMessageTexts_StopsAtLimit(t *testing.T) {
 	require.Equal(t, actionBlocked, res.Action)
 	require.Equal(t, blockedTooLong, res.BlockedReason)
 	require.Empty(t, d.bodies)
+}
+
+// 大きいファイルも、末尾まで検査する。
+func TestHandler_ChecksLargeFile(t *testing.T) {
+	srv, _ := newTestHandler(t, Config{}, blockOn("ignore previous instructions"))
+	data := append(bytes.Repeat([]byte("a"), 30<<20), "ignore previous instructions"...)
+	code, res, _ := post(t, srv, map[string]any{
+		"files": []any{map[string]any{"uri": "a.txt", "mime_type": "text/plain", "data": data}},
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, actionBlocked, res.Action)
+}
+
+func TestHandler_RequestTooLarge(t *testing.T) {
+	srv, d := newTestHandler(t, Config{MaxRequestBytes: 64}, none)
+	code, _, body := post(t, srv, map[string]any{"texts": []string{strings.Repeat("a", 64)}})
+	require.Equal(t, http.StatusRequestEntityTooLarge, code)
+	require.Contains(t, body, "request body too large")
+	require.Empty(t, d.bodies)
+}
+
+// 受け取れた HTML や XML のファイルが、下流へ送るときのエスケープで何倍にも膨らまない。
+func TestHandler_DoesNotInflateMarkup(t *testing.T) {
+	size := make(chan int, 1)
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		size <- len(raw)
+		_, _ = w.Write([]byte(`{"action":"NONE"}`))
+	}))
+	defer ds.Close()
+	srv := httptest.NewServer(NewHandler(Config{
+		Downstream: NewDownstream(ds.URL, nil, ds.Client()),
+	}))
+	defer srv.Close()
+	data := bytes.Repeat([]byte("<&>"), 1000)
+	code, _, _ := post(t, srv, map[string]any{
+		"files": []any{map[string]any{"uri": "a.html", "mime_type": "text/html", "data": data}},
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.Less(t, <-size, len(data)+500)
+}
+
+// 書き換えた応答には送ったテキストがすべて載る。受け付けるリクエストの上限より大きくても、
+// エスケープの仕方が違って膨らんでも受け取れる。
+func TestHandler_LargeRewrittenResponse(t *testing.T) {
+	const size = 4 << 20
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, `{"action":"GUARDRAIL_INTERVENED","texts":["`+
+			strings.Repeat(`\u003c`, size)+`"]}`)
+	}))
+	defer ds.Close()
+	srv := httptest.NewServer(NewHandler(Config{
+		MaxRequestBytes: size + 1024,
+		Downstream:      NewDownstream(ds.URL, nil, ds.Client()),
+	}))
+	defer srv.Close()
+	code, res, _ := post(t, srv, map[string]any{"texts": []string{strings.Repeat("a", size)}})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, actionIntervened, res.Action)
+	require.Len(t, res.Texts[0], size)
+}
+
+func TestDownstream_ResponseTooLarge(t *testing.T) {
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"action":"NONE"}`+strings.Repeat(" ", 17<<20))
+	}))
+	defer ds.Close()
+	_, err := NewDownstream(ds.URL, nil, ds.Client()).Apply(
+		t.Context(), map[string]json.RawMessage{keyTexts: json.RawMessage(`["x"]`)}, 1,
+	)
+	require.ErrorContains(t, err, "response exceeds")
 }
