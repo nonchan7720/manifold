@@ -47,6 +47,9 @@ const (
 	// 1 回の評価の上限だけでは、大きな結果への呼び出しを並べればプロセスのメモリを使い切れる。
 	// 超える分は、前の評価が終わるまで待つ。
 	resultFilterMemoryBudget = 512 << 20
+	// comparisonFactor は、比較に使うメモリの、EstimateDecodeMemory に対する倍率（実測の最大は、
+	// キーが 1 つのオブジェクトを深く入れ子にした JSON の約 2.6 倍）。
+	comparisonFactor = 3
 	// maxShadowWarnings は、同名の引数を持つツールとして覚えておく数の上限。ツール名は
 	// バックエンドが決めるので、際限なく覚えない。
 	maxShadowWarnings = 256
@@ -664,10 +667,10 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 
 // comparisonMemory は、テキストと structuredContent（元の JSON が raw、式の結果が out）の比較に
 // 使うメモリの見積もり（バイト）を返す。比較は、結果どうしか元の JSON どうしを 1 組ずつ読み込む。
-// 式の結果は元の JSON より大きいことがあるので、両方の大きいほうで見積もる。2 倍するのは、
-// equalAsFloats が読み込んだ値を書き出し直す分。
+// 式の結果は元の JSON より大きいことがあるので、両方の大きいほうで見積もる。comparisonFactor 倍
+// するのは、equalAsFloats が読み込む形（map）が Decode の形より大きく、書き出し直しもするため。
 func (r *resultFilterRun) comparisonMemory(raw, out []byte) int {
-	return 2 * (r.textMemory +
+	return comparisonFactor * (r.textMemory +
 		max(jmespath.EstimateDecodeMemory(raw), jmespath.EstimateDecodeMemory(out)))
 }
 
