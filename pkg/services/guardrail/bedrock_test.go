@@ -2,6 +2,7 @@ package guardrail
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,9 @@ func anonymizeEmail(text string) (*bedrockruntime.ApplyGuardrailOutput, error) {
 func bedrockClient(t *testing.T, f *fakeBedrock) *HTTPGuardrail {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.Handle("POST "+APIPath, NewBedrockHandler(f, "gr-123", "1"))
+	mux.Handle("POST "+APIPath, NewBedrockHandler(
+		f, "gr-123", "1", DefaultBedrockMaxRequestBytes,
+	))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return NewHTTPGuardrail(config.GuardrailConfig{URL: srv.URL + APIPath}, srv.Client())
@@ -146,7 +149,7 @@ func TestBedrockHandler_Errors(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "returned status 502")
 
-	h := NewBedrockHandler(f, "gr-123", "1")
+	h := NewBedrockHandler(f, "gr-123", "1", DefaultBedrockMaxRequestBytes)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(
 		t.Context(), http.MethodPost, APIPath, strings.NewReader("nope"),
@@ -156,4 +159,31 @@ func TestBedrockHandler_Errors(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, APIPath, nil))
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+}
+
+// サイドカーはファイルを検査しないが、guardrail.files を有効にすると本文に含まれて届く。
+// ゲートウェイの既定の上限までのファイルで失敗しない。
+func TestBedrockHandler_AcceptsLargeFile(t *testing.T) {
+	require.Greater(t, DefaultBedrockMaxRequestBytes,
+		base64.StdEncoding.EncodedLen(config.DefaultGuardrailFilesMaxBytes))
+
+	f := &fakeBedrock{fn: anonymizeEmail}
+	res, err := bedrockClient(t, f).Apply(t.Context(), Request{
+		Texts:     []string{`{"id":1}`},
+		Files:     []File{{URI: "a.bin", Data: make([]byte, 20<<20)}},
+		InputType: InputTypeResponse,
+	})
+	require.NoError(t, err)
+	require.Equal(t, ActionNone, res.Action)
+}
+
+func TestBedrockHandler_RequestTooLarge(t *testing.T) {
+	h := NewBedrockHandler(&fakeBedrock{fn: anonymizeEmail}, "gr-123", "1", 64)
+	body := `{"texts":["` + strings.Repeat("a", 64) + `"]}`
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, APIPath, strings.NewReader(body),
+	)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 }

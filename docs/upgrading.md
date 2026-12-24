@@ -97,7 +97,9 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **Files saved to `storage` are now checked by the guardrail.** In 1.32.x and earlier, files were not checked when `storage` was configured, even with `guardrail.files.enabled: true`, because they appear in the result only as a download URL (a resource link). The content of saved files is now sent as well.
 
-- If you use both `storage` and `guardrail.files.enabled` (with `post_call` in `mode`), a tool that returns files totalling more than `guardrail.files.maxBytes` (default 8 MiB) is rejected. If you handle larger files, raise the cap **before upgrading**.
+- If you use both `storage` and `guardrail.files.enabled` (with `post_call` in `mode`), a tool that returns files totalling more than `guardrail.files.maxBytes` is rejected. The default of this cap goes from 8 MiB to 100 MiB. If you set it explicitly, or handle larger files, raise the value **before upgrading**.
+- **Update the guardrail before the gateway.** Bundled guardrails up to now accept a request of 16 MiB (`manifold guardrail bedrock`) or 32 MiB (`manifold-guardrail file`), so larger files fail with `guardrail check failed`. The new ones accept 160 MiB (`--max-request-bytes`). For any other guardrail, check how large a request it accepts.
+- Transcribing a large file has limits of its own (4.5 MB per document for Bedrock, for example), and `guardrail.timeout` (default `5s`) may be too short. See [Checking large files](../guardrails/README.md#checking-large-files). To keep the previous cap, set `guardrail.files.maxBytes: 8388608`.
 - No config file or persisted data format change. **Rolling update**: pods on 1.32.x let the files through unchecked. **Rolling back** returns to the old behavior.
 
 **The guardrail's `post_call` also checks the name and description of resource links.** 1.32.x and earlier did not check a `resource_link` in a result, so text placed in its `name`, `title` or `description` reached the caller without passing the guardrail.

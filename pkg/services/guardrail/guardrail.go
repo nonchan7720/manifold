@@ -41,8 +41,9 @@ const (
 	InputTypeResponse InputType = "response"
 )
 
-// maxResponseSize はガードレールの応答の最大バイト数。
-const maxResponseSize = 16 << 20
+// maxResponseSize はガードレールの応答の最大バイト数。応答には、送ったテキストや画像が
+// そのまま載ることがあるので、送る側の上限（guardrail.files.maxBytes の既定）に合わせている。
+const maxResponseSize = 160 << 20
 
 // File は検査するファイル（画像・音声・リソースの blob）。
 type File struct {
