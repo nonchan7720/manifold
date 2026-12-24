@@ -155,6 +155,9 @@ type edgeConnSession struct {
 
 	mu       sync.Mutex
 	channels map[string]*edgeTabChannel
+	// closing は、閉じたあとも未読の payload が残っているチャネル。セッションが読み終わる
+	// まではメモリに残るので、edgeMaxBufferedBytes に数える。
+	closing []*edgeTabChannel
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -242,6 +245,22 @@ func (s *edgeConnSession) closeAllChannels() {
 	}
 }
 
+// closeTabLocked は、channels から外した tab を閉じる。s.mu を持って呼ぶこと。
+// 未読の payload は捨てない。結果を返した直後にページが移動して app.down が届いても、
+// その結果は呼び出し元に渡せるようにするため。
+func (s *edgeConnSession) closeTabLocked(tab *edgeTabChannel) {
+	close(tab.ch)
+	s.closing = append(s.closing, tab)
+	s.pruneClosingLocked()
+}
+
+// pruneClosingLocked は、読み終わったチャネルを closing から外す。s.mu を持って呼ぶこと。
+func (s *edgeConnSession) pruneClosingLocked() {
+	s.closing = slices.DeleteFunc(s.closing, func(tab *edgeTabChannel) bool {
+		return len(tab.ch) == 0
+	})
+}
+
 func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
 	switch frame.Type {
 	case mcpsrv.EdgeFrameAppUp:
@@ -282,6 +301,11 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		return
 	}
 
+	// 以下の処理は、タブが initialize に応答するまで frame を持ち続ける。app.up に要らない
+	// フィールド（最大 edgeMaxFrameBytes）が残らないよう、使うものだけにする。
+	frame = mcpsrv.EdgeEnvelope{
+		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
+	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	incoming := make(chan json.RawMessage, edgeIncomingBuffer)
 	s.mu.Lock()
@@ -299,7 +323,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		return
 	}
 	if replaced {
-		close(previous.ch)
+		s.closeTabLocked(previous)
 	}
 	s.channels[key] = &edgeTabChannel{ch: incoming}
 	s.mu.Unlock()
@@ -323,7 +347,7 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 			// このチャネルを待ち続けて残る。
 			if current, ok := s.channels[key]; ok && current.ch == incoming {
 				delete(s.channels, key)
-				close(incoming)
+				s.closeTabLocked(current)
 			}
 			s.mu.Unlock()
 		}
@@ -363,7 +387,7 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 	s.mu.Lock()
 	if tab, ok := s.channels[key]; ok {
 		delete(s.channels, key)
-		close(tab.ch)
+		s.closeTabLocked(tab)
 	}
 	s.mu.Unlock()
 
@@ -384,6 +408,10 @@ func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
 	}
 	buffered := len(frame.Payload)
 	for _, c := range s.channels {
+		buffered += c.bufferedBytes()
+	}
+	s.pruneClosingLocked()
+	for _, c := range s.closing {
 		buffered += c.bufferedBytes()
 	}
 	if buffered > edgeMaxBufferedBytes || !tab.send(frame.Payload) {
