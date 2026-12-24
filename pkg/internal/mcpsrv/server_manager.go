@@ -19,7 +19,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
-
 	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
