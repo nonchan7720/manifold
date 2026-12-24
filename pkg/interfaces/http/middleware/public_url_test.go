@@ -18,7 +18,8 @@ func TestBaseURL(t *testing.T) {
 		{name: "host header", want: "http://attacker.example"},
 		{name: "tls", tls: true, want: "https://attacker.example"},
 		{name: "forwarded proto", proto: "https", want: "https://attacker.example"},
-		{name: "forwarded proto list", proto: "HTTPS, http", want: "https://attacker.example"},
+		{name: "forwarded proto list", proto: "https, http", want: "https://attacker.example"},
+		{name: "forwarded proto keeps its case", proto: "HTTPS", want: "HTTPS://attacker.example"},
 		{name: "unknown proto is ignored", proto: "javascript", want: "http://attacker.example"},
 		{name: "proto cannot carry a host", proto: "https://x/", want: "http://attacker.example"},
 		{
