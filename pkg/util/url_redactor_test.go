@@ -94,6 +94,9 @@ func TestURLRedactor_RewrittenURLs(t *testing.T) {
 		"https://flag.example/mcp?SECRET%4bEY",
 		"https://[2001:db8::1]:8080/SECRETKEY",
 		"http://:8181/v1/SECRETKEY",
+		"https://plus.example/SECRET+KEY",
+		"https://dot.example.:8080/SECRETKEY",
+		"https://f2.example/mcp?key=SECRETKEY",
 	)
 	nest := func(base, inner string) string { return base + "?u=" + url.QueryEscape(inner) }
 	hidden := "https://b.example:8080/s/REDACTED/mcp"
@@ -138,7 +141,26 @@ func TestURLRedactor_RewrittenURLs(t *testing.T) {
 			"https://f.example/?u=https://b.example/REDACTED&v=1"},
 		{"escaped slash after the secret", "https://b.example/SECRETKEY%2Fitems", "https://b.example/REDACTED%2Fitems"},
 		{"longer segment", "https://b.example/SECRETKEY-2/SECRETKEY_2", "https://b.example/SECRETKEY-2/SECRETKEY_2"},
+		{"plus sign in a path-escaped URL", "https://f.example/" + url.PathEscape("https://plus.example/SECRET+KEY"),
+			"https://f.example/https:%2F%2Fplus.example%2FREDACTED"},
+		{"space in an escaped message", "/x?m=" + url.QueryEscape("https://b.example/SECRETKEY was bad"),
+			"/x?m=" + url.QueryEscape("https://b.example/REDACTED") + "%2Bwas%2Bbad"},
+		{"later parameters of a URL that is not escaped", "https://a.example/x?u=https://q.example/mcp?a=1&k=SECRETKEY",
+			"https://a.example/x?u=https://q.example/mcp?a=1&k=REDACTED"},
+		{"another host in an escaped URL", nest("https://f.example/", nest("https://g.example/", "https://ab.example/SECRETKEY")),
+			nest("https://f.example/", nest("https://g.example/", "https://ab.example/SECRETKEY"))},
+		{"escaped slashes in JSON", `"https:\/\/b.example\/s\/SECRETKEY\/mcp"`, `"https:\/\/b.example\/s\/REDACTED\/mcp"`},
+		{"escaped URL followed by a plain path", "a.example%2Fx%2Chttps%3A%2F%2Fb.example/SECRETKEY/SECRETSUB",
+			"a.example%2Fx%2Chttps%3A%2F%2Fb.example/REDACTED/REDACTED"},
+		{"parameters separated in another way", `{"url":"https://f2.example/mcp?a=1\u0026key=SECRETKEY"}`,
+			`{"url":"https://f2.example/mcp?a=1\u0026REDACTED"}`},
+		{"text right after the query", "https://f2.example/mcp?key=SECRETKEYを取得できません",
+			"https://f2.example/mcp?REDACTEDを取得できません"},
+		{"another host in a path", "https://a.example/x/https://ab.example/SECRETKEY",
+			"https://a.example/x/https://ab.example/SECRETKEY"},
 		{"absolute host name", "https://b.example.:8080/SECRETKEY", "https://b.example.:8080/REDACTED"},
+		{"configured absolute host name", "https://dot.example:8080/SECRETKEY https://dot.example.:8080/SECRETKEY",
+			"https://dot.example:8080/REDACTED https://dot.example.:8080/REDACTED"},
 		{"no host name", "Post \"http://:8181/v1/SECRETKEY\": EOF", "Post \"http://:8181/v1/REDACTED\": EOF"},
 		{"port of another host", "http://other.example:8181/SECRETKEY", "http://other.example:8181/SECRETKEY"},
 		{"message without a URL", "http request method=POST", "http request method=POST"},
@@ -177,17 +199,18 @@ func TestURLRedactor_LongInput(t *testing.T) {
 	}
 }
 
-// 文章に現れる設定済みのホストの数だけ、全体を調べ直さない。
+// 時間は、文章に現れるホストの数にも、設定されたホストの数にも、ほとんどよらない。
 func TestURLRedactor_ManyHosts(t *testing.T) {
 	const hosts = 50
 	var backends []string
 	manyHosts := ""
 	for i := range hosts {
-		backends = append(backends, fmt.Sprintf("https://h%02d.example/SECRETKEY", i))
-		manyHosts += fmt.Sprintf("h%02d.example/x ", i)
+		host := fmt.Sprintf("%c%c.example", 'a'+i%26, 'a'+i*7%26)
+		backends = append(backends, "https://"+host+"/SECRETKEY")
+		manyHosts += host + "/x "
 	}
 	r := NewURLRedactor(backends...)
-	fastest := func(text string) time.Duration {
+	fastest := func(r *URLRedactor, text string) time.Duration {
 		best := time.Hour
 		for range 5 {
 			start := time.Now()
@@ -196,8 +219,10 @@ func TestURLRedactor_ManyHosts(t *testing.T) {
 		}
 		return best
 	}
-	oneHost := fastest(strings.Repeat("h00.example/x ", 20*hosts))
-	require.Less(t, fastest(strings.Repeat(manyHosts, 20)), 3*oneHost)
+	text := strings.Repeat("aa.example/x ", 20*hosts)
+	oneHost := fastest(r, text)
+	require.Less(t, fastest(r, strings.Repeat(manyHosts, 20)), 3*oneHost)
+	require.Less(t, oneHost, 3*fastest(NewURLRedactor(backends[0]), text))
 }
 
 // 正規表現の (?i) は "ſ"（U+017F）と "K"（U+212A）を "s"・"k" と同じとみなすが、strings.ToLower は
