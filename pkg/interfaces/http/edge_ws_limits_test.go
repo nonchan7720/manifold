@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -160,8 +161,9 @@ func TestEdgeWSHandler_FrameLargerThanLimit_ClosesWithMessageTooBig(t *testing.T
 }
 
 // 認証前は既定の上限（32KiB）のまま。未認証の相手に大きなフレームを読まされない。
+// token は有効なものを使う。無効だと、上限が無くても認証の失敗で閉じるので区別できない。
 func TestEdgeWSHandler_OversizedFrameBeforeAuth_Closed(t *testing.T) {
-	handler, _, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	handler, pairing, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -171,7 +173,8 @@ func TestEdgeWSHandler_OversizedFrameBeforeAuth_Closed(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.CloseNow()
 	_ = wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
-		Type: mcpsrv.EdgeFrameAuth, Token: strings.Repeat("t", 64<<10),
+		Type: mcpsrv.EdgeFrameAuth, Token: issueEdgeToken(t, pairing),
+		Payload: json.RawMessage(`"` + strings.Repeat("z", 64<<10) + `"`),
 	})
 	var frame mcpsrv.EdgeEnvelope
 	err = wsjson.Read(ctx, conn, &frame)
@@ -253,6 +256,93 @@ func TestEdgeConnSession_RouteMCPFrame_BoundsBufferedBytes(t *testing.T) {
 	require.Equal(t, half, stuck.bufferedBytes())
 	route("other", 1)
 	require.Len(t, other.ch, 1)
+}
+
+// 閉じたチャネルにも未読の payload が残る。読み終わるまでは、接続全体の上限に数える。
+func TestEdgeConnSession_RouteMCPFrame_CountsUnreadBytesOfClosedTabs(t *testing.T) {
+	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	open := func() *edgeTabChannel {
+		tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
+		s.channels[bindingChanKey(edgeTestOrigin, "tab")] = tab
+		return tab
+	}
+	route := func(size int) {
+		s.routeMCPFrame(mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameMCP, Origin: edgeTestOrigin, AppSession: "tab",
+			Payload: make(json.RawMessage, size),
+		})
+	}
+
+	old := open()
+	route(edgeMaxBufferedBytes)
+	require.Len(t, old.ch, 1)
+	s.mu.Lock()
+	s.closeTabLocked(old)
+	s.mu.Unlock()
+
+	current := open()
+	route(1)
+	require.Empty(t, current.ch)
+
+	// 閉じる前に届いた分は、そのセッションがまだ読める。
+	require.Len(t, <-old.ch, edgeMaxBufferedBytes)
+	route(1)
+	require.Len(t, current.ch, 1)
+	require.Empty(t, s.closing)
+}
+
+// 登録に失敗したタブの未読分は、読むセッションがいない。捨てないと、上限の枠が埋まったままになる。
+func TestEdgeConnSession_FailedAppUp_ReleasesUnreadBytes(t *testing.T) {
+	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
+	key := bindingChanKey(edgeTestOrigin, "tab")
+	s.channels[key] = tab
+	require.True(t, tab.send(make(json.RawMessage, edgeMaxBufferedBytes)))
+
+	s.discardTab(key, tab)
+
+	require.NotContains(t, s.channels, key)
+	require.Zero(t, tab.bufferedBytes())
+}
+
+// app.up に付いた余分なフィールドは、登録の間（タブが initialize に応答するまで）保持しない。
+// 保持すると、応答しないタブの数だけ edgeMaxFrameBytes が溜まる。
+func TestEdgeWSHandler_AppUp_DoesNotRetainPayload(t *testing.T) {
+	handler, pairing, _, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameAuth, Token: issueEdgeToken(t, pairing),
+	}))
+
+	const tabs, payloadSize = 16, 8 << 20
+	payload := json.RawMessage(`"` + strings.Repeat("z", payloadSize) + `"`)
+	for i := range tabs {
+		require.NoError(t, wsjson.Write(ctx, conn, mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameAppUp, Origin: edgeTestOrigin,
+			AppSession: fmt.Sprintf("tab-%d", i), Payload: payload,
+		}))
+	}
+	// どのタブも initialize に応答しないまま、すべての app.up が処理中になるまで待つ。
+	for initialized := 0; initialized < tabs; {
+		var f mcpsrv.EdgeEnvelope
+		require.NoError(t, wsjson.Read(ctx, conn, &f))
+		if f.Type == mcpsrv.EdgeFrameMCP {
+			initialized++
+		}
+	}
+	require.Eventually(t, func() bool {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc < tabs*payloadSize/2
+	}, 10*time.Second, 50*time.Millisecond)
 }
 
 func TestEdgeTabChannel_BufferedBytes_TracksUnreadFrames(t *testing.T) {

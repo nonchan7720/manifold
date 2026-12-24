@@ -5,10 +5,15 @@ import (
 	"io"
 	"mime"
 	"net/http"
+
+	"github.com/nonchan7720/manifold/pkg/config"
 )
 
 // maxResponseSize は、バックエンドの応答 1 つの最大バイト数。
-const maxResponseSize = 100 << 20
+//
+// 応答にはファイルも載る。base64 にすると 4/3 倍になるので、50MB を超えるファイルを返す
+// バックエンドでも余裕があるように、入力ファイルの既定の上限に揃えている。
+const maxResponseSize = config.DefaultFileFetchMaxSize
 
 // LimitResponseBody は、resp のボディから limit バイトまでしか読めないようにする。超えたら
 // Read がエラーを返す。圧縮された応答は、展開後のバイト数で数える。
@@ -42,6 +47,7 @@ func (b *limitedBody) tooLarge() error {
 
 type responseLimitRoundTripper struct {
 	base             http.RoundTripper
+	limit            int64
 	allowEventStream bool
 }
 
@@ -52,7 +58,9 @@ type responseLimitRoundTripper struct {
 // 送り続けるストリームなので、合計では測れないため。イベントごとに大きさを制限して読む
 // クライアント（go-sdk の StreamableClientTransport）にだけ使うこと。
 func NewResponseLimitRoundTripper(base http.RoundTripper, allowEventStream bool) http.RoundTripper {
-	return &responseLimitRoundTripper{base: base, allowEventStream: allowEventStream}
+	return &responseLimitRoundTripper{
+		base: base, limit: maxResponseSize, allowEventStream: allowEventStream,
+	}
 }
 
 func (rt *responseLimitRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -61,7 +69,7 @@ func (rt *responseLimitRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 		return nil, err
 	}
 	if !rt.allowEventStream || !isEventStream(resp) {
-		LimitResponseBody(resp, maxResponseSize)
+		LimitResponseBody(resp, rt.limit)
 	}
 	return resp, nil
 }
