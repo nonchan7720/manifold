@@ -17,7 +17,8 @@ func SanitizeLog(s string) string {
 const redactedValue = "REDACTED"
 
 // sensitiveQueryParams はログに残してはいけないクエリパラメータ名（小文字）。
-// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報を含む。
+// OAuth の認可コード・state・PKCE・各種トークン・クライアント資格情報と、署名付き URL
+// （S3・GCS・CloudFront・Azure Blob）の署名を含む。key は Google の API などの API キー。
 var sensitiveQueryParams = map[string]struct{}{
 	"code":             {},
 	"state":            {},
@@ -33,7 +34,25 @@ var sensitiveQueryParams = map[string]struct{}{
 	"device_code":      {},
 	"user_code":        {},
 	"password":         {},
-	"api_key":          {},
+	"key":              {},
+
+	"x-amz-signature":      {},
+	"x-amz-credential":     {},
+	"x-amz-security-token": {},
+	"x-goog-signature":     {},
+	"x-goog-credential":    {},
+	"signature":            {},
+	"sig":                  {},
+}
+
+// isSensitiveQueryParam は、クエリパラメータ name の値をマスクするかを返す。API キーの表記は
+// API ごとに違うので（api_key、apikey、X-Api-Key など）、区切りを無視して末尾で判定する。
+func isSensitiveQueryParam(name string) bool {
+	name = strings.ToLower(name)
+	if _, ok := sensitiveQueryParams[name]; ok {
+		return true
+	}
+	return strings.HasSuffix(strings.NewReplacer("-", "", "_", "").Replace(name), "apikey")
 }
 
 // RedactRequestURI は RequestURI のクエリ文字列のうち機密パラメータの値を

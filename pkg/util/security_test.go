@@ -41,6 +41,11 @@ func TestRedactRequestURI(t *testing.T) {
 			"/auth/login?client_id=abc&code_challenge=REDACTED&code_challenge_method=S256&response_type=code&state=REDACTED",
 		},
 		{"case insensitive", "/x?Access_Token=t", "/x?Access_Token=REDACTED"},
+		{
+			"presigned url",
+			"/k?X-Amz-Expires=60&X-Amz-Security-Token=t&X-Amz-Signature=s&sig=a",
+			"/k?X-Amz-Expires=60&X-Amz-Security-Token=REDACTED&X-Amz-Signature=REDACTED&sig=REDACTED",
+		},
 		{"unparsable query", "/x?code=%zz", "/x?REDACTED"},
 		{"crlf", "/x\r\n?refresh_token=t", "/x?refresh_token=REDACTED"},
 	}
