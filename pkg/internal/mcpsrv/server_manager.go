@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -657,10 +658,15 @@ func generateContent(
 	// 上流が octet-stream しか返さない場合に備え、実体から型を判定し直す。
 	// 判定できた型は振り分け（image/audio/その他）と resource_link の両方に使う。
 	declaredType := contentType
-	contentType = storage.ResolveContentType(contentType, data)
+	isEnabled := mediaService.Enabled()
+	if encoded || isEnabled {
+		contentType = storage.ResolveContentType(contentType, data)
+	} else {
+		// そのまま返すので、型もそのままの中身から判定する。
+		contentType = storage.ResolveRawContentType(contentType, data)
+	}
 	baseType, _, _ := strings.Cut(contentType, ";")
 	baseType = strings.TrimSpace(baseType)
-	isEnabled := mediaService.Enabled()
 	// raw は中身。画像と音声の Data は go-sdk が base64 にするので、base64 のまま渡さない。
 	// 二重にすると、クライアントは画像を開けず、ガードレールは画像と判定できない。
 	raw := func() []byte {
@@ -708,6 +714,10 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
+			if !encoded && !utf8.Valid(data) {
+				// UTF-8 でない中身をテキストに入れると JSON にするときに壊れるので、base64 にする。
+				data, encoded = []byte(base64.URLEncoding.EncodeToString(data)), true
+			}
 			return textContent(), nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
