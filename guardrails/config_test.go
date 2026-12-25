@@ -99,6 +99,14 @@ func TestParseFileFlags_ConfigFileErrors(t *testing.T) {
 	require.ErrorContains(t, err, "config:")
 }
 
+// 空の変数は、未設定と同じく既定値にする。
+func TestExpandEnv_EmptyVariableUsesDefault(t *testing.T) {
+	t.Setenv("FILE_GUARDRAIL_TEST_EMPTY", "")
+	got, err := expandEnv("${FILE_GUARDRAIL_TEST_EMPTY:-fallback}/${FILE_GUARDRAIL_TEST_EMPTY}")
+	require.NoError(t, err)
+	require.Equal(t, "fallback/", got)
+}
+
 // 値は秘匿値を含みうるので、不正な値のエラーに値そのものを出さない。
 func TestParseFileFlags_ConfigErrorOmitsValue(t *testing.T) {
 	path := writeConfig(

@@ -152,12 +152,7 @@ func Decode(doc []byte) (*Document, error) {
 		jsontext.AllowDuplicateNames(true),
 		jsontext.AllowInvalidUTF8(true),
 	)
-	d := &Document{size: len(doc)}
-	if !utf8.Valid(doc) {
-		// 不正なバイトは 1 つずつ U+FFFD（3 バイト）に置き換わるので、書き出すと最大で
-		// 3 倍の長さになる。結果の大きさや作業量の上限は、その長さを基準にする。
-		d.size = 3 * len(doc)
-	}
+	d := &Document{size: decodedSize(doc)}
 	root, err := d.decodeValue(dec)
 	if err != nil {
 		return nil, err
@@ -167,6 +162,16 @@ func Decode(doc []byte) (*Document, error) {
 	}
 	d.root = root
 	return d, nil
+}
+
+// decodedSize は、読み込んだ doc を書き出したときの長さの上限を返す。不正な UTF-8 のバイトは
+// 1 つずつ U+FFFD（3 バイト）に置き換わるので、最大で 3 倍の長さになる。結果の大きさや作業量、
+// メモリの上限は、この長さを基準にする。
+func decodedSize(doc []byte) int {
+	if utf8.Valid(doc) {
+		return len(doc)
+	}
+	return 3 * len(doc)
 }
 
 func (d *Document) decodeValue(dec *jsontext.Decoder) (any, error) {

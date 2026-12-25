@@ -18,7 +18,7 @@
   "devDependencies": {
     "@types/chrome": "0.3.10",
     "jsdom": "31.3.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vite": "8.4.4",
     "vite-plugin-web-extension": "4.5.1",
     "vitest": "5.1.2"

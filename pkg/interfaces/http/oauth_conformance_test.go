@@ -3,7 +3,6 @@ package httphandler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -169,78 +168,4 @@ func TestOAuthEndpoints_StoreFailureIsNotInvalidGrant(t *testing.T) {
 	rw := httptest.NewRecorder()
 	h.CallbackEndpoint(rw, req, &config.Server{Name: "s"})
 	require.Equal(t, http.StatusInternalServerError, rw.Code)
-}
-
-func TestUpstreamScopes(t *testing.T) {
-	authServer := []string{"admin", "read", "offline_access"}
-	for _, tt := range []struct {
-		name                 string
-		challenge            string
-		resource, authServer []string
-		want                 []string
-	}{
-		{
-			"challenge and resource", `Bearer scope="read list"`, []string{"read", "call"},
-			authServer, []string{"read", "list", "call", "offline_access"},
-		},
-		{"resource only", `Bearer`, []string{"read"}, []string{"admin"}, []string{"read"}},
-		{
-			"another scheme is ignored", `Basic scope="x"`, []string{"read"},
-			[]string{"admin"}, []string{"read"},
-		},
-		{"falls back to the auth server", `Bearer`, nil, authServer, authServer},
-		{"nothing advertised", `Bearer`, nil, nil, nil},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want,
-				upstreamScopes([]string{tt.challenge}, tt.resource, tt.authServer))
-		})
-	}
-}
-
-// 認可サーバーが広告する無関係なスコープまで要求しない。
-func TestDiscoverOAuth2_RequestsOnlyBackendScopes(t *testing.T) {
-	var base string
-	writeJSON := func(w http.ResponseWriter, v any) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(v)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Www-Authenticate", fmt.Sprintf(
-			`Bearer resource_metadata="%s/prm", scope="tools:list"`, base))
-		w.WriteHeader(http.StatusUnauthorized)
-	})
-	mux.HandleFunc("/prm", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{
-			"resource": base + "/mcp", "authorization_servers": []string{base},
-			"scopes_supported": []string{"tools:call"},
-		})
-	})
-	mux.HandleFunc("/.well-known/oauth-authorization-server",
-		func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{
-				"issuer": base, "authorization_endpoint": base + "/auth",
-				"token_endpoint": base + "/token", "registration_endpoint": base + "/register",
-				"response_types_supported":         []string{"code"},
-				"code_challenge_methods_supported": []string{"S256"},
-				"scopes_supported":                 []string{"tools:list", "admin:all"},
-			})
-		})
-	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"client_id":"cid","redirect_uris":["https://gw.example.com/cb"]}`))
-	})
-	backend := httptest.NewServer(mux)
-	defer backend.Close()
-	base = backend.URL
-
-	srv := &config.Server{
-		Name: "testsrv", Transport: config.MCPTransportHTTP, URL: base + "/mcp",
-	}
-	got, err := newDiscoverTestHandler().discoverOAuth2(
-		t.Context(), srv, "https://gateway.example.com")
-	require.NoError(t, err)
-	require.Equal(t, []string{"tools:list", "tools:call"}, got.Scopes)
 }

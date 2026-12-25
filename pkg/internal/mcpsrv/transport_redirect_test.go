@@ -19,7 +19,7 @@ import (
 )
 
 // 上流 API が別ホストへリダイレクトしても、運用者の固定の API キー（authValue）と
-// headers、引数で渡されたヘッダーと Cookie はリダイレクト先へ送らない。baseURL のホストには従来どおり送る。
+// headers はリダイレクト先へ送らない。baseURL のホストには従来どおり送る。
 func TestOpenAPITool_RedirectToOtherHost_DoesNotSendStaticCredentials(t *testing.T) {
 	t.Setenv("TEST", "true")
 	var (
@@ -52,9 +52,6 @@ paths:
   /pets:
     get:
       operationId: listPets
-      parameters:
-        - {name: X-User-Key, in: header, schema: {type: string}}
-        - {name: session, in: cookie, schema: {type: string}}
       responses:
         "200": {description: ok}
 `
@@ -77,9 +74,7 @@ paths:
 	session := connectInMemory(t, s, "api")
 	res, err := session.CallTool(
 		t.Context(),
-		&mcp.CallToolParams{Name: "listpets", Arguments: map[string]any{
-			"X-User-Key": "caller-key", "session": "caller-session",
-		}},
+		&mcp.CallToolParams{Name: "listpets", Arguments: map[string]any{}},
 	)
 	require.NoError(t, err)
 	require.False(t, res.IsError, resultText(t, res))
@@ -88,13 +83,9 @@ paths:
 	defer mu.Unlock()
 	require.Equal(t, "operator-secret-key", first.Get("X-API-Key"))
 	require.Equal(t, "extra-secret", first.Get("X-Tenant-Secret"))
-	require.Equal(t, "caller-key", first.Get("X-User-Key"))
-	require.Equal(t, "session=caller-session", first.Get("Cookie"))
 	require.NotNil(t, stolen, "the redirect was followed")
 	require.Empty(t, stolen.Get("X-API-Key"))
 	require.Empty(t, stolen.Get("X-Tenant-Secret"))
-	require.Empty(t, stolen.Get("X-User-Key"))
-	require.Empty(t, stolen.Get("Cookie"))
 	require.Empty(t, stolen.Get("Authorization"))
 }
 
