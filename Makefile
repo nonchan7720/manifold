@@ -1,4 +1,4 @@
-.PHONY: test lint test-guardrails lint-guardrails serve runn proto proto-lint proto-breaking
+.PHONY: test lint test-guardrails lint-guardrails serve runn upgrade upgrade-webmcp proto proto-lint proto-breaking
 
 test: ## Run all tests with coverage
 	setup-envtest use 1.36.2 -p path > /dev/null
@@ -18,6 +18,12 @@ lint-guardrails: ## Run golangci-lint on the guardrails module
 
 runn: ## Run the runn end-to-end suite (needs docker and runn)
 	tests/runn/run.sh
+
+upgrade: ## Compare the working tree with the latest release (needs the git tags)
+	tests/upgrade/run.sh
+
+upgrade-webmcp: ## Run the browser extension and the gateway of the latest release and the working tree together
+	tests/upgrade/webmcp.sh
 
 proto: ## Generate Go code from proto/ (pkg/proto)
 	buf generate

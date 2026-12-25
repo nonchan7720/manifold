@@ -176,6 +176,10 @@ make test
 
 `make runn` builds the gateway, starts OPA and a stub Petstore API, and runs the [runn](https://github.com/k1LoW/runn) runbooks in [`tests/runn/`](tests/runn/) that check tool filtering, tool authorization, the protocol edge cases and the audit log together. runn comes from `mise install` (`runn` in [`mise.toml`](mise.toml)). CI runs it on every pull request.
 
+### Upgrade tests
+
+`make upgrade` and `make upgrade-webmcp` run the latest release and the working tree side by side, and fail when someone who upgrades would notice a difference that is not listed as intended (see [`tests/upgrade/`](tests/upgrade/README.md)). CI runs them on every release pull request.
+
 ### Lint
 
 ```bash

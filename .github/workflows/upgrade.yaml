@@ -1,0 +1,56 @@
+name: Upgrade E2E
+
+# Runs the latest release and the code to be released side by side, and fails when an existing user
+# would notice a difference that is not listed as intended (tests/upgrade). The manifest changes only
+# in the pull requests that release-please opens, so this runs before every release.
+on:
+  pull_request:
+    paths:
+      - release-please/manifest.json
+      - tests/upgrade/**
+      - .claude/skills/webmcp-e2e/scripts/**
+      - .github/workflows/upgrade.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags and the source of the latest release
+          persist-credentials: false
+      - name: Set up tools
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # Skip golangci-lint (built from source), setup-envtest, etc.
+          install_args: "go"
+      - name: Compare with the latest release
+        run: tests/upgrade/run.sh -v
+
+  webmcp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags and the source of the latest release
+          persist-credentials: false
+      - name: Set up tools
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: "go"
+      - name: Set up pnpm
+        run: npm install --global pnpm@10.28.0
+      - name: Run the browser extension and the gateway of both versions together
+        run: tests/upgrade/webmcp.sh
+      - name: Show logs
+        if: failure()
+        run: |
+          for f in tests/upgrade/tmp/webmcp/*.log tests/upgrade/tmp/webmcp/*/*.log; do
+            echo "::group::$f"; cat "$f" 2>/dev/null || true; echo "::endgroup::"
+          done
