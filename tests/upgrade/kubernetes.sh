@@ -13,6 +13,7 @@ CLUSTER="manifold-upgrade-$$"
 # Named after this run, so that runs side by side do not replace each other's images.
 BASELINE_IMAGE="manifold:upgrade-$$-baseline"
 CURRENT_IMAGE="manifold:upgrade-$$-current"
+names=("$BASELINE_IMAGE" "$CURRENT_IMAGE")
 K3S_IMAGE="rancher/k3s:v1.36.2-k3s1@sha256:6a47cea22c4b834d4ba72c89d291696b79ebe406251f90b446e4dff03513dd87"
 # Loaded from docker, so that the cluster does not need to reach a registry. The first two are what
 # this version of k3s runs.
@@ -25,7 +26,7 @@ IMAGES=(
 . "$ROOT/tests/upgrade/baseline.sh"
 cleanup() {
   k3d cluster delete "$CLUSTER" >/dev/null 2>&1 || true
-  docker rmi "$BASELINE_IMAGE" "$CURRENT_IMAGE" >/dev/null 2>&1 || true
+  docker rmi "${names[@]}" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -38,11 +39,10 @@ if [ -n "${MANIFOLD_IMAGE:-}" ]; then
 else
   docker build --quiet --tag "$CURRENT_IMAGE" "$ROOT"
 fi
-names=("$BASELINE_IMAGE" "$CURRENT_IMAGE")
-for image in "${IMAGES[@]}"; do
-  docker pull --quiet "$image"
-  docker tag "$image" "${image%@*}"
-  names+=("${image%@*}")
+for i in "${!IMAGES[@]}"; do
+  docker pull --quiet "${IMAGES[$i]}"
+  docker tag "${IMAGES[$i]}" "manifold:upgrade-$$-$i"
+  names+=("manifold:upgrade-$$-$i")
 done
 
 echo "==> starting a cluster"
@@ -59,6 +59,13 @@ k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --no-lb --wait --timeout 120s
 docker save --platform "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
   --output "$WORK/images.tar" "${names[@]}"
 k3d image import --cluster "$CLUSTER" "$WORK/images.tar"
+# Given their real names only inside the cluster, so that the tags in docker stay as they were.
+for i in "${!IMAGES[@]}"; do
+  name="${IMAGES[$i]%@*}"
+  [[ "$name" == */* ]] || name="library/$name"
+  docker exec "k3d-$CLUSTER-server-0" \
+    ctr --namespace k8s.io images tag --force "docker.io/library/manifold:upgrade-$$-$i" "docker.io/$name"
+done
 export KUBECONFIG="$WORK/kubeconfig"
 k3d kubeconfig get "$CLUSTER" >"$KUBECONFIG"
 kubectl --namespace kube-system rollout status deployment/coredns --timeout 120s

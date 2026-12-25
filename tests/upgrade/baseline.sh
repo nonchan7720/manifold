@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# Sourced by run.sh and webmcp.sh. Sets BASELINE and GUARDRAILS to the tags of the latest releases of
-# manifold and manifold-guardrail, unless they are given, and WORK to a temporary directory that is
-# removed on exit.
+# Sourced by run.sh, kubernetes.sh and webmcp.sh. Sets BASELINE and GUARDRAILS to the tags of the
+# latest releases of manifold and manifold-guardrail, unless they are given, and WORK to a temporary
+# directory that is removed on exit.
 latest_release() { # tag prefix, package in the manifest
   # The manifest has the version being released in a release pull request, and the latest release of
   # this branch otherwise. Newer tags belong to another series. Prereleases (v1.2.3-dev.*) do not count.
