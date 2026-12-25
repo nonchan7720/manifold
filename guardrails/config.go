@@ -19,11 +19,13 @@ func expandEnv(s string) (string, error) {
 	var missing string
 	out := envRef.ReplaceAllStringFunc(s, func(ref string) string {
 		m := envRef.FindStringSubmatch(ref)
-		if value, ok := os.LookupEnv(m[1]); ok {
-			return value
-		}
-		if m[2] != "" {
+		value, ok := os.LookupEnv(m[1])
+		if m[2] != "" && value == "" {
+			// 空の変数も既定値にする（シェルの ${VAR:-default} と Manifold 本体の設定に合わせる）。
 			return m[3]
+		}
+		if ok {
+			return value
 		}
 		missing = m[1]
 		return ""

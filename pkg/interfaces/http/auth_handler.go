@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -380,9 +381,13 @@ const maxDCRBodyBytes = 64 << 10
 // decodeDCRRequest はボディを maxDCRBodyBytes までに制限して DCR リクエストをデコードする。
 // 失敗したときは 400 invalid_client_metadata を書き込み、デコードのエラーを返す。
 func decodeDCRRequest(w http.ResponseWriter, r *http.Request) (dcrRequest, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDCRBodyBytes)
+	// json.Decoder は先頭の値だけで読むのを止め、その後ろの上限超過に気づかない。全体を読む。
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDCRBodyBytes))
 	var req dcrRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err == nil {
+		err = json.Unmarshal(body, &req)
+	}
+	if err != nil {
 		writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata")
 		return dcrRequest{}, err
 	}
@@ -870,8 +875,11 @@ func (h *AuthHandler) CallbackEndpoint(
 	slog.InfoContext(ctx, "CallbackEndpoint called",
 		slog.String("state_fp", util.Fingerprint(sessionID)),
 		slog.Bool("has_code", code != ""),
-		slog.String("upstream_error", util.SanitizeLog(upstreamError)),
 	)
+	if upstreamError != "" {
+		slog.WarnContext(ctx, "upstream returned an authorization error",
+			slog.String("upstream_error", util.SanitizeLog(upstreamError)))
+	}
 
 	if sessionID == "" || (code == "" && upstreamError == "") {
 		slog.WarnContext(ctx, "callback missing params")
@@ -1336,7 +1344,8 @@ func (h *AuthHandler) discoverOAuth2(
 		AuthURL:      authMeta.AuthorizationEndpoint,
 		TokenURL:     authMeta.TokenEndpoint,
 		Scopes: upstreamScopes(
-			wwwAuthenticate, resourceMeta.ScopesSupported, authMeta.ScopesSupported,
+			challengeScopes(ctx, srv.Name, wwwAuthenticate),
+			resourceMeta.ScopesSupported, authMeta.ScopesSupported,
 		),
 	}
 
@@ -1610,7 +1619,7 @@ func resourceURLFromMetaURL(metaURL string) string {
 
 // upstreamScopes は、自動検出したバックエンドのログインで要求するスコープを決める。
 //
-// バックエンドが必要とするスコープ（401 の WWW-Authenticate の scope と、Protected Resource Metadata の
+// バックエンドが必要とするスコープ（challenged は 401 の WWW-Authenticate の scope。それと、Protected Resource Metadata の
 // scopes_supported）を使い、どちらも無いときだけ、認可サーバーの scopes_supported を使う。認可サーバーの
 // 一覧は、ほかの API や管理用のスコープも含むので、最初からそれを要求すると、必要以上に強いトークンを
 // 預かることになる。
@@ -1620,7 +1629,7 @@ func resourceURLFromMetaURL(metaURL string) string {
 //
 // 認可サーバーが offline_access に対応していれば足す。これが無いとリフレッシュトークンを発行しない
 // 認可サーバーがあり、バックエンドの側の一覧には載らない（スコープはバックエンドのものではないため）。
-func upstreamScopes(wwwAuthenticate, resourceScopes, authServerScopes []string) []string {
+func upstreamScopes(challenged, resourceScopes, authServerScopes []string) []string {
 	const offlineAccess = "offline_access"
 	var scopes []string
 	add := func(candidates []string) {
@@ -1630,19 +1639,32 @@ func upstreamScopes(wwwAuthenticate, resourceScopes, authServerScopes []string) 
 			}
 		}
 	}
-	if challenges, err := oauthex.ParseWWWAuthenticate(wwwAuthenticate); err == nil {
-		for _, c := range challenges {
-			if c.Scheme == "bearer" {
-				add(strings.Fields(c.Params["scope"]))
-			}
-		}
-	}
+	add(challenged)
 	add(resourceScopes)
 	if len(scopes) == 0 {
 		return authServerScopes
 	}
 	if slices.Contains(authServerScopes, offlineAccess) {
 		add([]string{offlineAccess})
+	}
+	return scopes
+}
+
+// challengeScopes は、WWW-Authenticate の Bearer の scope を返す。
+func challengeScopes(ctx context.Context, server string, wwwAuthenticate []string) []string {
+	challenges, err := oauthex.ParseWWWAuthenticate(wwwAuthenticate)
+	if err != nil {
+		// 認可サーバーの全スコープに戻ることがあるので、黙って進めない。err はヘッダーの値を含みうる。
+		slog.WarnContext(ctx, "could not parse the WWW-Authenticate header of the backend; "+
+			"ignoring its scope (set oauth2.scopes to choose the scopes to request)",
+			slog.String("server", server))
+		return nil
+	}
+	var scopes []string
+	for _, c := range challenges {
+		if c.Scheme == "bearer" {
+			scopes = append(scopes, strings.Fields(c.Params["scope"])...)
+		}
 	}
 	return scopes
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/internal/contexts"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // Audit outcomes recorded in the "outcome" field.
@@ -25,7 +27,7 @@ const (
 	AuditOutcomeError     = "error"
 )
 
-// AuditLogger writes one JSON line per tools/call to its output (see
+// AuditLogger writes one JSON line per tools/call and resources/read to its output (see
 // config.AuditConfig). It is independent of the application log, so audit
 // records can be shipped and retained separately.
 type AuditLogger struct {
@@ -117,20 +119,54 @@ func auditOutcome(res mcp.Result, err error) string {
 	return AuditOutcomeSuccess
 }
 
+// auditTarget は記録する要求の内容。
+type auditTarget struct {
+	event     string
+	name      slog.Attr
+	arguments json.RawMessage
+	// uri は、エラーから伏せるリソースの URI。resource にそのまま記録する URI なら空。
+	uri string
+}
+
+// target は req が記録の対象（tools/call か resources/read）なら、その内容を返す。
+func (l *AuditLogger) target(method string, req mcp.Request) (auditTarget, bool) {
+	switch method {
+	case authzMethodToolsCall:
+		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
+			return auditTarget{
+				event: "tool_call", name: slog.String("tool", params.Name),
+				arguments: params.Arguments,
+			}, true
+		}
+	case authzMethodResourcesRead:
+		if params, ok := req.GetParams().(*mcp.ReadResourceParams); ok && params != nil {
+			logged := l.redactor.redactString(resourceURIForLog(params.URI))
+			target := auditTarget{
+				event: "resource_read", name: slog.String("resource", logged),
+			}
+			if logged != params.URI {
+				target.uri = params.URI
+			}
+			return target, true
+		}
+	}
+	return auditTarget{}, false
+}
+
 func (l *AuditLogger) record(
 	ctx context.Context,
 	server, service string,
 	req mcp.Request,
-	params *mcp.CallToolParamsRaw,
+	target auditTarget,
 	start time.Time,
 	res mcp.Result,
 	err error,
 ) {
 	attrs := []slog.Attr{
-		slog.String("event", "tool_call"),
+		slog.String("event", target.event),
 		slog.String("server", server),
 		slog.String("service", service),
-		slog.String("tool", params.Name),
+		target.name,
 		slog.String("outcome", auditOutcome(res, err)),
 		slog.Int64("duration_ms", l.now().Sub(start).Milliseconds()),
 	}
@@ -151,16 +187,18 @@ func (l *AuditLogger) record(
 		attrs = append(attrs, slog.String("identity", string(key)))
 	}
 	if err != nil {
-		attrs = append(attrs, slog.String("error", l.redactor.redactString(err.Error())))
+		attrs = append(attrs, slog.String(
+			"error", l.redactor.redactString(util.RedactError(err, target.uri).Error()),
+		))
 	}
-	if l.includeArguments && len(params.Arguments) > 0 {
-		attrs = append(attrs, slog.Any("arguments", l.redactor.redactArguments(params.Arguments)))
+	if l.includeArguments && len(target.arguments) > 0 {
+		attrs = append(attrs, slog.Any("arguments", l.redactor.redactArguments(target.arguments)))
 	}
 	// 呼び出し元がキャンセルしても監査記録は残す。
 	l.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", attrs...)
 }
 
-// newAuditMiddleware returns the middleware recording every tools/call on
+// newAuditMiddleware returns the middleware recording every tools/call and resources/read on
 // server, or nil when l is nil. It sits outside authz so denied calls are
 // recorded too.
 func newAuditMiddleware(server, service string, l *AuditLogger) mcp.Middleware {
@@ -169,16 +207,13 @@ func newAuditMiddleware(server, service string, l *AuditLogger) mcp.Middleware {
 	}
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method != authzMethodToolsCall {
-				return next(ctx, method, req)
-			}
-			params, ok := req.GetParams().(*mcp.CallToolParamsRaw)
+			target, ok := l.target(method, req)
 			if !ok {
 				return next(ctx, method, req)
 			}
 			start := l.now()
 			res, err := next(ctx, method, req)
-			l.record(ctx, server, service, req, params, start, res, err)
+			l.record(ctx, server, service, req, target, start, res, err)
 			return res, err
 		}
 	}

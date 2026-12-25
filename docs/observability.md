@@ -52,13 +52,17 @@ telemetry:
       insecure: true
 ```
 
-## URLs recorded in traces
+## URLs recorded in traces and logs
 
 HTTP spans carry the request URL as an attribute (`url.query` for requests the gateway receives, `url.full` for requests to backends and authorization servers). Before export, Manifold replaces the value of these query parameters with `REDACTED`, following the same rule as the access log:
 
 `code`, `state`, `code_challenge`, `code_verifier`, `client_secret`, `client_assertion`, `access_token`, `refresh_token`, `id_token`, `id_token_hint`, `token`, `device_code`, `user_code`, `password`, `key`, names ending in `api_key` (`apikey`, `X-Api-Key`, and so on), `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `Signature`, `sig`
 
-The URL's userinfo (`user:password@`) is replaced too, user name included. URLs inside error messages (the span status and exception events) follow the same rule. Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
+The URL's userinfo (`user:password@`) is replaced too, user name included. URLs inside error messages (the span status and exception events) follow the same rule. So do URLs in log messages and logged errors.
+
+Some backends take an API key in the path, so for the URLs written in the configuration (`url`, `baseURL`, `spec`, `prompts.url`, and `tokenExchange.url` of `mcpServers`, `url` and `tokenExchange.url` of `agents`, `guardrail.url`, `authz.opaURL`, and `url` of `identities`), every path segment of five or more characters and every query parameter value are replaced as well: `https://host.example.com/s/<key>/mcp` becomes `https://host.example.com/s/REDACTED/mcp`. The same segments are also replaced in other URLs on the same host, such as the `/.well-known/...` URLs the gateway builds. The same applies when a configured URL is carried in the query or path of another URL (the OAuth `resource` parameter, for example), and when other parameters are added to a configured query. Anything that is not in the configured URL, such as an OpenAPI operation's path, is recorded as is, and so are the paths of the OAuth `authURL` and `tokenURL` and of `jwksURL`.
+
+Query parameters with any other name (the arguments of an OpenAPI tool, for example) are recorded as is. For an API that takes a credential in the query, use one of the names above, or send it in a header instead ([`authValue`](authentication.md#static-header-authvalue)).
 
 ## Metrics for autoscaling
 

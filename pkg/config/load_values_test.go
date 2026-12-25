@@ -131,6 +131,15 @@ storage: {type: "${TEST_UNSET_VALUE:?set the storage type}"}
 `)
 	require.ErrorContains(t, err, "TEST_UNSET_VALUE")
 	require.ErrorContains(t, err, "set the storage type")
+
+	// 1 つの値の誤りは、すべて示す。
+	_, err = loadFromYAML(t, `
+storage: {type: "hunter2${TEST_UNSET_A:?set a}${TEST_UNSET_B:?set b}${x"}
+`)
+	require.ErrorContains(t, err, "TEST_UNSET_A is missing a value: set a")
+	require.ErrorContains(t, err, "TEST_UNSET_B is missing a value: set b")
+	require.ErrorContains(t, err, "malformed ${VAR} reference")
+	require.NotContains(t, err.Error(), "hunter2")
 }
 
 func TestAuthValue_Problem(t *testing.T) {

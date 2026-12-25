@@ -19,7 +19,11 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-func NewTracerProvider(ctx context.Context, opt *Config) (trace.TracerProvider, func(), error) {
+// NewTracerProvider は opt のトレースの設定から TracerProvider を作る。configuredURLs は、エクスポート
+// する前にパスも伏せる、設定済みのバックエンドの URL。
+func NewTracerProvider(
+	ctx context.Context, opt *Config, configuredURLs ...string,
+) (trace.TracerProvider, func(), error) {
 	t := opt.Trace
 	if !t.Enabled {
 		return noop.NewTracerProvider(), func() {}, nil
@@ -50,7 +54,7 @@ func NewTracerProvider(ctx context.Context, opt *Config) (trace.TracerProvider, 
 	r := newResource(opt.ServiceName, version.Version, opt.Environment)
 	sdkTP := sdktrace.NewTracerProvider(
 		// URL 属性の秘匿値（認可コード、state など）を伏せてからエクスポートする。
-		sdktrace.WithBatcher(newURLRedactingExporter(exporter)),
+		sdktrace.WithBatcher(newURLRedactingExporter(exporter, configuredURLs...)),
 		sdktrace.WithResource(r),
 	)
 

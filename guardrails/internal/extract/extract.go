@@ -227,6 +227,9 @@ func binaryType(data []byte) string {
 	if isPDF(data) {
 		return pdfType
 	}
+	if isRTF(data) {
+		return "application/rtf"
+	}
 	sniffed := NormalizeMIME("", data)
 	// 短い目印だけで判定される種類（"BM" で始まる BMP など）があるので、UTF-8 のテキストと
 	// して読めるものは、テキストとして扱う。
@@ -245,6 +248,14 @@ func isPDF(data []byte) bool {
 	return bytes.HasPrefix(data, header) ||
 		bytes.Contains(data[:min(len(data), 1024)], header) &&
 			bytes.Contains(data, []byte("endobj"))
+}
+
+// isRTF は data が RTF かを返す。RTF は ASCII だけで書かれるが、中の文章を \'68 や \u104 のように
+// 符号化できるので、そのまま検査しても何が書いてあるか分からない。
+func isRTF(data []byte) bool {
+	// 読み手は、先頭の {\rtf1 の "f1" が無くても、前に空白があっても開くことがある。
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte(`{\rt`))
 }
 
 // unknownCharset は、charset の指定が読めないことを表す。どの文字コードにも一致しない。
