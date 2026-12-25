@@ -15,7 +15,7 @@ buf = "1.76.0"
 protoc-gen-go = "1.36.12"
 # tests/upgrade/kubernetes.sh が使う。
 k3d = "5.9.0"
-kubectl = "1.36.2"
+kubectl = "1.38.0"
 # 依存グラフの解析（.depgraph.yml）。Claude Code のプラグイン（.claude/settings.json）と CI（depgraph:ci）が使う。
 "github:nonchan7720/depgraph" = "0.1.17"
 
