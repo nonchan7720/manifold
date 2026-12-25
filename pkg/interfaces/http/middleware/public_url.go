@@ -49,7 +49,10 @@ func RequestBaseURL(r *http.Request) string {
 	}
 	// リバースプロキシを多段に通ると「https, http」のように並ぶ。先頭がクライアントに最も近い。
 	forwarded, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	switch forwarded = strings.ToLower(strings.TrimSpace(forwarded)); forwarded {
+	// 大文字小文字は受け取ったまま使う。変えると、1.32.x 以前が同じヘッダーから組み立てて上流に
+	// 渡したコールバック URL と一致しなくなる。
+	forwarded = strings.TrimSpace(forwarded)
+	switch strings.ToLower(forwarded) {
 	case "http", "https":
 		scheme = forwarded
 	}

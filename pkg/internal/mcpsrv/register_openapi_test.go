@@ -417,6 +417,13 @@ func TestBuildCatalog_ToolNameCollision_IsDeterministic(t *testing.T) {
 			require.Len(t, defs, 1)
 			require.Equal(t, "DELETE", defs[0].Method)
 			require.Empty(t, r.toolNameCollisions)
+
+			// ツール名と同じものを書くと、両方が除外される（docs/openapi.md に書いている）。
+			r, err = RegisterOpenAPI(
+				t.Context(), path, "", nil, WithExcludeTools([]string{"getitem"}),
+			)
+			require.NoError(t, err)
+			require.Empty(t, r.Definitions())
 		})
 	}
 }

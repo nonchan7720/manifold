@@ -33,19 +33,21 @@ func TestMCPBackendClient_ConnectError_RedactsURL(t *testing.T) {
 
 func TestA2ABackendClient_ConnectError_RedactsURL(t *testing.T) {
 	stub := newStubA2AAgent(t, false)
+	// クエリは SDK も伏せるので、パスにも入れる。
+	stub.rpcSuffix = "/SECRET?custom=SECRET"
 	server := stubAgentServer(stub)
 	c := NewA2ABackendClient("translator", server, nil)
 	t.Cleanup(c.Close)
-	card, err := c.EnsureCard(t.Context())
+	_, err := c.EnsureCard(t.Context())
 	require.NoError(t, err)
 	stub.srv.Close()
 
-	card.SupportedInterfaces[0].URL += "?custom=SECRET"
 	res, err := c.CallTool(t.Context(), stubSkillTranslate, callArgs(t, map[string]any{
 		"sessionId": "s", "message": "m",
 	}))
 	require.NoError(t, err)
 	require.True(t, res.IsError)
+	require.ErrorContains(t, res.GetError(), stub.srv.URL)
 	require.NotContains(t, res.GetError().Error(), "SECRET")
 
 	server.URL += "?custom=SECRET"

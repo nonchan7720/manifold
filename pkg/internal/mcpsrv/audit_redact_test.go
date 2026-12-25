@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -62,6 +64,80 @@ func TestAuditRedactor_Arguments(t *testing.T) {
 func TestAuditRedactor_InvalidPattern(t *testing.T) {
 	_, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{"("}})
 	require.Error(t, err)
+}
+
+// リソースの URI はバックエンドが決めるので、秘匿値がどこに入るか分からない。URI にも、URI を含む
+// エラーにも残さない。
+func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
+	for _, tc := range []struct{ name, uri, want string }{
+		{"unknown query parameter", "https://b.example/r/1?secret=s3cret",
+			"https://b.example/r/1?REDACTED"},
+		{"credentials of a nested URL", "https://b.example/proxy/https://s3cret@c.example/x",
+			"https://b.example/proxy/https:/REDACTED"},
+		{"nested URL with backslashes", `https://b.example/proxy/https:\\s3cret@c.example/x`,
+			`https://b.example/proxy/https:\REDACTED`},
+		{"nested URL with escaped backslashes",
+			"https://b.example/proxy/https%3A%5C%5Cs3cret@c.example/x",
+			"https://b.example/proxy/https%3A%5CREDACTED"},
+		{"no host", "db:user:s3cret@c.example/x", "db:REDACTED@c.example/x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+			read := newAuditMiddleware("petstore", "pets", logger)(
+				func(context.Context, string, mcp.Request) (mcp.Result, error) {
+					return nil, fmt.Errorf("cannot read %q: %s is gone", tc.uri, tc.uri)
+				},
+			)
+			_, err := read(t.Context(), authzMethodResourcesRead,
+				&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: tc.uri}})
+			require.ErrorContains(t, err, tc.uri, "the caller still gets the error as is")
+			require.NotContains(t, buf.String(), "s3cret")
+			lines := decodeAuditLines(t, &buf)
+			require.Len(t, lines, 1)
+			require.Equal(t, tc.want, lines[0]["resource"])
+			require.Contains(t, lines[0]["error"], "cannot read")
+		})
+	}
+}
+
+// 伏せるものの無い URI は、エラーでもそのまま残す。短い URI を呼び出し元が送っても、エラーは読める。
+func TestAuditMiddleware_ShortResourceURI_KeepsErrorReadable(t *testing.T) {
+	var buf bytes.Buffer
+	read := newAuditMiddleware("petstore", "pets",
+		newAuditLoggerTo(&buf, config.AuthzHeaders{}, true))(
+		func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return nil, errors.New("resource not found")
+		},
+	)
+	_, err := read(t.Context(), authzMethodResourcesRead,
+		&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: "e"}})
+	require.Error(t, err)
+	lines := decodeAuditLines(t, &buf)
+	require.Len(t, lines, 1)
+	require.Equal(t, "resource not found", lines[0]["error"])
+}
+
+// パターンで resource から伏せたものは、エラーにエスケープした形で含まれていても残さない。
+func TestAuditMiddleware_ResourceURIPattern_CoversEscapedError(t *testing.T) {
+	const uri = "https://b.example/s/k3y/doc"
+	for _, escaped := range []string{uri, url.QueryEscape(uri), url.PathEscape(uri)} {
+		var buf bytes.Buffer
+		logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+		redactor, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{`/s/[^/?]+`}})
+		require.NoError(t, err)
+		logger.redactor = redactor
+		read := newAuditMiddleware("petstore", "pets", logger)(
+			func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, errors.New("GET /fetch?u=" + escaped + " 404")
+			},
+		)
+		_, err = read(t.Context(), authzMethodResourcesRead,
+			&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: uri}})
+		require.Error(t, err)
+		require.Contains(t, buf.String(), "GET /fetch")
+		require.NotContains(t, buf.String(), "k3y")
+	}
 }
 
 // 監査ログには、伏せた引数とエラーメッセージが書かれる。

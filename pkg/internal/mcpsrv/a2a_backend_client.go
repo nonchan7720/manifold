@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -85,7 +86,9 @@ type A2ABackendClient struct {
 	mu     sync.Mutex
 	card   *a2a.AgentCard
 	client *a2aclient.Client
-	closed bool
+	// protocolVersion は、client が使うエンドポイントのプロトコルのバージョン。
+	protocolVersion a2a.ProtocolVersion
+	closed          bool
 }
 
 // a2aClientOption は NewA2ABackendClient の任意設定。
@@ -125,19 +128,56 @@ func NewA2ABackendClient(
 // newMessageHTTPClient は message/send 用の HTTP クライアントを作る。送信先は Agent Card が
 // 決めるので、資格情報（固定のものと呼び出し元のトークン）は card の JSONRPC エンドポイントの
 // ホストにだけ送る。エンドポイントが別のホストへリダイレクトしても、そこへは送らない。
+//
+// url が https なら、Card が平文 http のエンドポイントを書いていても、そこへは資格情報を送らない
+// （リダイレクト先と同じ規則。newHostAllowlist 参照）。
 func (c *A2ABackendClient) newMessageHTTPClient(card *a2a.AgentCard) *http.Client {
-	var endpoints []string
-	for _, iface := range card.SupportedInterfaces {
-		if iface.ProtocolBinding == a2a.TransportProtocolJSONRPC {
-			endpoints = append(endpoints, iface.URL)
-		}
-	}
 	return &http.Client{
 		Transport: httpClientRoundTripper(
 			c.cfg.AuthValue, c.cfg.EffectiveOAuth2(), c.cfg.TokenExchange, nil,
-			endpoints, c.cfg.ExtraHeaders,
+			c.credentialEndpoints(card), c.cfg.ExtraHeaders,
 		),
 	}
+}
+
+// credentialEndpoints は、メッセージの資格情報を送ってよい URL を返す。平文に落ちるエンドポイントは、
+// 同じホストの https にして返す（そこへリダイレクトされたときだけ送る）。
+//
+// 結果は、ホスト名を持つ URL を必ず 1 つは含む。1 つも無いと、送信先を制限しない扱いになるため
+// （NewCredentialGuardRoundTripper）。
+func (c *A2ABackendClient) credentialEndpoints(card *a2a.AgentCard) []string {
+	var endpoints []string
+	for _, iface := range card.SupportedInterfaces {
+		u, err := url.Parse(iface.URL)
+		if err != nil || u.Hostname() == "" ||
+			iface.ProtocolBinding != a2a.TransportProtocolJSONRPC {
+			continue
+		}
+		if c.downgradesToCleartext(iface) {
+			u.Scheme = "https"
+		}
+		endpoints = append(endpoints, u.String())
+	}
+	if len(endpoints) == 0 {
+		return []string{c.cfg.URL}
+	}
+	return endpoints
+}
+
+// downgradesToCleartext は、https の url から取得した Card が、iface に平文 http を書いているかを返す。
+func (c *A2ABackendClient) downgradesToCleartext(iface *a2a.AgentInterface) bool {
+	return hasScheme(c.cfg.URL, "https") && !hasScheme(iface.URL, "https")
+}
+
+func hasScheme(rawURL, scheme string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && strings.EqualFold(u.Scheme, scheme)
+}
+
+// sendsCredentials は、メッセージに付ける資格情報の設定があるかを返す。
+func (c *A2ABackendClient) sendsCredentials() bool {
+	return c.cfg.AuthValue != nil || len(c.cfg.ExtraHeaders) > 0 ||
+		c.cfg.EffectiveOAuth2() != nil || c.cfg.TokenExchange != nil
 }
 
 // parseAgentCard は両形式の Agent Card を復号する。v1.0 の Card は
@@ -220,7 +260,7 @@ func (c *A2ABackendClient) EnsureCard(ctx context.Context) (_ *a2a.AgentCard, rE
 		return card, nil
 	}
 
-	card, client, err := c.resolveCard(ctx)
+	card, client, version, err := c.resolveCard(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +280,7 @@ func (c *A2ABackendClient) EnsureCard(ctx context.Context) (_ *a2a.AgentCard, rE
 	default:
 		c.card = card
 		c.client = client
+		c.protocolVersion = version
 		c.mu.Unlock()
 		// 採用した取得結果に対してだけ、Card が持たない skills を警告する
 		// （取得のたびではなく、Card をキャッシュしたとき 1 回）。
@@ -280,7 +321,7 @@ func (c *A2ABackendClient) exposedSkills(card *a2a.AgentCard) []a2a.AgentSkill {
 // クライアントを組み立てる。ロックを保持せずに呼ぶこと。
 func (c *A2ABackendClient) resolveCard(
 	ctx context.Context,
-) (_ *a2a.AgentCard, _ *a2aclient.Client, rErr error) {
+) (_ *a2a.AgentCard, _ *a2aclient.Client, _ a2a.ProtocolVersion, rErr error) {
 	defer func() { rErr = redactBackendError(rErr, c.cfg.URL) }()
 
 	resolveCtx, cancel := context.WithTimeout(ctx, c.cfg.CallTimeoutOrDefault())
@@ -293,7 +334,7 @@ func (c *A2ABackendClient) resolveCard(
 	}
 	card, err := resolver.Resolve(resolveCtx, c.cfg.URL, opts...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("agent %s: resolve agent card: %w", c.name, err)
+		return nil, nil, "", fmt.Errorf("agent %s: resolve agent card: %w", c.name, err)
 	}
 	// Agent Card は外部から取得する。nil の要素は SDK（NewFromCard）が nil 参照で panic
 	// するので取り除く。resolveCard は起動時（HTTP ハンドラの外）にも呼ぶため、SDK が
@@ -303,26 +344,81 @@ func (c *A2ABackendClient) resolveCard(
 		func(i *a2a.AgentInterface) bool { return i == nil },
 	)
 	if len(card.SupportedInterfaces) == 0 {
-		return nil, nil, fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
+		return nil, nil, "", fmt.Errorf("agent %s: agent card declares no endpoint", c.name)
 	}
-	messageHTTPClient := c.newMessageHTTPClient(card)
-	var client *a2aclient.Client
-	err = recoverToError(ctx, "a2a client from agent card", func() (err error) {
-		client, err = a2aclient.NewFromCard(
-			resolveCtx,
-			card,
-			a2aclient.WithDefaultsDisabled(),
-			a2aclient.WithJSONRPCTransport(messageHTTPClient),
-			a2av0.WithJSONRPCTransport(
-				a2av0.JSONRPCTransportConfig{Client: messageHTTPClient},
-			),
-		)
-		return err
-	})
+	client, version, err := c.connectCard(resolveCtx, card)
 	if err != nil {
-		return nil, nil, fmt.Errorf("agent %s: connect: %w", c.name, err)
+		return nil, nil, "", fmt.Errorf("agent %s: connect: %w", c.name, err)
 	}
-	return card, client, nil
+	return card, client, version, nil
+}
+
+// connectCard は、card のエンドポイントへ接続する SDK クライアントを組み立てる。選ばれた
+// エンドポイントのプロトコルのバージョンも返す。
+//
+// どのエンドポイントを使うかは SDK が決める（対応するバインディングのうち、プロトコルの新しいもの。
+// 並び順では決まらない）。資格情報を送れるエンドポイントを優先するため、まずそれだけを渡し、
+// 使えるものが無いときに限り、平文のものも渡す。
+func (c *A2ABackendClient) connectCard(
+	ctx context.Context, card *a2a.AgentCard,
+) (_ *a2aclient.Client, version a2a.ProtocolVersion, _ error) {
+	messageHTTPClient := c.newMessageHTTPClient(card)
+	// SDK は選んだエンドポイントを公開しないので、接続を作るときに記録する。
+	recordVersion := func(factory a2aclient.TransportFactory) a2aclient.TransportFactory {
+		return a2aclient.TransportFactoryFn(func(
+			ctx context.Context, card *a2a.AgentCard, iface *a2a.AgentInterface,
+		) (a2aclient.Transport, error) {
+			version = iface.ProtocolVersion
+			return factory.Create(ctx, card, iface)
+		})
+	}
+	v1 := a2aclient.TransportFactoryFn(func(
+		_ context.Context, _ *a2a.AgentCard, iface *a2a.AgentInterface,
+	) (a2aclient.Transport, error) {
+		return a2aclient.NewJSONRPCTransport(iface.URL, messageHTTPClient), nil
+	})
+	v0 := a2av0.NewJSONRPCTransportFactory(
+		a2av0.JSONRPCTransportConfig{Client: messageHTTPClient},
+	)
+	connect := func(endpoints []*a2a.AgentInterface) (client *a2aclient.Client, _ error) {
+		candidate := *card
+		candidate.SupportedInterfaces = endpoints
+		err := recoverToError(ctx, "a2a client from agent card", func() (err error) {
+			client, err = a2aclient.NewFromCard(
+				ctx,
+				&candidate,
+				a2aclient.WithDefaultsDisabled(),
+				a2aclient.WithTransport(a2a.TransportProtocolJSONRPC, recordVersion(v1)),
+				a2aclient.WithCompatTransport(
+					a2av0.Version, a2a.TransportProtocolJSONRPC, recordVersion(v0),
+				),
+			)
+			return err
+		})
+		return client, err
+	}
+
+	secure := slices.DeleteFunc(slices.Clone(card.SupportedInterfaces), c.downgradesToCleartext)
+	if len(secure) == len(card.SupportedInterfaces) {
+		client, err := connect(secure)
+		return client, version, err
+	}
+	if len(secure) > 0 {
+		if client, err := connect(secure); err == nil {
+			return client, version, nil
+		}
+	}
+	client, err := connect(card.SupportedInterfaces)
+	if err == nil && c.sendsCredentials() {
+		slog.WarnContext(
+			ctx,
+			"agent card declares no usable https:// endpoint for an https:// url; "+
+				"credentials are not sent to http:// endpoints. "+
+				"Fix the agent card, or set url to http:// to allow it",
+			slog.String("agent", c.name),
+		)
+	}
+	return client, version, err
 }
 
 // Close はキャッシュした Card/クライアントを破棄し、以降の利用を拒否する。
@@ -634,9 +730,7 @@ func (c *A2ABackendClient) toCallToolResult(
 		return nil, fmt.Errorf("agent %s: unexpected message/send result %T", c.name, result)
 	}
 	c.mu.Lock()
-	if c.card != nil && len(c.card.SupportedInterfaces) > 0 {
-		meta.ProtocolVersion = string(c.card.SupportedInterfaces[0].ProtocolVersion)
-	}
+	meta.ProtocolVersion = string(c.protocolVersion)
 	c.mu.Unlock()
 
 	content, structured, err := c.partsToContent(ctx, parts)
