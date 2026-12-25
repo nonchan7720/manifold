@@ -236,11 +236,16 @@ async function main() {
     await popup.fill("#edge-url", EDGE_WS_URL);
     await popup.fill("#pairing-code", code);
     await popup.click("button[type=submit]");
-    await popup.waitForTimeout(1000);
+    // Wait for the outcome, however long the gateway takes: reloading the popup
+    // earlier would cancel the pairing request.
+    await popup.waitForFunction(
+      () => document.querySelector("#status").textContent || document.querySelector("#error").textContent,
+    );
     await popup.screenshot({ path: path.join(SHOT_DIR, "02-popup-paired.png") });
     results.pairingPopupStatus = await popup.textContent("#status");
     results.pairingPopupError = await popup.textContent("#error");
     log("popup status after pairing:", results.pairingPopupStatus, "| error:", results.pairingPopupError);
+    assertExpected(!results.pairingPopupError, `pairing should succeed, got: ${results.pairingPopupError}`);
 
     await popup.reload();
     await popup.waitForTimeout(1000);
