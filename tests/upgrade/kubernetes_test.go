@@ -46,7 +46,12 @@ func TestKubernetes(t *testing.T) {
 	require.NoError(t, err)
 	applySpecs(t, backendSpec)
 	manifest := strings.NewReplacer(
-		"{{image}}", "manifold:baseline", "{{upstream}}", upstream.url, "{{gateway}}", g.url,
+		"{{image}}",
+		os.Getenv("MANIFOLD_BASELINE_IMAGE"),
+		"{{upstream}}",
+		upstream.url,
+		"{{gateway}}",
+		g.url,
 	).Replace(string(manifests))
 	// ゲートウェイは起動時に Redis に接続できないと終了するので、先に Redis を動かす。
 	kubectl(t, manifest, "apply", "-l", "app=redis", "-f", "-")
@@ -78,7 +83,14 @@ func TestKubernetes(t *testing.T) {
 	checkSpecs()
 	stop := startClients(t, g, before.accessToken)
 
-	kubectl(t, "", "set", "image", "deployment/manifold", "manifold=manifold:current")
+	kubectl(
+		t,
+		"",
+		"set",
+		"image",
+		"deployment/manifold",
+		"manifold="+os.Getenv("MANIFOLD_CURRENT_IMAGE"),
+	)
 	waitForRollout(t, "manifold")
 	checkSpecs()
 	// どのレプリカも、再起動せずに ConfigMap の変更を読み直す。
@@ -147,12 +159,30 @@ func listTools(t *testing.T, g *gatewayProcess, server string) []string {
 	var body struct {
 		Result struct{ Tools []struct{ Name string } }
 	}
+	require.Equal(t, http.StatusOK, answer.status, answer.body)
 	require.NoError(t, json.Unmarshal([]byte(answer.body), &body), answer.body)
+	// 失敗した応答を、ツールが 0 件の一覧と取り違えない。
+	require.NotNil(t, body.Result.Tools, answer.body)
 	names := make([]string, 0, len(body.Result.Tools))
 	for _, tool := range body.Result.Tools {
 		names = append(names, tool.Name)
 	}
 	return names
+}
+
+// toolSucceeded は、ツールの呼び出しが成功し、結果に want を含むかを返す。エラーの応答も HTTP のステータスは
+// 200 で、本文にはツールの名前が入る。
+func toolSucceeded(answer reply, want string) bool {
+	var body struct {
+		Error  json.RawMessage
+		Result *struct {
+			IsError bool
+			Content json.RawMessage
+		}
+	}
+	return answer.status == http.StatusOK && json.Unmarshal([]byte(answer.body), &body) == nil &&
+		body.Error == nil && body.Result != nil && !body.Result.IsError &&
+		strings.Contains(string(body.Result.Content), want)
 }
 
 // requireAllReplicas は、check が続けて成功するまで待つ。要求はレプリカに無作為に振り分けられるので、
@@ -211,8 +241,7 @@ func startClients(t *testing.T, g *gatewayProcess, token string) (stop func()) {
 				})
 				mu.Lock()
 				calls[client.name]++
-				if err != nil || answer.status != http.StatusOK ||
-					!strings.Contains(answer.body, client.want) {
+				if err != nil || !toolSucceeded(answer, client.want) {
 					failures = append(failures, fmt.Sprintf(
 						"%s %s after %s: %v status=%d %s",
 						started.Format(

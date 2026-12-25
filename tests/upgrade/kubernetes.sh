@@ -10,6 +10,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CLUSTER="manifold-upgrade-$$"
+# Named after this run, so that runs side by side do not replace each other's images.
+BASELINE_IMAGE="manifold:upgrade-$$-baseline"
+CURRENT_IMAGE="manifold:upgrade-$$-current"
 K3S_IMAGE="rancher/k3s:v1.36.2-k3s1@sha256:6a47cea22c4b834d4ba72c89d291696b79ebe406251f90b446e4dff03513dd87"
 # Loaded from docker, so that the cluster does not need to reach a registry. The first two are what
 # this version of k3s runs.
@@ -22,19 +25,20 @@ IMAGES=(
 . "$ROOT/tests/upgrade/baseline.sh"
 cleanup() {
   k3d cluster delete "$CLUSTER" >/dev/null 2>&1 || true
+  docker rmi "$BASELINE_IMAGE" "$CURRENT_IMAGE" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 echo "==> preparing the images of $BASELINE and the working tree"
 docker pull --quiet "ghcr.io/nonchan7720/manifold:$BASELINE"
-docker tag "ghcr.io/nonchan7720/manifold:$BASELINE" manifold:baseline
+docker tag "ghcr.io/nonchan7720/manifold:$BASELINE" "$BASELINE_IMAGE"
 if [ -n "${MANIFOLD_IMAGE:-}" ]; then
-  docker tag "$MANIFOLD_IMAGE" manifold:current
+  docker tag "$MANIFOLD_IMAGE" "$CURRENT_IMAGE"
 else
-  docker build --quiet --tag manifold:current "$ROOT"
+  docker build --quiet --tag "$CURRENT_IMAGE" "$ROOT"
 fi
-names=(manifold:baseline manifold:current)
+names=("$BASELINE_IMAGE" "$CURRENT_IMAGE")
 for image in "${IMAGES[@]}"; do
   docker pull --quiet "$image"
   docker tag "$image" "${image%@*}"
@@ -63,4 +67,5 @@ address="$(docker port "k3d-$CLUSTER-server-0" 30081)"
 echo "==> rolling over and back"
 cd "$ROOT"
 MANIFOLD_KUBERNETES_URL="http://$address" MANIFOLD_BASELINE_VERSION="$BASELINE" \
+  MANIFOLD_BASELINE_IMAGE="$BASELINE_IMAGE" MANIFOLD_CURRENT_IMAGE="$CURRENT_IMAGE" \
   go test -count=1 -timeout 10m -run '^TestKubernetes$' "$@" ./tests/upgrade

@@ -11,7 +11,8 @@ import { startJwksServer, signJWT } from "./jwt-helper.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
 const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extension/dist");
-const USER_DATA_DIR = process.env.E2E_PROFILE ?? path.join(__dirname, "chrome-profile-remote");
+// The directory is deleted on every run, so only its parent can be chosen.
+const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile-remote");
 const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
 const BROWSER = process.env.E2E_BROWSER || undefined;
 // ビルド済みのゲートウェイと、その作業ディレクトリ（config.yaml を置いておく）。無ければ go run で起動する。

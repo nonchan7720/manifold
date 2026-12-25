@@ -2,7 +2,9 @@ package upgrade
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -197,6 +199,7 @@ func TestObjectStorage(t *testing.T) {
 
 // TestToolMetrics は、ツールの呼び出しの記録が、キューに直前のリリースと同じ形で届くことを確かめる。
 func TestToolMetrics(t *testing.T) {
+	releases(t) // 比べる相手が無ければ、コンテナを起動する前に飛ばす
 	t.Run("redis", func(t *testing.T) { compareToolMetrics(t, "redis", redisStream) })
 	t.Run("sqs", func(t *testing.T) {
 		endpoint := startMiniStack(t)
@@ -413,7 +416,7 @@ func TestTelemetry(t *testing.T) {
 receivers:
   otlp: {protocols: {http: {endpoint: 0.0.0.0:4318}, grpc: {endpoint: 0.0.0.0:4317}}}
 exporters:
-  otlp_http: {endpoint: "http://host.docker.internal:`+strconv.Itoa(received.port)+`", encoding: json, compression: none}
+  otlp_http: {endpoint: "http://host.docker.internal:`+received.address+`", encoding: json, compression: none}
 service:
   telemetry: {metrics: {level: none}}
   pipelines:
@@ -425,6 +428,7 @@ service:
 					"--add-host", "host.docker.internal:host-gateway",
 					"--volume", settings + ":/etc/collector.yaml:ro",
 				}, collectorImage, protocol.port, "--config", "/etc/collector.yaml")
+				waitForCollector(t, address)
 
 				exporter := fmt.Sprintf(
 					"{enabled: true, %s: {addr: %q, insecure: true}}",
@@ -500,9 +504,25 @@ service:
 	}
 }
 
+// waitForCollector は、Collector が受信を始めるまで待つ。docker はコンテナの中で待ち受けが始まる前から接続を
+// 受け付け、すぐに切るので、切られずに残ることを確かめる。HTTP も gRPC も、接続した側から話し始める。
+func waitForCollector(t *testing.T, address string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", address, time.Second) //nolint:noctx
+		if err != nil {
+			return false
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		_, err = conn.Read(make([]byte, 1))
+		return err == nil || errors.Is(err, os.ErrDeadlineExceeded)
+	}, time.Minute, 100*time.Millisecond)
+}
+
 // telemetryReceiver は、Collector から OTLP/JSON を受け取る。
 type telemetryReceiver struct {
-	port int
+	address string // ポートと、推測できないパス
 
 	mu     sync.Mutex
 	bodies map[string][]string // traces、metrics、logs ごと
@@ -513,13 +533,19 @@ func startTelemetryReceiver(t *testing.T) *telemetryReceiver {
 	received := &telemetryReceiver{bodies: map[string][]string{}}
 	listener, err := net.Listen("tcp", ":0") //nolint:noctx // コンテナから接続できるようにする
 	require.NoError(t, err)
-	received.port = listener.Addr().(*net.TCPAddr).Port
+	// 全インターフェースで待ち受けるので、Collector 以外から届いたものを、パスで区別して受け取らない。
+	path := "/" + rand.Text()
+	received.address = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port) + path
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			signal, ok := strings.CutPrefix(r.URL.Path, path+"/v1/")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			received.mu.Lock()
 			defer received.mu.Unlock()
-			signal := strings.TrimPrefix(r.URL.Path, "/v1/")
 			received.bodies[signal] = append(received.bodies[signal], string(body))
 			respondJSON(w, http.StatusOK, map[string]any{})
 		}),
