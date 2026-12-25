@@ -14,7 +14,7 @@ CLUSTER="manifold-upgrade-$$"
 BASELINE_IMAGE="manifold:upgrade-$$-baseline"
 CURRENT_IMAGE="manifold:upgrade-$$-current"
 names=("$BASELINE_IMAGE" "$CURRENT_IMAGE")
-K3S_IMAGE="rancher/k3s:v1.36.2-k3s1@sha256:6a47cea22c4b834d4ba72c89d291696b79ebe406251f90b446e4dff03513dd87"
+K3S_IMAGE="rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a"
 # Loaded from docker, so that the cluster does not need to reach a registry. The first two are what
 # this version of k3s runs.
 IMAGES=(
