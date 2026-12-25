@@ -85,7 +85,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **A spec refreshed by `gateway.specRefresh` is no longer adopted when it moves the API to another host.** A server without `baseURL` sends the operator's API key and the caller's token to the host in the spec's `servers`. In 1.32.x and earlier, rewriting the spec at its source changed that destination at the next refresh. The previous spec and tools now keep being served, and an `ERROR` is logged.
 
-- If you move the API to another host and relied on the spec's `servers` alone to switch, set `baseURL`, or restart the gateway after the move. A change from `http` to `https` on the same host, or of the path only, is still adopted.
+- If you move the API to another host and relied on the spec's `servers` alone to switch, set `baseURL`, or restart the gateway after the move. A change of the port is not adopted either, except the one that goes with `http` to `https`. A change from `http` to `https` on the same host, or of the path only, is still adopted.
 - No persisted data change. **Rolling update**: behavior simply differs per pod. **Rolling back** returns to the old behavior.
 
 **Authorization (`authz`) now decides `resources/*` of MCP backends.** In 1.32.x and earlier, `resources/list`, `resources/templates/list`, and `resources/read` were forwarded to the backend without a decision. A user denied every tool by the policy, or a request without identity headers, could still list and read the backend's resources. They now query the same `decisionPath.call` / `decisionPath.list` as tools, under the URI prefixed with `resource:` (such as `resource:file:///reports/q1.csv`).
@@ -128,6 +128,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - A response of a backend (an OpenAPI / Swagger upstream, an MCP `http` backend, or an A2A agent): 500 MiB each (the same as the default `maxSize` of input files). A file returned as base64 counts as 4/3 of its size, so it can be up to about 375 MiB. Responses are processed in memory, so if your tools return large files, leave room in the memory limit of the container too.
 - A spec fetched over `http(s)`, and each document referenced by an external `$ref`: 50 MiB each.
+- One connection of the browser extension: 256 tabs at a time, and 32 MiB in total of received data waiting to be processed. The limit on a single message goes the other way, from 32 KiB up to 16 MiB.
 - A response of OPA for `authz`: 16 MiB each. Exceeding it denies the request.
 - Results filtered at the same time by `tools.resultFilter`: 512 MiB of estimated memory in total. This one is not an error: a call that would exceed it waits until earlier ones finish. A call whose own estimate is above 512 MiB runs alone, after all the others finish.
 - A document from `prompts.url` can no longer use `range`, `template`, `block`, or functions such as `printf` in its templates ([list](openapi.md#prompts-for-an-openapi-backend-prompts)). If it does, `prompts/list` and `prompts/get` of that server return an error. `prompts.file` is not affected.
@@ -148,9 +149,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - These files are no longer sent as text (a base64 string), so what checks them changes. If you connect directly to a guardrail that does not read files, such as `manifold guardrail bedrock`, they pass unchecked: put the [file guardrail](guardrails.md#file-guardrail-manifold-guardrail-file) in front of it. `manifold-guardrail file` has the transcribed text checked as input (`request`) by default. To apply your output-side (`response`) policies, set `--extracted-input-type response`; the input-side policies then no longer apply to the content of files.
 - No config file or persisted data change. **Rolling update**: only the behavior per pod differs. **Rolling back** returns to the old behavior.
 
-**The path of a URL written in the configuration is now masked in traces and logs.** In 1.32.x and earlier, a backend URL with an API key in its path, such as `https://host/s/<key>/mcp`, was left as is in traces and in the logs of some errors.
+**The path of a URL written in the configuration is now masked in traces, logs, and the errors returned to callers.** In 1.32.x and earlier, a backend URL with an API key in its path, such as `https://host/s/<key>/mcp`, was left as is in traces and in the logs of some errors.
 
 - Path segments of five or more characters in a configured URL become `REDACTED` (see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs)). If you search or aggregate traces by the path in `url.full`, update the conditions.
+- The error that `tools/call` returns when a backend cannot be reached changes too: the path and query of the URL are gone (`Get "https://api.example.com/v1/items/1": …` becomes `Get "https://api.example.com": …`). When the text of an error returned by an MCP `http` backend contains a URL, the values of `token` and the like in it become `REDACTED`. If you branch on the text of errors, update the conditions.
+- More query parameters are masked in access logs and traces: `key`, `sig`, `signature`, those of presigned URLs (`X-Amz-Signature` and so on), and names that stand for an API key, such as `x_api_key`.
 - Traces and logs already stored are not changed. If you used a URL with a key in its path, consider reissuing the key.
 - Logs written during startup after telemetry is initialized (fetching a spec, for example) now go to standard output as JSON, like the logs after startup, and to OTLP as well if `telemetry` exports logs. They used to go to standard error as text. Logs written before that point (the warning that `gateway.encryptKey` is not set, for example) are unchanged.
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x record URLs as before. **Rolling back** restores the previous behavior.
