@@ -41,5 +41,6 @@ config-test.yaml
 examples/webmcp-reverse/tmp/
 examples/opa/tmp/
 tests/runn/tmp/
+tests/upgrade/tmp/
 /tmp/
 .claude/.gate-status/

@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // errGuardrailUnavailable is returned when the guardrail could not decide
@@ -358,8 +360,9 @@ func guardrailPostCall(
 				if *field == "" || *field == v.URI {
 					continue
 				}
-				in.addText(*field, func(text string) error {
-					*field = text
+				sent, restore := hideLinkURI(*field, v.URI)
+				in.addText(sent, func(text string) error {
+					*field = restore(text)
 					copied.Content[i] = &rewritten
 					return nil
 				})
@@ -374,18 +377,24 @@ func guardrailPostCall(
 			}
 		}
 	}
-	in.files = append(in.files, uploadedFilesFrom(ctx)...)
+	for _, f := range uploadedFilesFrom(ctx) {
+		// 空のファイル（204 の応答など）には、検査する中身が無い。送ると URI だけのファイルに見えて、
+		// 中身を渡されなかったものとして拒否される。
+		if len(f.Data) > 0 {
+			in.files = append(in.files, f)
+		}
+	}
 	if result.StructuredContent != nil {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			return nil, fmt.Errorf("encode structuredContent for the guardrail: %w", err)
 		}
 		in.addText(string(raw), func(text string) error {
-			// 値として読むと大きな整数が丸まるので、確かめるだけにして、受け取った JSON のまま返す。
-			if !json.Valid([]byte(text)) {
-				return errors.New("structuredContent is not JSON")
+			var structured any
+			if err := json.Unmarshal([]byte(text), &structured); err != nil {
+				return fmt.Errorf("structuredContent is not JSON: %w", err)
 			}
-			copied.StructuredContent = json.RawMessage(text)
+			copied.StructuredContent = structured
 			return nil
 		})
 	}
@@ -397,6 +406,26 @@ func guardrailPostCall(
 		return result, nil
 	}
 	return &copied, nil
+}
+
+// hideLinkURI returns text with the path and query of every occurrence of uri
+// removed, so that a credential in them does not reach the guardrail, and a
+// function that puts uri back into the text the guardrail returned. The host
+// stays. A uri without a host is left alone: it is not a link to download from,
+// and removing it could hide any part of text from the check.
+func hideLinkURI(text, uri string) (sent string, restore func(string) string) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme == "" || u.Host == "" || !strings.Contains(text, uri) {
+		return text, func(s string) string { return s }
+	}
+	hidden := util.URLOrigin(uri) + "/REDACTED"
+	sent = strings.ReplaceAll(text, uri, hidden)
+	return sent, func(s string) string {
+		if s == sent {
+			return text
+		}
+		return strings.ReplaceAll(s, hidden, uri)
+	}
 }
 
 func logGuardrailDecision(

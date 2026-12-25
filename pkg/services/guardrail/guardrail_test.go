@@ -249,22 +249,30 @@ func TestHTTPGuardrail_ImageDetectedFromContent(t *testing.T) {
 	require.NotContains(t, got, "files")
 }
 
-// RTF は、テキストと申告されていても、そのまま読めるテキストとしては送らない。
-func TestHTTPGuardrail_RTFIsNotSentAsText(t *testing.T) {
+// RTF と PDF は、テキストや画像と申告されていても、その申告のままでは送らない。
+func TestHTTPGuardrail_DocumentIsNotSentAsText(t *testing.T) {
 	var got map[string]any
 	g := newGuardrailStub(t, http.StatusOK, `{"action":"NONE"}`, &got, nil)
 	files := []File{
 		{MIMEType: "text/rtf", Data: []byte(`{\rtf1 \'68\'69}`)},
 		{MIMEType: "text/plain", Data: []byte("\xef\xbb\xbf\r\n{\\rt \\'68}")},
 		{MIMEType: "text/plain", Data: []byte(`see {\rtf1}`)},
+		{MIMEType: "image/png", Data: []byte(`{\rtf1 \'68}`)},
+		{MIMEType: "text/plain", Data: []byte("%PDF-1.7\n<68>")},
+		{MIMEType: "image/png", Data: []byte("\xef\xbb\xbf\r\n%PDF-1.7\n<68>")},
+		{MIMEType: "text/plain", Data: []byte("see %PDF-1.7 endobj")},
 	}
 	_, err := g.Apply(t.Context(), Request{Files: files, InputType: InputTypeResponse})
 	require.NoError(t, err)
 	sent := got["files"].([]any)
 	require.Len(t, sent, len(files))
-	for i, want := range []string{"application/rtf", "application/rtf", "text/plain"} {
+	for i, want := range []string{
+		"application/rtf", "application/rtf", "text/plain", "application/rtf",
+		"application/pdf", "application/pdf", "text/plain",
+	} {
 		require.Equal(t, want, sent[i].(map[string]any)["mime_type"])
 	}
+	require.NotContains(t, got, "images")
 	require.Equal(t, "text/rtf", files[0].MIMEType, "the original is not changed")
 }
 

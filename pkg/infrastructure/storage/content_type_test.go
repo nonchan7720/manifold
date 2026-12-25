@@ -3,6 +3,7 @@ package storage
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -115,6 +116,14 @@ func TestResolveContentType_DetectsOfficeDocument(t *testing.T) {
 		require.Greater(t, bytes.Index(data, []byte("word/document.xml")), 4096)
 		require.Equal(t, docx, ResolveContentType("application/octet-stream", data))
 	})
+}
+
+func TestResolveContentType_DecodesBase64BeforeSniffing(t *testing.T) {
+	// generateContent に渡るバイナリは base64 のままなので、そのままスニッフすると
+	// text/plain と判定されてしまう。SaveContent と同じ規則でデコードしてから判定する。
+	encoded := []byte(base64.URLEncoding.EncodeToString(pngHeader))
+
+	require.Equal(t, "image/png", ResolveContentType("application/octet-stream", encoded))
 }
 
 func TestResolveContentType_KeepsMeaningfulDeclaredType(t *testing.T) {

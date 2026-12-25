@@ -99,33 +99,17 @@ func removeBoolRequiredFromSchemas(v any) {
 
 // GetBaseUrlFromSwagger extracts base URL from a Swagger 2.x typed spec.
 func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath string) string {
-	basePath := spec.BasePath
-	if basePath != "" && !strings.HasPrefix(basePath, "/") {
-		// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
-		basePath = "/" + basePath
-	}
 	if spec.Host != "" {
 		scheme := "https"
 		if len(spec.Schemes) > 0 {
 			scheme = spec.Schemes[0]
 		}
-		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
-	}
-	if basePath != "" {
-		// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
-		// （Swagger 2.0 の host と basePath の定義）。
-		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
-			(u.Scheme == "http" || u.Scheme == "https") {
-			scheme := u.Scheme
-			if u.Port() == "" && len(spec.Schemes) > 0 && !slices.Contains(spec.Schemes, "http") &&
-				slices.Contains(spec.Schemes, "https") {
-				// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
-				// ポートの指定があるときは、平文で応答したそのポートに https でつなげないので変えない。
-				// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
-				scheme = "https"
-			}
-			return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
+		basePath := spec.BasePath
+		if basePath != "" && !strings.HasPrefix(basePath, "/") {
+			// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
+			basePath = "/" + basePath
 		}
+		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
 	}
 	return deriveBaseUrlFromSpecPath(ctx, specPath)
 }
@@ -363,7 +347,6 @@ func extractParametersSwagger(
 		queryCollectionFormats = map[string]string{}
 
 		bodyFormParam formParameter
-		headerParams  []headerParam
 	)
 
 	merged := mergeSwaggerParams(operation, pathItemParams, spec)
@@ -379,10 +362,6 @@ func extractParametersSwagger(
 			if p.CollectionFormat != "" {
 				queryCollectionFormats[name] = p.CollectionFormat
 			}
-		case "header":
-			headerParams = append(headerParams, headerParam{
-				input: name, name: p.Name, collectionFormat: p.CollectionFormat,
-			})
 		case "body":
 			bodyParams = append(bodyParams, name)
 			// 実行時に JSON ボディを解決（binary 値の読み込み・サニタイズ済みプロパティ名の
@@ -415,7 +394,6 @@ func extractParametersSwagger(
 		collectionFormats: collectionFormats,
 
 		queryCollectionFormats: queryCollectionFormats,
-		headerParams:           headerParams,
 	}
 }
 
@@ -619,22 +597,19 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	spec *openapi2.T,
 	base_url string,
 	headers map[string]string,
+	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
 	}
 
 	extractParameter := extractParametersSwagger(operation, pathItemParams, spec)
-	jsonBodyType := jsonRequestContentTypeSwagger(operation, spec)
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
 		effective_headers := buildEffectiveHeaders(ctx, headers)
-		if err := extractParameter.applyHeaderParams(ctx, effective_headers, input); err != nil {
-			return nil, "", err
-		}
 
-		_url := strings.TrimRight(base_url, "/") + path
+		_url := base_url + path
 
 		for _, param_name := range extractParameter.pathParams {
 			param_value := input[param_name]
@@ -719,7 +694,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
 					bodyReader = strings.NewReader(formValues.Encode())
-					bodyContentType = urlencodedContentType
+					bodyContentType = "application/x-www-form-urlencoded"
 				}
 			}
 		} else if len(extractParameter.bodyParams) > 0 {
@@ -782,7 +757,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 					return nil, "", fmt.Errorf("error marshaling request body: %w", err)
 				}
 				bodyReader = bytes.NewReader(bodyBytes)
-				bodyContentType = jsonBodyType
+				bodyContentType = "application/json"
 			}
 		}
 
@@ -809,9 +784,13 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる。
+		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
+		}
+		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
+		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
+			return encodeResponse(ctx, respBody), contentType, nil
 		}
 		return respBody, contentType, nil
 	}

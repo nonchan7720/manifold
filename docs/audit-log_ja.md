@@ -17,7 +17,7 @@ audit:
 {"time":"2026-10-03T05:00:00Z","level":"INFO","msg":"audit","event":"tool_call","server":"petstore","service":"petstore","tool":"get_pet","outcome":"success","duration_ms":42,"user":"alice","groups":"dev","token":"9f86d081884c"}
 ```
 
-- `event` は、`tools/call` なら `tool_call`、`resources/read` なら `resource_read` です。`resource_read` の記録には、`tool` の代わりに、読んだリソースの URI が `resource` として入ります（クエリとフラグメントの全体、userinfo、パスの中の別の URL は `REDACTED` に置き換えます）。
+- `event` は、`tools/call` なら `tool_call`、`resources/read` なら `resource_read` です。`resource_read` の記録には、`tool` の代わりに、読んだリソースの URI が `resource` として入ります（クエリとフラグメントの全体、userinfo、パスの中の別の URL は `REDACTED` に置き換えます）。パスのほかの部分はそのまま記録するので、バックエンドがパスに鍵を入れる場合は `redact.patterns` で伏せてください。
 - `outcome` は `success`・`tool_error`（ツールがエラーの結果を返した）・`denied`（authz が拒否した）・`error`（存在しないツール、バックエンドの障害など）のいずれかです。後ろの 2 つでは `error` にメッセージが入ります。
 - `user` / `groups` は `authz.headers.userID` / `userGroups` のヘッダーがあればその値です（authz が無効でも記録します）。`token` は呼び出し元の bearer トークンの SHA-256 の先頭 12 桁（16 進）で、トークン自体を残さずに呼び出しを突き合わせられます。
 - `identity` は reverse（WebMCP）サーバーが呼び出しの振り分けに使った identityKey です（static ペアリングなら `static`、remote ペアリングなら解決したユーザー）。これらのエンドポイントは JWT を検証しないため `user` / `groups` / `token` は空になり、呼び出し元を示すのはこの項目だけです。
@@ -27,7 +27,7 @@ audit:
 記録を書く前に、記録する `arguments`・`resource`・`error` から秘密情報を `[REDACTED]` に置き換えます。外部は呼ばず、プロセス内で処理します。
 
 - **キー名**: キー名が `password`・`passwd`・`secret`・`token`・`apikey`・`authorization`・`cookie`・`privatekey`・`credential`・`credentials` のいずれかで終わる引数の値を、階層を問わず伏せます。大文字小文字と `-`・`_`・`.` は無視します（`githubToken`・`client_secret`・`X-Api-Key` は一致し、`max_tokens` は一致しません）。`redact.keys` でこの一覧に名前を足せます。
-- **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値とエラーメッセージの中の一致した部分を伏せます。
+- **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値・リソースの URI・エラーメッセージの中の一致した部分を伏せます。
 
 ```yaml
 audit:

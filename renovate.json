@@ -12,7 +12,47 @@
       "before 9am on monday"
     ]
   },
+  "regex": {
+    "description": "標準の設定は tests/ 配下を無視するので、下の customManagers には適用しない",
+    "ignorePaths": []
+  },
+  "customManagers": [
+    {
+      "description": "tests/upgrade/kubernetes.sh が k3d で動かす Kubernetes（k3s のイメージ）の版",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^tests/upgrade/kubernetes\\.sh$/"
+      ],
+      "matchStrings": [
+        "K3S_IMAGE=\"(?<depName>rancher/k3s):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-k3s(?<build>\\d+)$"
+    }
+  ],
   "packageRules": [
+    {
+      "description": "kubectl の版を k3s のイメージのタグ基準で決める（kubectl が対応するのはクラスタと前後 1 つ違いのマイナーまでで、k3s の公開は Kubernetes 本体より遅れるため、k3s 側に揃える）",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchDepNames": [
+        "kubectl"
+      ],
+      "overrideDatasource": "docker",
+      "overridePackageName": "rancher/k3s",
+      "versioning": "semver",
+      "extractVersion": "^v(?<version>\\d+\\.\\d+\\.\\d+)-k3s\\d+$",
+      "pinDigests": false
+    },
+    {
+      "description": "E2E のクラスタと kubectl は同じ PR で上げる（kubernetes.sh が変わるので、その PR で Upgrade E2E も動く）",
+      "matchDepNames": [
+        "kubectl",
+        "rancher/k3s"
+      ],
+      "groupName": "kubernetes e2e"
+    },
     {
       "description": "go.mod の go ディレクティブと mise の Go を Docker の golang イメージのタグ基準で更新し、Dockerfile と同じ golang version グループにまとめる（Docker イメージの公開が Go 本体のリリースより遅れるため、Docker 側に揃える）",
       "matchManagers": [

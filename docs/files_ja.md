@@ -25,8 +25,6 @@ URL として指定できる範囲は、[`fileFetch`](#url-からのファイル
 
 バイナリとして扱うのは、成功（2xx）で、かつ実際の `Content-Type` がテキスト系でないレスポンスだけです。`binaryResponse: true` のツールでも、エラーレスポンス・3xx・テキスト / JSON / XML / YAML（`+json` / `+xml` を含む）のボディは、そのまま返します。
 
-`storage` を設定していないときは、画像と音声を MCP の `image` / `audio` の content で返します。それ以外は、UTF-8 として読めればそのまま、読めなければ base64（URL セーフ）にして `text` で返します。
-
 ### JSON レスポンスの中のバイナリのフィールド
 
 2xx の JSON レスポンスの中の `format: binary` のフィールドは、[`storage`](#バイナリの保存とリソースリンクstorage) を設定していればアップロードします。JSON の中の base64 の値をダウンロード URL に置き換え、アップロードしたフィールドごとにリソースリンクを結果に追加します。

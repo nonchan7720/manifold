@@ -62,7 +62,7 @@ func (u *s3Service) SaveContent(
 	bucket := aws.String(u.bucket)
 	key := aws.String(fmt.Sprintf("%s/%s", u.keyPrefix, id))
 
-	ctx = trace.StartSpan(ctx, "MediaService/S3/Upload", attribute.String("key", id))
+	trace.StartSpan(ctx, "MediaService/S3/Upload", attribute.String("key", id))
 	defer func() { trace.EndSpan(ctx, rErr) }()
 	_, err := u.api.UploadObject(ctx, &transfermanager.UploadObjectInput{
 		Bucket:      bucket,
@@ -90,7 +90,7 @@ func (u *s3Service) DownloadContent(
 	bucket := aws.String(u.bucket)
 	key := aws.String(fmt.Sprintf("%s/%s", u.keyPrefix, id))
 
-	ctx = trace.StartSpan(ctx, "MediaService/S3/DownloadContent", attribute.String("key", id))
+	trace.StartSpan(ctx, "MediaService/S3/DownloadContent", attribute.String("key", id))
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	resp, err := u.api.GetObject(ctx, &s3.GetObjectInput{

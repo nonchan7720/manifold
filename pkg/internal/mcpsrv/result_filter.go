@@ -47,6 +47,9 @@ const (
 	// 1 回の評価の上限だけでは、大きな結果への呼び出しを並べればプロセスのメモリを使い切れる。
 	// 超える分は、前の評価が終わるまで待つ。
 	resultFilterMemoryBudget = 512 << 20
+	// comparisonFactor は、比較に使うメモリの、EstimateDecodeMemory に対する倍率（実測の最大は、
+	// キーが 1 つのオブジェクトを深く入れ子にした JSON の約 2.6 倍）。
+	comparisonFactor = 3
 	// maxShadowWarnings は、同名の引数を持つツールとして覚えておく数の上限。ツール名は
 	// バックエンドが決めるので、際限なく覚えない。
 	maxShadowWarnings = 256
@@ -442,8 +445,8 @@ type resultFilterRun struct {
 	texts [][]byte
 	// sources は texts の元になったテキスト（同じ位置）。
 	sources []string
-	// sourceMemory は、sources の 1 つを読み込むのに使うメモリの見積もりの最大。
-	sourceMemory int
+	// textMemory は、texts か sources の 1 つを読み込むのに使うメモリの見積もりの最大。
+	textMemory int
 	// nullShapes は、texts のうち結果が null だったものの、元の JSON の形の説明（同じ
 	// 位置。null でなければ空）。
 	nullShapes []string
@@ -594,7 +597,8 @@ func (r *resultFilterRun) filterTexts(content, out []mcp.Content) error {
 		out[i] = &rewritten
 		r.texts = append(r.texts, result)
 		r.sources = append(r.sources, text.Text)
-		r.sourceMemory = max(r.sourceMemory, jmespath.EstimateDecodeMemory(doc))
+		r.textMemory = max(r.textMemory,
+			jmespath.EstimateDecodeMemory(doc), jmespath.EstimateDecodeMemory(result))
 		shape := ""
 		if string(result) == "null" {
 			shape = r.lastNullShape
@@ -630,8 +634,7 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 		r.structuredNullShape = r.lastNullShape
 	}
 	if len(r.texts) > 0 {
-		// 下の比較は、結果と元の JSON を 2 つずつ読み込む。
-		release, err := r.reserveMemory(2 * (r.sourceMemory + jmespath.EstimateDecodeMemory(raw)))
+		release, err := r.reserveMemory(r.comparisonMemory(raw, out))
 		if err != nil {
 			return err
 		}
@@ -660,6 +663,15 @@ func (r *resultFilterRun) filterStructured(result *mcp.CallToolResult) error {
 	}
 	result.Content = append(result.Content, &mcp.TextContent{Text: string(out)})
 	return nil
+}
+
+// comparisonMemory は、テキストと structuredContent（元の JSON が raw、式の結果が out）の比較に
+// 使うメモリの見積もり（バイト）を返す。比較は、結果どうしか元の JSON どうしを 1 組ずつ読み込む。
+// 式の結果は元の JSON より大きいことがあるので、両方の大きいほうで見積もる。comparisonFactor 倍
+// するのは、equalAsFloats が読み込む形（map）が Decode の形より大きく、書き出し直しもするため。
+func (r *resultFilterRun) comparisonMemory(raw, out []byte) int {
+	return comparisonFactor * (r.textMemory +
+		max(jmespath.EstimateDecodeMemory(raw), jmespath.EstimateDecodeMemory(out)))
 }
 
 // useTextResult は、i 番目のテキストの結果を structuredContent の結果としても使う

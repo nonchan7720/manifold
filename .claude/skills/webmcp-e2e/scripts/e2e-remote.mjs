@@ -10,9 +10,16 @@ import { startJwksServer, signJWT } from "./jwt-helper.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const EXT_DIST = path.join(REPO_ROOT, "tools/extension/dist");
-const USER_DATA_DIR = path.join(__dirname, "chrome-profile-remote");
-const SHOT_DIR = path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
+const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extension/dist");
+// The directory is deleted on every run, so only its parent can be chosen.
+const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile-remote");
+const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
+const BROWSER = process.env.E2E_BROWSER || undefined;
+// Set when the extension is a release that cannot add a pairing while paired.
+const SKIP_ADD_PAIRING = process.env.E2E_SKIP_ADD_PAIRING === "1";
+// ビルド済みのゲートウェイと、その作業ディレクトリ（config.yaml を置いておく）。無ければ go run で起動する。
+const MANIFOLD = process.env.E2E_MANIFOLD;
+const MANIFOLD_DIR = process.env.E2E_MANIFOLD_DIR;
 // Relative to REPO_ROOT (the spawned process's cwd): pkg/config.Load passes
 // this straight to viper.SetConfigName, which resolves it against
 // AddConfigPath(".") — an absolute path here gets misinterpreted as a
@@ -68,10 +75,12 @@ async function stopManifold(child) {
 // see pkg/internal/client/http.go) and JWKS_URL pointed at jwksUrl.
 async function startManifold(jwksUrl) {
   const child = spawn(
-    "go",
-    ["run", ".", "gateway", "--config", CONFIG_PATH],
+    MANIFOLD ?? "go",
+    MANIFOLD
+      ? ["gateway", "--config", "config.yaml"]
+      : ["run", ".", "gateway", "--config", CONFIG_PATH],
     {
-      cwd: REPO_ROOT,
+      cwd: MANIFOLD ? MANIFOLD_DIR : REPO_ROOT,
       env: {
         ...process.env,
         ENCRYPT_KEY: Buffer.alloc(32).toString("base64"),
@@ -199,6 +208,7 @@ async function main() {
 
     context = await chromium.launchPersistentContext(USER_DATA_DIR, {
       headless: false,
+      executablePath: BROWSER,
       // Manifest V3 拡張は headless で正しく動かないため headless: false は必須だが、
       // ウィンドウを画面外に出してフォーカスを奪わないようにする(スクリーンショットは
       // オフスクリーンでも正しく撮れる)。
@@ -228,11 +238,16 @@ async function main() {
     await popup.fill("#edge-url", EDGE_WS_URL);
     await popup.fill("#pairing-code", code);
     await popup.click("button[type=submit]");
-    await popup.waitForTimeout(1000);
+    // Wait for the outcome, however long the gateway takes: reloading the popup
+    // earlier would cancel the pairing request.
+    await popup.waitForFunction(
+      () => document.querySelector("#status").textContent || document.querySelector("#error").textContent,
+    );
     await popup.screenshot({ path: path.join(SHOT_DIR, "02-popup-paired.png") });
     results.pairingPopupStatus = await popup.textContent("#status");
     results.pairingPopupError = await popup.textContent("#error");
     log("popup status after pairing:", results.pairingPopupStatus, "| error:", results.pairingPopupError);
+    assertExpected(!results.pairingPopupError, `pairing should succeed, got: ${results.pairingPopupError}`);
 
     await popup.reload();
     await popup.waitForTimeout(1000);
@@ -313,32 +328,35 @@ async function main() {
 
     // --- Step: add user-b's pairing to the already paired extension. Both
     // identities must then reach the tab through the one edge token. ---
-    await popup.fill("#pairing-code", await issuePairingCode(tokenB));
-    await popup.screenshot({ path: path.join(SHOT_DIR, "05a-popup-add-pairing.png") });
-    const tokenBeforeAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
-    await popup.click("button[type=submit]");
-    await popup.waitForTimeout(1000);
-    await popup.screenshot({ path: path.join(SHOT_DIR, "05b-popup-pairing-added.png") });
-    results.addPairingError = await popup.textContent("#error");
-    assertExpected(!results.addPairingError, `adding a pairing failed: ${results.addPairingError}`);
-    const tokenAfterAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
-    assertExpected(
-      tokenBeforeAdding.edgeToken && tokenBeforeAdding.edgeToken === tokenAfterAdding.edgeToken,
-      "adding a pairing must keep the stored edge token",
-    );
-    for (const [user, token] of [["user-a", tokenA], ["user-b", tokenB]]) {
-      let text;
-      for (let i = 0; i < 10 && text !== `hello ${user}`; i++) {
-        if (i > 0) await sleep(1000);
-        const c = await newMcpClient(token);
-        const result = await c
-          .callTool({ name: "echo", arguments: { message: `hello ${user}` } })
-          .catch((error) => ({ content: [{ text: String(error) }] }));
-        await c.close();
-        text = result.content?.[0]?.text;
+    if (!SKIP_ADD_PAIRING) {
+      await popup.fill("#pairing-code", await issuePairingCode(tokenB));
+      await popup.screenshot({ path: path.join(SHOT_DIR, "05a-popup-add-pairing.png") });
+      const tokenBeforeAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+      await popup.click("button[type=submit]");
+      // The popup clears the code once it has the outcome.
+      await popup.waitForFunction(() => document.querySelector("#pairing-code").value === "");
+      await popup.screenshot({ path: path.join(SHOT_DIR, "05b-popup-pairing-added.png") });
+      results.addPairingError = await popup.textContent("#error");
+      assertExpected(!results.addPairingError, `adding a pairing failed: ${results.addPairingError}`);
+      const tokenAfterAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+      assertExpected(
+        tokenBeforeAdding.edgeToken && tokenBeforeAdding.edgeToken === tokenAfterAdding.edgeToken,
+        "adding a pairing must keep the stored edge token",
+      );
+      for (const [user, token] of [["user-a", tokenA], ["user-b", tokenB]]) {
+        let text;
+        for (let i = 0; i < 10 && text !== `hello ${user}`; i++) {
+          if (i > 0) await sleep(1000);
+          const c = await newMcpClient(token);
+          const result = await c
+            .callTool({ name: "echo", arguments: { message: `hello ${user}` } })
+            .catch((error) => ({ content: [{ text: String(error) }] }));
+          await c.close();
+          text = result.content?.[0]?.text;
+        }
+        log(`echo as ${user} after adding the pairing:`, text);
+        assertExpected(text === `hello ${user}`, `echo as ${user} after adding a pairing, got: ${text}`);
       }
-      log(`echo as ${user} after adding the pairing:`, text);
-      assertExpected(text === `hello ${user}`, `echo as ${user} after adding a pairing, got: ${text}`);
     }
 
     // --- Step: a rotated JWT for the SAME sub must still reach user-a's

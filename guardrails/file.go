@@ -515,6 +515,9 @@ func runFile(ctx context.Context, args []string) error {
 	}
 	// 処理中の検査を待つ上限は、1 リクエストの上限に合わせる。先に打ち切ると、検査の途中で切れた
 	// 呼び出しが失敗する。待つ時間は、Kubernetes なら terminationGracePeriodSeconds で決める。
+	// もう一度シグナルを受けたら、待たずに終了する（main を参照）。
+	slog.InfoContext(ctx, "shutting down; waiting for the checks in progress",
+		slog.Duration("max_wait", opts.writeTimeout()))
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.writeTimeout())
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

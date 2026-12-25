@@ -156,7 +156,7 @@ func (r urlRedactor) redactURLAttributes(
 		var replaced string
 		switch kv.Key {
 		case attrURLQuery:
-			replaced = util.RedactQuery(value)
+			replaced = r.Query(value)
 		case attrURLFull, attrHTTPURL, attrHTTPTarget, attrResourceURI:
 			replaced = r.URL(value)
 		default:

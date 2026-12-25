@@ -23,7 +23,8 @@ func normalizeCacheable(c *mcp.Cacheable) {
 }
 
 // redactBackendError は、バックエンドへの接続で起きた err から、接続先の URL の秘匿値を伏せる。
-// バックエンド自身が返した JSON-RPC エラーは、code と data ごとそのまま中継する。
+// バックエンド自身が返した JSON-RPC エラーは、code と data を変えずに中継する。SDK が包んで返したものは、
+// message に含まれる URL の秘匿値も伏せる。
 func redactBackendError(err error, urls ...string) error {
 	if _, ok := err.(*jsonrpc.Error); ok { //nolint:errorlint // 包まれていないものだけ
 		return err
