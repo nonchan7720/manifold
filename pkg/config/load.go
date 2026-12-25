@@ -347,7 +347,6 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	serverEnv := collectServerEnv(merged)
 	if err := v.MergeConfigMap(merged); err != nil {
 		return nil, fmt.Errorf("error merging included config files: %w", err)
 	}
@@ -368,9 +367,6 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 
 	markBaseURLSet(conf.MCPServer, baseURLPresent)
 	restoreOverrideKeys(conf.MCPServer, overrideKeys)
-	if err := serverEnv.restore(conf.MCPServer); err != nil {
-		return nil, err
-	}
 	if err := loadOperationOverridesFiles(conf.MCPServer); err != nil {
 		return nil, err
 	}

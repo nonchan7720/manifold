@@ -91,6 +91,9 @@ func TestText(t *testing.T) {
 			[]byte("x"), "", false,
 		},
 		{"pdf declared as text", "text/plain", []byte("%PDF-1.7"), "", false},
+		{"rtf", "text/rtf", []byte(`{\rtf1 \'68\'69}`), "", false},
+		{"rtf declared as text", "text/plain", []byte("\ufeff\r\n{\\rt \\'68}"), "", false},
+		{"text about rtf", "text/plain", []byte(`see {\rtf1}`), `see {\rtf1}`, true},
 		{"text about pdf", "text/plain", []byte("see %PDF-1.7"), "see %PDF-1.7", true},
 		{"text that looks like a bmp", "text/plain", []byte("BMW"), "BMW", true},
 		{"utf-8 with a replacement character", "text/plain", []byte("a\ufffd"), "a\ufffd", true},
@@ -148,6 +151,8 @@ func TestText(t *testing.T) {
 		[]byte("\x89PNG\r\n\x1a\n\x00\xff")).MIMEType)
 	require.Equal(t, "application/pdf",
 		NewSourceFile("", "text/plain", []byte("%PDF-1.7")).MIMEType)
+	require.Equal(t, "application/rtf",
+		NewSourceFile("", "text/rtf", []byte(`{\rtf1 x}`)).MIMEType)
 }
 
 func TestStatusError(t *testing.T) {

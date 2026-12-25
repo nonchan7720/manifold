@@ -35,8 +35,19 @@ func main() {
 }
 
 func mainExitCode() int {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// 1 回目のシグナルで終了を始め、待っている間に 2 回目を受けたら、すぐに終了する。
+	// signal.NotifyContext は 2 回目を受け取らないので使わない。
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-signals
+		cancel()
+		<-signals
+		fmt.Fprintln(os.Stderr, "manifold-guardrail: stopped by a second signal")
+		os.Exit(1)
+	}()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "manifold-guardrail:", err)
 		return 1

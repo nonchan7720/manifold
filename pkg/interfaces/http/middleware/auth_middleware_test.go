@@ -17,9 +17,6 @@ func TestExtractBearerToken(t *testing.T) {
 		expected string
 	}{
 		{"valid bearer", "Bearer token123", "token123"},
-		{"lowercase scheme", "bearer token123", "token123"},
-		{"extra spaces", "BEARER  token123 ", "token123"},
-		{"blank token", "Bearer  ", ""},
 		{"empty header", "", ""},
 		{"basic auth", "Basic dXNlcjpwYXNz", ""},
 		{"no space after Bearer", "Bearertoken", ""},

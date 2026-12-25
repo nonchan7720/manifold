@@ -1,0 +1,105 @@
+# The deployment that docs/kubernetes.md recommends: several replicas, Redis, and a preStop sleep that
+# replaces the drain delay of the gateway. TestKubernetes fills in {{image}}, {{upstream}} (the fake
+# backends, which run in the test) and {{gateway}} (the address of the Service from the outside).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, labels: {app: redis}}
+spec:
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:8.6-alpine
+          readinessProbe: {tcpSocket: {port: 6379}, periodSeconds: 1}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, labels: {app: redis}}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: manifold}
+---
+# Only the ConfigMap "specs" may be read, not "forbidden-specs".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: manifold-spec-reader}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [specs], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: manifold-spec-reader}
+subjects: [{kind: ServiceAccount, name: manifold}]
+roleRef: {kind: Role, name: manifold-spec-reader, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: manifold}
+data:
+  config.yaml: |
+    gateway:
+      port: 8081
+      publicURL: {{gateway}}
+      encryptKey: a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
+      shutdown: {drainDelay: -1s}
+      specRefresh: {interval: 1s}
+    redis: {addrs: ["redis:6379"]}
+    mcpServers:
+      openapi:
+        description: OpenAPI backend
+        spec: configmap://default/specs/openapi.json
+        baseURL: {{upstream}}/api
+      forbidden:
+        description: OpenAPI backend whose spec the gateway may not read
+        spec: configmap://default/forbidden-specs/openapi.json
+        specRefreshInterval: 0s
+        baseURL: {{upstream}}/api
+      http:
+        description: MCP backend
+        transport: http
+        url: {{upstream}}/open
+      explicit:
+        description: MCP backend with an explicit OAuth client
+        transport: http
+        url: {{upstream}}/protected
+        oauth2:
+          clientID: gateway-client
+          clientSecret: gateway-secret
+          authURL: {{upstream}}/authorize
+          tokenURL: {{upstream}}/token
+          scopes: [read, write]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: manifold}
+spec:
+  type: NodePort
+  selector: {app: manifold}
+  ports: [{port: 8081, nodePort: 30081}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: manifold}
+spec:
+  replicas: 3
+  strategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: manifold}}
+  template:
+    metadata: {labels: {app: manifold}}
+    spec:
+      serviceAccountName: manifold
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: manifold
+          image: {{image}}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
+          readinessProbe: {httpGet: {path: /readyz, port: 8081}, periodSeconds: 1}
+          livenessProbe: {httpGet: {path: /healthz, port: 8081}}
+          volumeMounts: [{name: config, mountPath: /home/nonroot/config.yaml, subPath: config.yaml}]
+      volumes: [{name: config, configMap: {name: manifold}}]
