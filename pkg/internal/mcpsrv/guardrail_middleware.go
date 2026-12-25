@@ -377,7 +377,13 @@ func guardrailPostCall(
 			}
 		}
 	}
-	in.files = append(in.files, uploadedFilesFrom(ctx)...)
+	for _, f := range uploadedFilesFrom(ctx) {
+		// 空のファイル（204 の応答など）には、検査する中身が無い。送ると URI だけのファイルに見えて、
+		// 中身を渡されなかったものとして拒否される。
+		if len(f.Data) > 0 {
+			in.files = append(in.files, f)
+		}
+	}
 	if result.StructuredContent != nil {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {

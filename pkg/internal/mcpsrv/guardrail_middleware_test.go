@@ -616,6 +616,13 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			},
 		)
 		srv.AddTool(
+			&mcp.Tool{Name: "empty", InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				content, err := generateContent(ctx, "", nil, false, media)
+				return &mcp.CallToolResult{Content: content}, err
+			},
+		)
+		srv.AddTool(
 			&mcp.Tool{Name: "field", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				_, links, err := rewriteBinaryFields(ctx, []byte(body), []oastomcptool.BinaryField{
@@ -647,6 +654,14 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			require.Empty(t, g.requests[0].Texts, "the link is made by the gateway")
 		})
 	}
+	t.Run("empty", func(t *testing.T) {
+		g := &fakeGuardrail{fn: maskEmail}
+		res, err := newClient(t, g, files).
+			CallTool(t.Context(), &mcp.CallToolParams{Name: "empty"})
+		require.NoError(t, err)
+		require.Equal(t, presigned, res.Content[0].(*mcp.ResourceLink).URI)
+		require.Empty(t, g.requests, "there is nothing to check")
+	})
 	t.Run("intervened", func(t *testing.T) {
 		stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"action":"GUARDRAIL_INTERVENED"}`))
