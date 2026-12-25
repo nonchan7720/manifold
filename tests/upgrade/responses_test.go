@@ -73,6 +73,12 @@ mcpServers:
     description: MCP backend whose authorization server is discovered
     transport: http
     url: {{upstream}}/protected
+agents:
+  agent:
+    description: A2A agent
+    url: {{upstream}}/agent
+    agentCardPath: /.well-known/agent-card.json
+    authValue: {header: Authorization, prefix: "Bearer ", value: agent-token}
 sqlite:
   path: ./responses.db
 `
@@ -83,8 +89,12 @@ type side struct {
 	upstream *fakeUpstream
 }
 
-// normalize は、起動のたびに変わる URL を、決まった名前に置き換える。
+// gatewayVersion は、応答の serverInfo に載るゲートウェイの版。
+var gatewayVersion = regexp.MustCompile(`"version": "v\d+\.\d+\.\d+[^"]*"`)
+
+// normalize は、起動のたびに変わる URL と、リリースのたびに変わる版番号を、決まった名前に置き換える。
 func (s side) normalize(text string) string {
+	text = gatewayVersion.ReplaceAllString(text, `"version": "GATEWAY"`)
 	for name, address := range map[string]string{
 		"gateway.invalid":  strings.TrimPrefix(s.gateway.url, "http://"),
 		"upstream.invalid": strings.TrimPrefix(s.upstream.url, "http://"),
@@ -195,6 +205,12 @@ func TestResponses(t *testing.T) {
 		compareCall("openapi/"+name, call)
 	}
 
+	compareCall("agent/list-tools", mcpCall{server: "agent", method: "tools/list", token: caller})
+	compareCall("agent/call", tool("agent", "translate", map[string]any{
+		"sessionId": "s", "message": "hello", "data": map[string]any{"to": "ja"},
+	}))
+	compareCall("agent/without-session", tool("agent", "translate", map[string]any{"message": "a"}))
+
 	for name, target := range map[string]string{
 		"healthz":            "GET /healthz",
 		"catalog":            "GET /mcp/list",
@@ -211,16 +227,8 @@ func TestResponses(t *testing.T) {
 	}
 }
 
-// TestCheckedFiles は、リリース済みの manifold-guardrail でファイルを検査するとき、通すものと拒否する
-// ものが直前のリリースと同じことを確かめる。manifold-guardrail は本体と別にリリースするので、本体だけを
-// 上げる利用者がいる。
-func TestCheckedFiles(t *testing.T) {
-	old, now := releases(t)
-	guardrailBinary := os.Getenv("MANIFOLD_GUARDRAIL_BIN")
-	if guardrailBinary == "" {
-		t.Skip("run tests/upgrade/run.sh")
-	}
-	const config = `
+// checkedFilesConfig は、応答のファイルをガードレールで検査する設定。
+const checkedFilesConfig = `
 gateway: {port: {{port}}, encryptKey: ` + encryptKey + `}
 mcpServers:
   openapi:
@@ -232,13 +240,23 @@ guardrail:
   url: {{guardrail}}/beta/litellm_basic_guardrail_api
   files: {enabled: true}
 `
+
+// TestCheckedFiles は、リリース済みの manifold-guardrail でファイルを検査するとき、通すものと拒否する
+// ものが直前のリリースと同じことを確かめる。manifold-guardrail は本体と別にリリースするので、本体だけを
+// 上げる利用者がいる。
+func TestCheckedFiles(t *testing.T) {
+	old, now := releases(t)
+	guardrailBinary := os.Getenv("MANIFOLD_GUARDRAIL_BIN")
+	if guardrailBinary == "" {
+		t.Skip("run tests/upgrade/run.sh")
+	}
 	// 保存先の ID と署名付き URL のクエリは、毎回変わる。
 	storedID := regexp.MustCompile(`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
 	signature := regexp.MustCompile(`\?X-Amz-[^"]*`)
 
 	for _, tt := range []struct{ name, config string }{
-		{"without-storage", config},
-		{"with-storage", config + "storage: {type: s3, s3: {bucket: bucket, keyPrefix: files}}\n"},
+		{"without-storage", checkedFilesConfig},
+		{"with-storage", checkedFilesConfig + "storage: {type: s3, s3: {bucket: bucket, keyPrefix: files}}\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			start := func(r release) side {

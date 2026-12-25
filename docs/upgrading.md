@@ -170,7 +170,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **`cacheScope` is now `private` when a backend omits it.** 1.32.x and earlier filled in `public`, which lets caches on the way share a result between callers, although a backend may return a different result to each caller.
 
-- A shared cache that relied on `public` no longer stores these results. If they are the same for every caller, have the backend send `cacheScope: public`; Manifold passes it on, except for results filtered by authz, which are always `private`. The prompt list of an OpenAPI server, which Manifold builds itself, is also always `private`.
+- A shared cache that relied on `public` no longer stores these results. If they are the same for every caller, have the backend send `cacheScope: public`; Manifold passes it on, except for results filtered by authz, which are always `private`. The lists that Manifold builds itself, namely the prompts of an OpenAPI server and the tools of an A2A agent, are also always `private`.
 
 **The guardrail now checks files returned as plain text by their content too, even without `storage`.** In 1.32.x and earlier, even with `guardrail.files.enabled: true`, these were checked only as text: a PDF or similar file returned by an A2A agent, an OpenAPI / Swagger response of a non-text type that the spec does not declare as binary, and a PDF or RTF declared as text. Those formats can encode the text inside them, so it could be missed.
 

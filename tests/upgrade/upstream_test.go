@@ -6,14 +6,19 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // upstreamTokenPrefix は、偽の認可サーバーが発行するアクセストークンの先頭。
@@ -23,9 +28,11 @@ const upstreamTokenPrefix = "upstream-access-"
 const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
 // fakeUpstream は、ゲートウェイの上流をまとめて演じるサーバー。認可サーバー、MCP バックエンド、
-// OpenAPI バックエンドを 1 つの URL で提供し、認可サーバーに届いた要求を記録する。
+// OpenAPI バックエンド、A2A エージェント、LLM を 1 つの URL で提供し、届いた要求を記録する。
 type fakeUpstream struct {
-	url string
+	url     string // ゲートウェイから見た URL
+	local   string // テストから見た URL
+	handler http.Handler
 
 	mu       sync.Mutex
 	issued   int
@@ -33,6 +40,12 @@ type fakeUpstream struct {
 }
 
 func newFakeUpstream(t *testing.T) *fakeUpstream {
+	t.Helper()
+	return newFakeUpstreamAt(t, "127.0.0.1", "127.0.0.1")
+}
+
+// newFakeUpstreamAt は、listenHost で待ち受け、ゲートウェイには publicHost として見せる。
+func newFakeUpstreamAt(t *testing.T, listenHost, publicHost string) *fakeUpstream {
 	t.Helper()
 	u := &fakeUpstream{}
 	mux := http.NewServeMux()
@@ -62,7 +75,12 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 		w.Header().Set("Content-Type", "application/xml")
 		_, _ = io.WriteString(w, "<ListBucketResult></ListBucketResult>")
 	})
-	mux.HandleFunc("POST /text-guardrail", serveTextGuardrail)
+	mux.HandleFunc("POST /text-guardrail", u.serveTextGuardrail)
+
+	mux.HandleFunc("GET /agent/.well-known/agent-card.json", u.serveAgentCard)
+	mux.HandleFunc("POST /agent/messages", serveAgentMessage)
+	mux.HandleFunc("POST /gemini/", serveGemini)
+	mux.HandleFunc("POST /azure/openai/v1/responses", serveAzure)
 
 	mux.HandleFunc("GET /openapi.json", u.serveSpec)
 	for path, body := range map[string]struct{ contentType, data string }{
@@ -83,6 +101,10 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	mux.HandleFunc("GET /api/redirect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/api/items/redirected", http.StatusFound)
 	})
+	mux.HandleFunc("GET /api/slow", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(slowResponse)
+		respondJSON(w, http.StatusOK, map[string]any{"slow": true})
+	})
 	mux.HandleFunc("GET /api/large", func(w http.ResponseWriter, _ *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"data": strings.Repeat("x", 30<<20)})
 	})
@@ -91,11 +113,20 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	})
 	mux.HandleFunc("/api/", echoRequest)
 
-	srv := httptest.NewServer(mux)
+	listener, err := net.Listen("tcp", net.JoinHostPort(listenHost, "0")) //nolint:noctx
+	require.NoError(t, err)
+	srv := &httptest.Server{Listener: listener, Config: &http.Server{Handler: mux}}
+	srv.Start()
 	t.Cleanup(srv.Close)
-	u.url = srv.URL
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	u.url = "http://" + net.JoinHostPort(publicHost, port)
+	u.local = "http://" + net.JoinHostPort("127.0.0.1", port)
+	u.handler = mux
 	return u
 }
+
+// slowResponse は、/api/slow が応答するまでの時間。
+const slowResponse = 7 * time.Second
 
 func (u *fakeUpstream) next() int {
 	u.mu.Lock()
@@ -316,8 +347,11 @@ func backendResult(header http.Header, method string, params map[string]any) map
 }
 
 // serveTextGuardrail は、csv の中身（1,2）を含むテキストだけを拒否するガードレール。
-func serveTextGuardrail(w http.ResponseWriter, r *http.Request) {
+func (u *fakeUpstream) serveTextGuardrail(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
+	u.mu.Lock()
+	u.received = append(u.received, "text-guardrail "+string(body))
+	u.mu.Unlock()
 	if strings.Contains(string(body), "1,2") {
 		respondJSON(w, http.StatusOK, map[string]any{
 			"action": "BLOCKED", "blocked_reason": "denied by the text guardrail",
@@ -325,6 +359,94 @@ func serveTextGuardrail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"action": "NONE"})
+}
+
+// serveAgentCard は、スキルを 1 つ持つ A2A エージェント（v0.3）の Agent Card を返す。
+func (u *fakeUpstream) serveAgentCard(w http.ResponseWriter, _ *http.Request) {
+	respondJSON(w, http.StatusOK, map[string]any{
+		"name": "agent", "description": "an A2A agent", "version": "1", "protocolVersion": "0.3.0",
+		"url": u.url + "/agent/messages", "preferredTransport": "JSONRPC",
+		"capabilities":      map[string]any{},
+		"defaultInputModes": []string{"text/plain"}, "defaultOutputModes": []string{"text/plain"},
+		"skills": []any{
+			map[string]any{
+				"id":          "translate",
+				"name":        "Translate",
+				"description": "translates a text",
+				"tags":        []string{"t"},
+			},
+		},
+	})
+}
+
+// serveAgentMessage は、届いたメッセージの内容と資格情報を答える A2A エージェント。
+func serveAgentMessage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Message struct {
+				ContextID string `json:"contextId"`
+				Parts     []any  `json:"parts"`
+			} `json:"message"`
+		} `json:"params"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	parts, _ := json.Marshal(req.Params.Message.Parts)
+	respondJSON(
+		w,
+		http.StatusOK,
+		map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+			"kind": "message", "role": "agent", "messageId": "answer",
+			"contextId": req.Params.Message.ContextID,
+			"parts": []any{map[string]any{"kind": "text", "text": fmt.Sprintf(
+				"method=%s authorization=%q parts=%s",
+				req.Method,
+				r.Header.Get("Authorization"),
+				parts,
+			)}},
+		}},
+	)
+}
+
+// transcript は、偽の LLM によるファイルの書き起こし。PDF には、serveTextGuardrail が拒否する
+// 文字列があることにする。
+func transcript(r *http.Request) string {
+	body, _ := io.ReadAll(r.Body)
+	if strings.Contains(string(body), "application/pdf") {
+		return "1,2"
+	}
+	return "a harmless picture"
+}
+
+// serveGemini は、Gemini API の generateContent。
+func serveGemini(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Goog-Api-Key") != "gemini-key" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"candidates": []any{map[string]any{
+		"finishReason": "STOP",
+		"content": map[string]any{
+			"role": "model", "parts": []any{map[string]any{"text": transcript(r)}},
+		},
+	}}})
+}
+
+// serveAzure は、Azure OpenAI の Responses API。
+func serveAzure(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Api-Key") != "azure-key" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"status": "completed", "output": []any{
+		map[string]any{"type": "message", "content": []any{
+			map[string]any{"type": "output_text", "text": transcript(r)},
+		}},
+	}})
 }
 
 // echoRequest は、届いた要求の内容をそのまま JSON で返す。
@@ -416,6 +538,7 @@ const backendSpec = `{
       "image/png": {"schema": {"type": "string", "format": "binary"}}}}}}},
     "/csv": {"get": {"operationId": "getCSV", "responses": {"200": {"description": "ok", "content": {
       "text/csv": {"schema": {"type": "string"}}}}}}},
+    "/slow": {"get": {"operationId": "getSlow", "responses": {"200": {"description": "ok"}}}},
     "/bin": {"get": {"operationId": "getBinary", "responses": {"200": {"description": "ok", "content": {
       "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}}},
     "/pdf": {"get": {"operationId": "getPDF", "responses": {"200": {"description": "ok", "content": {

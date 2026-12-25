@@ -9,7 +9,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
 // The defaults are the steps in SKILL.md; tests/upgrade/webmcp.sh overrides them.
 const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extension/dist");
-const USER_DATA_DIR = process.env.E2E_PROFILE ?? path.join(__dirname, "chrome-profile");
+// The directory is deleted on every run, so only its parent can be chosen.
+const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile");
 const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e");
 // Playwright's own Chromium unless set. Branded Chrome ignores --load-extension.
 const BROWSER = process.env.E2E_BROWSER || undefined;

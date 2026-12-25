@@ -178,7 +178,7 @@ make test
 
 ### アップグレードのテスト
 
-`make upgrade` と `make upgrade-webmcp` は、直前のリリースと手元のコードを並べて動かし、アップグレードした利用者が気付く違いのうち、意図した変更の一覧に無いものがあれば失敗します（[`tests/upgrade/`](tests/upgrade/README_ja.md) を参照）。CI ではリリース PR のたびに実行します。
+`make upgrade`・`make upgrade-kubernetes`・`make upgrade-webmcp` は、直前のリリースと手元のコードを並べて動かし、アップグレードした利用者が気付く違いのうち、意図した変更の一覧に無いものがあれば失敗します（[`tests/upgrade/`](tests/upgrade/README_ja.md) を参照）。CI ではリリース PR のたびに実行します。
 
 ### Lint
 

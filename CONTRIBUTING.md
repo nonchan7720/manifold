@@ -49,8 +49,9 @@ make runn
 ### Upgrade tests
 
 ```bash
-make upgrade          # the gateway
-make upgrade-webmcp   # the browser extension with the gateway
+make upgrade              # the gateway, with emulated AWS services and an OpenTelemetry Collector
+make upgrade-kubernetes   # a rolling update and a rollback in a k3d cluster
+make upgrade-webmcp       # the browser extension with the gateway
 ```
 
 These compare the working tree with the latest release: responses, logins, stored data, and the browser extension with the gateway of the other version. CI runs them on every release pull request. An intended difference has to be listed in [`tests/upgrade/known_changes_test.go`](tests/upgrade/known_changes_test.go), so if you change what an existing user sees, run `make upgrade` and add it there. See [`tests/upgrade/README.md`](tests/upgrade/README.md).

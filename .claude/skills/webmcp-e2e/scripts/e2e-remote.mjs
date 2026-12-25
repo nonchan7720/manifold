@@ -10,9 +10,14 @@ import { startJwksServer, signJWT } from "./jwt-helper.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const EXT_DIST = path.join(REPO_ROOT, "tools/extension/dist");
-const USER_DATA_DIR = path.join(__dirname, "chrome-profile-remote");
-const SHOT_DIR = path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
+const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extension/dist");
+// The directory is deleted on every run, so only its parent can be chosen.
+const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile-remote");
+const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
+const BROWSER = process.env.E2E_BROWSER || undefined;
+// ビルド済みのゲートウェイと、その作業ディレクトリ（config.yaml を置いておく）。無ければ go run で起動する。
+const MANIFOLD = process.env.E2E_MANIFOLD;
+const MANIFOLD_DIR = process.env.E2E_MANIFOLD_DIR;
 // Relative to REPO_ROOT (the spawned process's cwd): pkg/config.Load passes
 // this straight to viper.SetConfigName, which resolves it against
 // AddConfigPath(".") — an absolute path here gets misinterpreted as a
@@ -68,10 +73,12 @@ async function stopManifold(child) {
 // see pkg/internal/client/http.go) and JWKS_URL pointed at jwksUrl.
 async function startManifold(jwksUrl) {
   const child = spawn(
-    "go",
-    ["run", ".", "gateway", "--config", CONFIG_PATH],
+    MANIFOLD ?? "go",
+    MANIFOLD
+      ? ["gateway", "--config", "config.yaml"]
+      : ["run", ".", "gateway", "--config", CONFIG_PATH],
     {
-      cwd: REPO_ROOT,
+      cwd: MANIFOLD ? MANIFOLD_DIR : REPO_ROOT,
       env: {
         ...process.env,
         ENCRYPT_KEY: Buffer.alloc(32).toString("base64"),
@@ -199,6 +206,7 @@ async function main() {
 
     context = await chromium.launchPersistentContext(USER_DATA_DIR, {
       headless: false,
+      executablePath: BROWSER,
       // Manifest V3 拡張は headless で正しく動かないため headless: false は必須だが、
       // ウィンドウを画面外に出してフォーカスを奪わないようにする(スクリーンショットは
       // オフスクリーンでも正しく撮れる)。

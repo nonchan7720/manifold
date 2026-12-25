@@ -26,6 +26,8 @@ mkdir -p "$TMP"
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; done
+  # The gateway of the remote mode, when its script did not live to stop it.
+  pkill -f "^$TMP/manifold-" || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -85,7 +87,7 @@ for pair in current/current baseline/current current/baseline; do
   PIDS+=("$gateway_pid")
   wait_http http://localhost:9999/healthz || { tail -20 "$dir/gateway.log"; exit 1; }
 
-  if E2E_EXTENSION="$TMP/extension-$extension" E2E_PROFILE="$dir/profile" E2E_OUTPUT="$dir" \
+  if E2E_EXTENSION="$TMP/extension-$extension" E2E_OUTPUT="$dir" \
     E2E_SKIP_LOGOUT="$skip_logout" "${display[@]}" node "$SCRIPTS/e2e.mjs" >"$dir/e2e.log" 2>&1; then
     echo "    ok"
   else
@@ -94,6 +96,18 @@ for pair in current/current baseline/current current/baseline; do
   fi
   kill "$gateway_pid"
   wait "$gateway_pid" || true
+
+  # The remote mode, which resolves the user from a JWT. The script starts the gateway itself.
+  mkdir -p "$dir/remote/tmp"
+  cp "$WORK/baseline/.claude/skills/webmcp-e2e/config.remote.e2e.yaml" "$dir/remote/config.yaml"
+  if E2E_EXTENSION="$TMP/extension-$extension" E2E_OUTPUT="$dir/remote" \
+    E2E_MANIFOLD="$TMP/manifold-$gateway" E2E_MANIFOLD_DIR="$dir/remote" \
+    "${display[@]}" node "$SCRIPTS/e2e-remote.mjs" >"$dir/remote/e2e.log" 2>&1; then
+    echo "    ok (remote mode)"
+  else
+    failed+=("$name/remote")
+    tail -20 "$dir/remote/e2e.log"
+  fi
 done
 
 if [ ${#failed[@]} -gt 0 ]; then

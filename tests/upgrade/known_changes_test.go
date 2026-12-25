@@ -44,6 +44,11 @@ var knownChanges = map[string][]knownChange{
 			expect: replaceAll(`"cacheScope": "public"`, `"cacheScope": "private"`),
 		},
 		{
+			check:  `responses/agent/list-tools`,
+			reason: "A2A エージェントのツールの一覧は、共有キャッシュに残さない",
+			expect: replaceAll(`"cacheScope": "public"`, `"cacheScope": "private"`),
+		},
+		{
 			check:  `responses/openapi/image`,
 			reason: "画像が二重の base64 になっていたのを直した",
 			expect: decodeImageData,
