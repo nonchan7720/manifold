@@ -1,4 +1,4 @@
-.PHONY: test lint test-guardrails lint-guardrails serve runn upgrade upgrade-webmcp proto proto-lint proto-breaking
+.PHONY: test lint test-guardrails lint-guardrails serve runn upgrade upgrade-kubernetes upgrade-webmcp proto proto-lint proto-breaking
 
 test: ## Run all tests with coverage
 	setup-envtest use 1.36.2 -p path > /dev/null
@@ -19,8 +19,11 @@ lint-guardrails: ## Run golangci-lint on the guardrails module
 runn: ## Run the runn end-to-end suite (needs docker and runn)
 	tests/runn/run.sh
 
-upgrade: ## Compare the working tree with the latest release (needs the git tags)
+upgrade: ## Compare the working tree with the latest release (needs the git tags, and docker for some checks)
 	tests/upgrade/run.sh
+
+upgrade-kubernetes: ## Roll the latest release over to the working tree and back in a k3d cluster (needs docker, k3d and kubectl)
+	tests/upgrade/kubernetes.sh
 
 upgrade-webmcp: ## Run the browser extension and the gateway of the latest release and the working tree together
 	tests/upgrade/webmcp.sh

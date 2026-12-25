@@ -19,6 +19,7 @@ latest_release() { # tag prefix, package in the manifest
 }
 BASELINE="${BASELINE:-$(latest_release '' .)}"
 GUARDRAILS="${GUARDRAILS:-$(latest_release guardrails/ guardrails)}"
+[ -n "$BASELINE" ] && [ -n "$GUARDRAILS" ] || exit 1
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

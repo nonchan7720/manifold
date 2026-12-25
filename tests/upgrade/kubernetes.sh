@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Rolls the official image of the latest release over to the one built from the working tree in a
+# throwaway Kubernetes cluster (k3d), and back, while clients keep using the gateway (TestKubernetes).
+#
+#   tests/upgrade/kubernetes.sh
+#
+# BASELINE=<tag> chooses the release. MANIFOLD_IMAGE=<image> is used instead of building ./Dockerfile.
+# Arguments are passed to `go test`. Needs go, git (with tags), docker, k3d and kubectl.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CLUSTER="manifold-upgrade-$$"
+K3S_IMAGE="rancher/k3s:v1.36.2-k3s1@sha256:6a47cea22c4b834d4ba72c89d291696b79ebe406251f90b446e4dff03513dd87"
+# Loaded from docker, so that the cluster does not need to reach a registry. The first two are what
+# this version of k3s runs.
+IMAGES=(
+  rancher/mirrored-pause:3.6@sha256:74c4244427b7312c5b901fe0f67cbc53683d06f4f24c6faee65d4182bf0fa893
+  rancher/mirrored-coredns-coredns:1.14.4@sha256:3e98f280fd601b37411c5fb7075fd9f337833c480f1644970b727ae0af067782
+  redis:8.6-alpine@sha256:5624857f9a20b7d187dcf8d14b2aa7a5e4bf853ffb8658ceb83b6dfa74d6ab22
+)
+
+. "$ROOT/tests/upgrade/baseline.sh"
+cleanup() {
+  k3d cluster delete "$CLUSTER" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+echo "==> preparing the images of $BASELINE and the working tree"
+docker pull --quiet "ghcr.io/nonchan7720/manifold:$BASELINE"
+docker tag "ghcr.io/nonchan7720/manifold:$BASELINE" manifold:baseline
+if [ -n "${MANIFOLD_IMAGE:-}" ]; then
+  docker tag "$MANIFOLD_IMAGE" manifold:current
+else
+  docker build --quiet --tag manifold:current "$ROOT"
+fi
+names=(manifold:baseline manifold:current)
+for image in "${IMAGES[@]}"; do
+  docker pull --quiet "$image"
+  docker tag "$image" "${image%@*}"
+  names+=("${image%@*}")
+done
+
+echo "==> starting a cluster"
+options=(--k3s-arg "--disable=traefik,metrics-server,local-storage@server:0")
+# The kubelet stops scheduling when the disk is 85-90% full, however much space that leaves.
+options+=(--k3s-arg "--kubelet-arg=eviction-hard=imagefs.available<1%,nodefs.available<1%@server:0")
+# The kubelet refuses to run on cgroup v1 unless told otherwise.
+[ "$(docker info --format '{{.CgroupVersion}}')" = 1 ] \
+  && options+=(--k3s-arg "--kubelet-arg=fail-cgroupv1=false@server:0")
+k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --no-lb --wait --timeout 120s \
+  --port "127.0.0.1:0:30081@server:0:direct" --kubeconfig-update-default=false "${options[@]}"
+# Docker keeps the index of a multi-platform image but only one of the platforms, and the import fails on
+# the missing ones.
+docker save --platform "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+  --output "$WORK/images.tar" "${names[@]}"
+k3d image import --cluster "$CLUSTER" "$WORK/images.tar"
+export KUBECONFIG="$WORK/kubeconfig"
+k3d kubeconfig get "$CLUSTER" >"$KUBECONFIG"
+kubectl --namespace kube-system rollout status deployment/coredns --timeout 120s
+address="$(docker port "k3d-$CLUSTER-server-0" 30081)"
+
+echo "==> rolling over and back"
+cd "$ROOT"
+MANIFOLD_KUBERNETES_URL="http://$address" MANIFOLD_BASELINE_VERSION="$BASELINE" \
+  go test -count=1 -timeout 10m -run '^TestKubernetes$' "$@" ./tests/upgrade

@@ -21,8 +21,11 @@ description: リリース PR（release-please の「chore(main): release …」�
 
 ```bash
 tests/upgrade/run.sh -v     # ゲートウェイ。意図した変更は "changed on purpose" と出る
+tests/upgrade/kubernetes.sh -v   # k3d のクラスタでのローリングアップデートとロールバック
 tests/upgrade/webmcp.sh     # ブラウザ拡張
 ```
+
+`docker` が無いと、AWS のエミュレーターや Collector を使うテストは飛ばされる。結果に SKIP が無いかを見る。
 
 クラウド環境では、`webmcp.sh` に `E2E_BROWSER=/opt/pw-browsers/chromium` を付ける。
 
@@ -51,13 +54,12 @@ export KUBEBUILDER_ASSETS=$(setup-envtest use 1.36.2 -p path)
 
 届いた指摘は、コードを読むか再現して確かめる。本物のデグレなら、**先に `tests/upgrade` に失敗するテストを足してから**直す。
 
-E2E が使わない組み合わせは見落としやすい。次のものは毎回、差分に関係するかを見る。
+E2E は AWS をエミュレーターで、Gemini・Azure・A2A エージェントを偽物で動かす。次のものは確かめられないので、毎回、差分に関係するかを見る。
 
-- 実際の S3・Bedrock・Gemini・Azure・OPA、OTLP の送出
-- Kubernetes バックエンドと `configmap://` の spec
-- A2A
-- remote モードの WebMCP（`.claude/skills/webmcp-e2e` の `e2e-remote.mjs`）
-- プロキシ経由の通信（`HTTPS_PROXY`）
+- 本物の AWS・Gemini・Azure に特有の動作（認証情報の取得、上限、エラー、実際のモデルの出力）
+- Vertex AI
+- OPA による認可は `tests/runn` で確かめている。直前のリリースとは比べていない
+- `kubernetes.sh` の構成に無いもの（Ingress、オートスケール、サイドカー）
 
 ## 5. 報告
 

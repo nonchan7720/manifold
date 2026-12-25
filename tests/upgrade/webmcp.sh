@@ -94,6 +94,18 @@ for pair in current/current baseline/current current/baseline; do
   fi
   kill "$gateway_pid"
   wait "$gateway_pid" || true
+
+  # The remote mode, which resolves the user from a JWT. The script starts the gateway itself.
+  mkdir -p "$dir/remote/tmp"
+  cp "$WORK/baseline/.claude/skills/webmcp-e2e/config.remote.e2e.yaml" "$dir/remote/config.yaml"
+  if E2E_EXTENSION="$TMP/extension-$extension" E2E_PROFILE="$dir/remote/profile" E2E_OUTPUT="$dir/remote" \
+    E2E_MANIFOLD="$TMP/manifold-$gateway" E2E_MANIFOLD_DIR="$dir/remote" \
+    "${display[@]}" node "$SCRIPTS/e2e-remote.mjs" >"$dir/remote/e2e.log" 2>&1; then
+    echo "    ok (remote mode)"
+  else
+    failed+=("$name/remote")
+    tail -20 "$dir/remote/e2e.log"
+  fi
 done
 
 if [ ${#failed[@]} -gt 0 ]; then

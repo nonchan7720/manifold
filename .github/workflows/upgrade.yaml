@@ -32,6 +32,21 @@ jobs:
       - name: Compare with the latest release
         run: tests/upgrade/run.sh -v
 
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags of the latest release
+          persist-credentials: false
+      - name: Set up tools
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: "go k3d kubectl"
+      - name: Roll the latest release over to this version and back in a cluster
+        run: tests/upgrade/kubernetes.sh -v
+
   webmcp:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,6 +66,6 @@ jobs:
       - name: Show logs
         if: failure()
         run: |
-          for f in tests/upgrade/tmp/webmcp/*.log tests/upgrade/tmp/webmcp/*/*.log; do
+          for f in tests/upgrade/tmp/webmcp/*.log tests/upgrade/tmp/webmcp/*/*.log tests/upgrade/tmp/webmcp/*/remote/*.log; do
             echo "::group::$f"; cat "$f" 2>/dev/null || true; echo "::endgroup::"
           done

@@ -178,7 +178,7 @@ make test
 
 ### Upgrade tests
 
-`make upgrade` and `make upgrade-webmcp` run the latest release and the working tree side by side, and fail when someone who upgrades would notice a difference that is not listed as intended (see [`tests/upgrade/`](tests/upgrade/README.md)). CI runs them on every release pull request.
+`make upgrade`, `make upgrade-kubernetes` and `make upgrade-webmcp` run the latest release and the working tree side by side, and fail when someone who upgrades would notice a difference that is not listed as intended (see [`tests/upgrade/`](tests/upgrade/README.md)). CI runs them on every release pull request.
 
 ### Lint
 

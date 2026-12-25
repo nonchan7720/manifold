@@ -5,6 +5,7 @@ package upgrade
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -185,8 +186,18 @@ func indentJSON(s string) string {
 // send は要求を送る。リダイレクトは追わない。
 func send(t *testing.T, method, url string, header http.Header, body string) reply {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	r, err := trySend(t.Context(), method, url, header, body)
 	require.NoError(t, err)
+	return r
+}
+
+func trySend(
+	ctx context.Context, method, url string, header http.Header, body string,
+) (reply, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		return reply{}, err
+	}
 	if header != nil {
 		req.Header = header
 	}
@@ -197,11 +208,15 @@ func send(t *testing.T, method, url string, header http.Header, body string) rep
 		},
 	}
 	resp, err := client.Do(req)
-	require.NoError(t, err)
+	if err != nil {
+		return reply{}, err
+	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	return reply{resp.StatusCode, resp.Header, string(data)}
+	if err != nil {
+		return reply{}, err
+	}
+	return reply{resp.StatusCode, resp.Header, string(data)}, nil
 }
 
 // mcpCall は、MCP の 1 回の呼び出し。
@@ -211,12 +226,20 @@ type mcpCall struct {
 	params   map[string]any
 	token    string // 空なら Authorization を送らない
 	protocol string // 空なら 2025-06-18
+	// newConnection は、要求ごとに接続し直す。
+	newConnection bool
 }
 
 // callMCP は initialize から始めて call を送り、その応答（initialize が失敗したら、その応答）を返す。
 // SDK のクライアントは応答を解釈して違いを隠すので、使わない。
 func callMCP(t *testing.T, g *gatewayProcess, call mcpCall) reply {
 	t.Helper()
+	r, err := tryCallMCP(t.Context(), g, call)
+	require.NoError(t, err)
+	return r
+}
+
+func tryCallMCP(ctx context.Context, g *gatewayProcess, call mcpCall) (reply, error) {
 	protocol := call.protocol
 	if protocol == "" {
 		protocol = "2025-06-18"
@@ -229,29 +252,40 @@ func callMCP(t *testing.T, g *gatewayProcess, call mcpCall) reply {
 	if call.token != "" {
 		header.Set("Authorization", "Bearer "+call.token)
 	}
-	post := func(message map[string]any) reply {
+	if call.newConnection {
+		header.Set("Connection", "close")
+	}
+	post := func(message map[string]any) (reply, error) {
 		message["jsonrpc"] = "2.0"
 		body, err := json.Marshal(message)
-		require.NoError(t, err)
-		r := send(t, http.MethodPost, g.url+"/mcp/"+call.server, header.Clone(), string(body))
+		if err != nil {
+			return reply{}, err
+		}
+		r, err := trySend(
+			ctx, http.MethodPost, g.url+"/mcp/"+call.server, header.Clone(), string(body),
+		)
 		if strings.HasPrefix(r.header.Get("Content-Type"), "text/event-stream") {
 			r.body = responseEvent(r.body)
 		}
-		return r
+		return r, err
 	}
 
-	initialized := post(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
-		"protocolVersion": protocol,
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "upgrade-test", "version": "1"},
-	}})
-	if initialized.status != http.StatusOK || call.method == "initialize" {
-		return initialized
+	initialized, err := post(
+		map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
+			"protocolVersion": protocol,
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "upgrade-test", "version": "1"},
+		}},
+	)
+	if err != nil || initialized.status != http.StatusOK || call.method == "initialize" {
+		return initialized, err
 	}
 	if session := initialized.header.Get("Mcp-Session-Id"); session != "" {
 		header.Set("Mcp-Session-Id", session)
 	}
-	post(map[string]any{"method": "notifications/initialized"})
+	if r, err := post(map[string]any{"method": "notifications/initialized"}); err != nil {
+		return r, err
+	}
 	params := call.params
 	if params == nil {
 		params = map[string]any{}

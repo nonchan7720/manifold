@@ -216,6 +216,8 @@ type oauthLogin struct {
 	server, clientID, verifier string
 	callbackTarget, code       string
 	accessToken, refreshToken  string
+	// upstream は、ゲートウェイから見た認可サーバーの URL に、テストからは接続できないときに指定する。
+	upstream *fakeUpstream
 }
 
 const clientRedirectURI = "http://127.0.0.1:7777/callback"
@@ -252,7 +254,11 @@ func (l *oauthLogin) start(t *testing.T, g *gatewayProcess) string {
 	if answer.status != http.StatusFound {
 		return okOrStatus(answer, http.StatusFound)
 	}
-	authorized := send(t, http.MethodGet, answer.header.Get("Location"), nil, "")
+	location := answer.header.Get("Location")
+	if l.upstream != nil {
+		location = strings.Replace(location, l.upstream.url, l.upstream.local, 1)
+	}
+	authorized := send(t, http.MethodGet, location, nil, "")
 	callback, err := url.Parse(authorized.header.Get("Location"))
 	require.NoError(t, err)
 	l.callbackTarget = callback.RequestURI()
