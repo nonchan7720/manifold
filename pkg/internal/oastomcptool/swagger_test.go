@@ -1914,3 +1914,8 @@ func TestCreateToolFunctionSwagger_BinaryResponseIsRaw(t *testing.T) {
 	require.Equal(t, "application/json", upstreamErr.ContentType)
 	require.JSONEq(t, `{"error":"not found"}`, string(upstreamErr.Body))
 }
+
+func TestGetBaseUrlFromSwagger_BasePathWithoutLeadingSlash_KeepsHost(t *testing.T) {
+	spec := &openapi2.T{Host: "api.example.com", BasePath: "v1"}
+	require.Equal(t, "https://api.example.com/v1", GetBaseUrlFromSwagger(t.Context(), spec, ""))
+}

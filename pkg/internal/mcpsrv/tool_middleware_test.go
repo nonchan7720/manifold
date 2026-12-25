@@ -298,6 +298,36 @@ func TestAuditMiddleware(t *testing.T) {
 	require.Contains(t, lines[2]["error"], "unknown tool")
 }
 
+func TestAuditMiddleware_RecordsResourceReads(t *testing.T) {
+	const uri = "https://files.example.com/a?token=SECRET&page=2"
+	var buf bytes.Buffer
+	logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+	srv := newToolTestServer(t, nil, "getpet")
+	srv.AddResource(&mcp.Resource{URI: uri, Name: "a"}, func(
+		context.Context, *mcp.ReadResourceRequest,
+	) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{{URI: uri, Text: "x"}},
+		}, nil
+	})
+	srv.AddReceivingMiddleware(newAuditMiddleware("files", "files", logger))
+	cs := connectTestClient(t, t.Context(), srv)
+
+	_, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	require.NoError(t, err)
+	_, err = cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri + "&missing=1"})
+	require.Error(t, err)
+
+	lines := decodeAuditLines(t, &buf)
+	require.Len(t, lines, 2)
+	require.Equal(t, "resource_read", lines[0]["event"])
+	require.Equal(t, "https://files.example.com/a?REDACTED", lines[0]["resource"])
+	require.NotContains(t, lines[0], "tool")
+	require.Equal(t, AuditOutcomeSuccess, lines[0]["outcome"])
+	require.Equal(t, AuditOutcomeError, lines[1]["outcome"])
+	require.NotContains(t, buf.String(), "SECRET")
+}
+
 func TestAuditMiddleware_RecordsDenial(t *testing.T) {
 	var buf bytes.Buffer
 	logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, false)

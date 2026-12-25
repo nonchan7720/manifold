@@ -17,10 +17,22 @@ func expandEnv(key, value string) (string, error) {
 	if err == nil {
 		return expanded, nil
 	}
-	if missing, ok := errors.AsType[*template.MissingRequiredError](err); ok {
-		return "", fmt.Errorf("%s: %w", key, *missing)
+	// 1 つの値に誤りが複数あると、まとめて返る。直して起動し直すのを繰り返さなくて済むよう、すべて示す。
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
 	}
-	return "", fmt.Errorf(
-		"%s: malformed ${VAR} reference in the value (write $$ for a literal $)", key,
-	)
+	var reasons []error
+	malformed := false
+	for _, err := range errs {
+		if missing, ok := errors.AsType[*template.MissingRequiredError](err); ok {
+			reasons = append(reasons, fmt.Errorf("%s: %w", key, *missing))
+		} else if !malformed {
+			malformed = true
+			reasons = append(reasons, fmt.Errorf(
+				"%s: malformed ${VAR} reference in the value (write $$ for a literal $)", key,
+			))
+		}
+	}
+	return "", errors.Join(reasons...)
 }

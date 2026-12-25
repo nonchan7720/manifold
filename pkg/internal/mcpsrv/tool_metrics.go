@@ -52,8 +52,37 @@ const unknownToolLabel = "unknown"
 // tools/call できるため、生の名前をそのまま属性にするとカーディナリティが
 // 呼び出し側次第で増えてしまう。tools/list の結果に載った名前（＝公開中のツール）
 // と、成功した呼び出しの名前だけを覚え、それ以外は unknownToolLabel に集約する。
+// WebMCP のツール名は Web ページが決めるので、覚える数にも上限（maxKnownTools）を置く。
 type knownTools struct {
-	names sync.Map // map[string]struct{}
+	mu    sync.RWMutex
+	names map[string]struct{}
+}
+
+// maxKnownTools は knownTools が 1 サーバーあたりに覚える名前の上限。
+const maxKnownTools = 10000
+
+// learn は name を覚え、覚えている名前かを返す（上限に達していれば、新しい名前は覚えない）。
+func (k *knownTools) learn(name string) bool {
+	if k.has(name) {
+		return true
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.names) >= maxKnownTools {
+		return false
+	}
+	if k.names == nil {
+		k.names = make(map[string]struct{})
+	}
+	k.names[name] = struct{}{}
+	return true
+}
+
+func (k *knownTools) has(name string) bool {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	_, ok := k.names[name]
+	return ok
 }
 
 func (k *knownTools) learnList(res mcp.Result) {
@@ -63,17 +92,13 @@ func (k *knownTools) learnList(res mcp.Result) {
 	}
 	for _, t := range list.Tools {
 		if t != nil {
-			k.names.Store(t.Name, struct{}{})
+			k.learn(t.Name)
 		}
 	}
 }
 
 func (k *knownTools) label(name string, succeeded bool) string {
-	if succeeded {
-		k.names.Store(name, struct{}{})
-		return name
-	}
-	if _, ok := k.names.Load(name); ok {
+	if (succeeded && k.learn(name)) || k.has(name) {
 		return name
 	}
 	return unknownToolLabel

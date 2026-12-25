@@ -461,6 +461,86 @@ func TestGuardrailPostCall_ResourceLink(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
+// 保存先が無いときの PDF などは、結果に base64 かファイルの生の文字列としてだけ現れる。それでも
+// files が有効なら、ファイルとしてガードレールで検査する。
+func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T) {
+	files := map[string]guardrail.File{
+		"pdf":       {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n\xff\xfe")},
+		"ascii pdf": {MIMEType: "application/pdf", Data: []byte("%PDF-1.7\n<68656c6c6f>")},
+		"empty":     {MIMEType: "application/pdf"},
+		"text":      {MIMEType: "text/plain", Data: []byte("plain")},
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+	for name, file := range files {
+		srv.AddTool(
+			&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				content, err := generateContent(
+					ctx, file.MIMEType, file.Data, storage.NewNoopUploader(),
+				)
+				return &mcp.CallToolResult{Content: content}, err
+			},
+		)
+	}
+	g := &fakeGuardrail{fn: maskEmail}
+	srv.AddReceivingMiddleware(NewGuardrailMiddleware("svc", "svc", g, GuardrailOptions{
+		PostCall: true, Files: true, MaxFileBytes: 1024,
+	}))
+	cs := connectTestClient(t, t.Context(), srv)
+
+	// テキストの種類は texts で検査するので、二重には送らない。
+	for name, want := range map[string][]guardrail.File{
+		"pdf":       {files["pdf"]},
+		"ascii pdf": {files["ascii pdf"]},
+		"empty":     nil,
+		"text":      nil,
+	} {
+		g.requests = nil
+		_, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name})
+		require.NoError(t, err)
+		var got []guardrail.File
+		for _, req := range g.requests {
+			got = append(got, req.Files...)
+		}
+		require.Equal(t, want, got, name)
+	}
+}
+
+// 説明の中に URI が書かれていても、署名などをガードレールへ送らず、呼び出し元には元のまま返す。
+func TestGuardrailPostCall_ResourceLinkURIInDescription(t *testing.T) {
+	const uri = "https://s3.example/k?X-Amz-Signature=secret"
+	for _, tt := range []struct{ name, uri, description, sent, want string }{
+		{
+			"rewritten", uri, "Get " + uri + " (a@example.com)",
+			"Get https://s3.example/REDACTED (a@example.com)", "Get " + uri + " ([EMAIL])",
+		},
+		{
+			"not rewritten", uri, uri + " or https://s3.example/REDACTED",
+			"https://s3.example/REDACTED or https://s3.example/REDACTED",
+			uri + " or https://s3.example/REDACTED",
+		},
+		// ホストの無い URI で、説明の一部を検査から隠せないようにする。
+		{"not a URL", "e", "secret", "secret", "secret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &fakeGuardrail{fn: maskEmail}
+			got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+				GuardrailOptions{PostCall: true}, &mcp.CallToolResult{Content: []mcp.Content{
+					&mcp.ResourceLink{
+						URI:         tt.uri,
+						Name:        "a@example.com",
+						Description: tt.description,
+					},
+				}})
+			require.NoError(t, err)
+			require.Equal(t, []string{"a@example.com", tt.sent}, g.requests[0].Texts)
+			link := got.(*mcp.CallToolResult).Content[0].(*mcp.ResourceLink)
+			require.Equal(t, "[EMAIL]", link.Name)
+			require.Equal(t, tt.want, link.Description)
+		})
+	}
+}
+
 // storage が無いとき、文書は base64 のテキストで返る。中身はファイルとして検査し、同じ中身の
 // base64 はテキストとして送らない（ガードレールが受け付ける大きさを超えやすくなる）。
 // base64 にしないで返した応答は、これまでどおりテキストとして検査する。
@@ -550,6 +630,13 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			},
 		)
 		srv.AddTool(
+			&mcp.Tool{Name: "empty", InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				content, err := generateContent(ctx, "", nil, media)
+				return &mcp.CallToolResult{Content: content}, err
+			},
+		)
+		srv.AddTool(
 			&mcp.Tool{Name: "field", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				_, links, err := rewriteBinaryFields(ctx, []byte(body), []oastomcptool.BinaryField{
@@ -581,6 +668,14 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 			require.Empty(t, g.requests[0].Texts, "the link is made by the gateway")
 		})
 	}
+	t.Run("empty", func(t *testing.T) {
+		g := &fakeGuardrail{fn: maskEmail}
+		res, err := newClient(t, g, files).
+			CallTool(t.Context(), &mcp.CallToolParams{Name: "empty"})
+		require.NoError(t, err)
+		require.Equal(t, presigned, res.Content[0].(*mcp.ResourceLink).URI)
+		require.Empty(t, g.requests, "there is nothing to check")
+	})
 	t.Run("intervened", func(t *testing.T) {
 		stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"action":"GUARDRAIL_INTERVENED"}`))

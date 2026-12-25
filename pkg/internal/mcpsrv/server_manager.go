@@ -1,9 +1,9 @@
 package mcpsrv
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,7 +21,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
-	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -167,7 +166,17 @@ func warnUnpinnedCredentialDestination(
 	}
 	slog.WarnContext(ctx, "baseURL is not set: the spec, fetched from another host, decides "+
 		"where the configured credentials are sent; set mcpServers.<name>.baseURL to pin it",
-		slog.String("server", name), slog.String("base-url", util.RedactURL(baseURL)))
+		slog.String("server", name), slog.String("base-url", originOf(baseURL)))
+}
+
+// originOf は、rawURL のスキームとホストだけを返す。spec から導いた URL のパスは、設定の URL と違って
+// ログの出口で伏せられない。
+func originOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // errBaseURLUnresolved reports a catalog whose tools have no absolute base
@@ -206,12 +215,6 @@ func (s *MCPServer) Init(ctx context.Context) (rErr error) {
 			continue
 		}
 
-		warnAuthValueProblem(ctx, name, server.AuthValue)
-		for agentName, agent := range server.Agents {
-			if agent != nil {
-				warnAuthValueProblem(ctx, name+"/agents/"+agentName, agent.AuthValue)
-			}
-		}
 		srvOpts := &mcp.ServerOptions{}
 		passthrough := server.IsMCPBackend() || server.IsA2ABackend()
 		switch {
@@ -678,16 +681,7 @@ func generateContent(
 		if contentType != declaredType {
 			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
 		}
-		if encodesText(data) {
-			recordUploadedFile(ctx, func() guardrail.File {
-				return guardrail.File{MIMEType: contentType, Data: data}
-			})
-		}
-		return []mcp.Content{
-			&mcp.TextContent{
-				Text: string(data),
-			},
-		}, nil
+		return []mcp.Content{plainTextContent(ctx, fileType, data)}, nil
 	case strings.HasPrefix(baseType, "image/"):
 		if !isEnabled {
 			return []mcp.Content{&mcp.ImageContent{Data: data, MIMEType: contentType}}, nil
@@ -718,35 +712,53 @@ func generateContent(
 	}
 }
 
-// binaryTextContent は、画像でも音声でもないボディを text の content にする。UTF-8 として読め
-// ないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
-//
-// テキストとして検査しても中身が分からないものは、ファイルとして記録する。base64 にしたものと、
-// UTF-8 として読めても種類がテキストでないもの（ASCII だけの PDF など）。
+// binaryTextContent は、申告がテキスト・画像・音声のどれでもないボディを text の content にする。
+// UTF-8 として読めないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
+// base64 のテキストは中身を検査できないので、ファイルとして記録する。
 func binaryTextContent(ctx context.Context, fileType string, data []byte) mcp.Content {
-	file := func() guardrail.File { return guardrail.File{MIMEType: fileType, Data: data} }
-	if !utf8.Valid(data) {
-		text := base64.URLEncoding.EncodeToString(data)
-		recordEncodedFile(ctx, text, file)
-		return &mcp.TextContent{Text: text}
+	if utf8.Valid(data) {
+		return plainTextContent(ctx, fileType, data)
 	}
-	if encodesText(data) || !strings.HasPrefix(http.DetectContentType(data), "text/") {
-		recordUploadedFile(ctx, file)
+	text := base64.URLEncoding.EncodeToString(data)
+	recordEncodedFile(ctx, text, func() guardrail.File {
+		return guardrail.File{MIMEType: fileType, Data: data}
+	})
+	return &mcp.TextContent{Text: text}
+}
+
+// plainTextContent は、data をそのまま text の content にする。テキストとして検査しても中の文章が
+// 分からないもの（ASCII だけの PDF など）は、ファイルとしても記録する。
+func plainTextContent(ctx context.Context, fileType string, data []byte) mcp.Content {
+	baseType, _, _ := strings.Cut(fileType, ";")
+	if len(data) > 0 && !isPlainText(strings.TrimSpace(baseType), data) {
+		recordUploadedFile(ctx, func() guardrail.File {
+			return guardrail.File{MIMEType: fileType, Data: data}
+		})
 	}
 	return &mcp.TextContent{Text: string(data)}
 }
 
-// encodesText は、data が、テキストとして読めても中の文章を符号化できる形式（RTF と PDF）かを返す。
-// 種類の申告や判定（RTF は text/rtf になる）ではテキストと区別できないので、中身で決める。
-func encodesText(data []byte) bool {
-	return guardrail.IsRTF(data) || bytes.HasPrefix(data, []byte("%PDF-"))
+// lineTextTypes は、IsTextContentType には含まれないが、中身がそのまま読めるテキストの種類。
+var lineTextTypes = []string{
+	"application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonl",
+	"application/jsonlines", "application/x-jsonlines", "application/csv",
+	"application/toml", "application/sql", "application/graphql",
+	"application/javascript", "application/x-javascript", "application/x-sh",
 }
 
-// warnAuthValueProblem は、認証に使えない authValue を警告する。警告が無いと、バックエンドの 401 や
-// リクエストの組み立ての失敗としてしか現れず、設定の誤りだと分からない。
-func warnAuthValueProblem(ctx context.Context, server string, auth *config.AuthValue) {
-	if problem := auth.Problem(); problem != "" {
-		slog.WarnContext(ctx, "authValue cannot authenticate to the backend",
-			slog.String("server", server), slog.String("problem", problem))
+// isPlainText は、data をテキストとして検査すれば、中の文章が分かるかを返す。baseType は、パラメータを
+// 除いた種類。
+//
+// ASCII だけの PDF や RTF は、テキストとして読めても、中の文章を符号化できる。RTF は text/rtf とも
+// 申告されるので、種類だけでは決めない。フォーム（application/x-www-form-urlencoded）や JWT も
+// 中の文章を符号化できるので、テキストには含めない。JSON は、profile の URI が種類になっていることがある
+// （wrapsJSONArray を参照）ので、中身でも判定する。
+func isPlainText(baseType string, data []byte) bool {
+	if guardrail.IsRTF(data) || guardrail.IsPDF(data) {
+		return false
 	}
+	baseType = strings.ToLower(baseType)
+	return oastomcptool.IsTextContentType(baseType) ||
+		strings.HasSuffix(baseType, "+yaml") ||
+		slices.Contains(lineTextTypes, baseType) || json.Valid(data)
 }

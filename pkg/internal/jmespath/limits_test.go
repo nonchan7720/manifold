@@ -312,6 +312,7 @@ func TestEstimateMemory_IsAnUpperBound(t *testing.T) {
 		"empty objects": "[" + strings.Repeat("{},", n) + "0]",
 		"small objects": "[" + strings.Repeat(`{"a":0},`, n) + "0]",
 		"nested arrays": strings.Repeat("[", 1000) + strings.Repeat("]", 1000),
+		"invalid UTF-8": `["` + strings.Repeat("\xff", 4<<20) + `"]`,
 		"spaces":        `{ "a" : [ 1 , 2 ] , "b" : { "c" : null } }`,
 	}
 	var keys strings.Builder
@@ -330,10 +331,15 @@ func TestEstimateMemory_IsAnUpperBound(t *testing.T) {
 			runtime.ReadMemStats(&after)
 
 			require.LessOrEqual(t, d.nodes, maxNodes([]byte(doc)))
-			// 読み込んだ木の大きさ。小さいドキュメントでは計測の誤差のほうが大きい。
+			// 読み込んだ木の大きさ。小さいドキュメントでは計測の誤差のほうが大きい。ランタイム自身の
+			// 割り当ても混ざるので、その分の余裕を持たせる。
+			const noise = 64 << 10
 			if len(doc) > 100_000 && after.HeapAlloc > before.HeapAlloc {
-				require.LessOrEqual(t,
-					after.HeapAlloc-before.HeapAlloc, uint64(EstimateDecodeMemory([]byte(doc))))
+				require.LessOrEqual(
+					t,
+					after.HeapAlloc-before.HeapAlloc,
+					uint64(EstimateDecodeMemory([]byte(doc))+noise),
+				)
 			}
 			require.GreaterOrEqual(t, EstimateMemory([]byte(doc)),
 				EstimateDecodeMemory([]byte(doc))+evaluationMemory(d.size, d.nodes))

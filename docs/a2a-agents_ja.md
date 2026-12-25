@@ -25,6 +25,7 @@ agents:
 ### Agent Card とスキル
 
 - Manifold は `url`（と `agentCardPath`。既定 `/.well-known/agent-card.json`）から **Agent Card**（v0.3・v1.0 の両形式）を取得し、メッセージは Card に書かれたエンドポイントへ送ります。`url` 自体をメッセージの送信先には使いません。Card は起動時に取得を試み（失敗しても警告ログのみ）、必要なら最初のリクエストで取り直し、以降はプロセスが終了するまでキャッシュします。
+- `url` が `https://` で、Card に使える `https://` のエンドポイントが無い（`http://` だけか、`https://` のものが対応していない種類やバージョン）場合、メッセージは送りますが、`headers`・`authValue`・呼び出し元のトークンは付けず、警告ログを出します（資格情報を平文で流さないため）。使える `https://` のエンドポイントもあれば、そちらを使います。TLS を終端するプロキシの後ろのエージェントは、Card に外向きの `https://` の URL を書いてください。平文でよい場合は、`url` を `http://` にします。
 - 公開対象の **スキル**（`skills` を設定しない限り Card の全スキル）が 1 つずつ MCP ツールになり、ツール名はスキル ID です。ツールの description は `description`（呼び出し元エージェントへの指示文）の後に、Card のスキル名・説明・タグ・例が続きます。スキル名はツールの `title` にもなります。`/mcp/list?tools=true` はスキルの一覧を返し、各スキルの `summary` はスキルの `name`、`description` はスキルの `description` です（[カタログのツールの summary](mcp-backends_ja.md#カタログのツールの-summary) 参照）。
 - `skills` は、Agent Card のスキルのうちツールにするものを絞ります。列挙したスキル ID だけを列挙した順に公開し、Card にない ID は警告ログを出して読み飛ばします（起動には影響しません）。`skills` を省略すると Card の全スキルを公開します。公開していないスキルは呼び出せません。`tools/call` は、Card にないスキルと同じ `unknown skill` エラーを返します。
 
