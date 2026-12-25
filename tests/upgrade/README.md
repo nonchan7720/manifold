@@ -9,13 +9,13 @@ These tests run the gateway of the latest release and the one built from the wor
 | `make upgrade` (`tests/upgrade/run.sh`) | Responses, logins, generated catalogs, file checks by the guardrail, and stored data |
 | `make upgrade-webmcp` (`tests/upgrade/webmcp.sh`) | The browser extension and the gateway of different versions together, in a real browser |
 
-The latest release is the newest `vX.Y.Z` tag. Set `BASELINE` to compare with another one:
+The latest release is the newest `vX.Y.Z` tag that is not above the version in `release-please/manifest.json`, so a maintenance branch is compared with its own series. Set `BASELINE` to compare with another one:
 
 ```bash
 BASELINE=v1.31.0 tests/upgrade/run.sh -run TestStoredData -v
 ```
 
-`run.sh` needs `go` and `git` (with the tags fetched). `webmcp.sh` also needs `node`, `pnpm`, `curl`, `xvfb-run` when there is no display, and Playwright's Chromium (`pnpm exec playwright install chromium` in `.claude/skills/webmcp-e2e/scripts`) or another one given by `E2E_BROWSER`. Branded Chrome does not work, because it ignores `--load-extension`. Logs and screenshots go to `tests/upgrade/tmp/`.
+`run.sh` needs `go` and `git` (with the tags fetched). `webmcp.sh` also needs `node`, `pnpm`, `curl`, `xvfb-run` when there is no display, and Playwright's Chromium (`pnpm install --frozen-lockfile && pnpm exec playwright install chromium` in `.claude/skills/webmcp-e2e/scripts`) or another one given by `E2E_BROWSER`. Branded Chrome does not work, because it ignores `--load-extension`. Logs and screenshots go to `tests/upgrade/tmp/`.
 
 ## What is checked
 

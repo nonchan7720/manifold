@@ -17,8 +17,10 @@ if [ "${1:-}" = --keep ]; then
 fi
 
 mkdir -p "$WORK/mixed"
-git -C "$ROOT" ls-files -z --cached --others --exclude-standard \
-  | tar -c -C "$ROOT" --null --no-recursion -T - | tar -x -C "$WORK/mixed"
+# 作業ツリーで消したファイルは、git add する前だと一覧に残っているので除く。
+(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard \
+  | while IFS= read -r -d '' f; do [ -e "$f" ] || [ -L "$f" ] || continue; printf '%s\0' "$f"; done \
+  | tar -c --null --no-recursion -T -) | tar -x -C "$WORK/mixed"
 find "$WORK/mixed/pkg" -name '*_test.go' -delete
 extract "$BASELINE" "$WORK/baseline"
 (cd "$WORK/baseline" && find pkg \( -name '*_test.go' -o -path '*/testdata/*' \) -type f -print0 \

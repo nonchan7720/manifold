@@ -112,10 +112,13 @@ func (u *fakeUpstream) record(kind string, r *http.Request, params url.Values) {
 			masked.Set(k, "***")
 		}
 	}
-	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	// 資格情報はテスト用の固定値なので、そのまま残して比べる。
+	clientID, clientSecret, _ := r.BasicAuth()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.received = append(u.received, fmt.Sprintf("%s auth=%q %s", kind, scheme, masked.Encode()))
+	u.received = append(u.received, fmt.Sprintf(
+		"%s auth=%q:%q %s", kind, clientID, clientSecret, masked.Encode(),
+	))
 }
 
 // takeReceived は、前回の呼び出しから後に届いた要求を返す。

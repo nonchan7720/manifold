@@ -9,13 +9,13 @@
 | `make upgrade`（`tests/upgrade/run.sh`） | 応答、ログイン、生成したカタログ、ガードレールによるファイルの検査、保存データ |
 | `make upgrade-webmcp`（`tests/upgrade/webmcp.sh`） | 版の違うブラウザ拡張とゲートウェイの組み合わせ（本物のブラウザを使う） |
 
-直前のリリースは、最も新しい `vX.Y.Z` のタグです。別の版と比べるときは `BASELINE` を指定します。
+直前のリリースは、`release-please/manifest.json` のバージョン以下で、最も新しい `vX.Y.Z` のタグです（保守用のブランチは、同じ系列のリリースと比べます）。別の版と比べるときは `BASELINE` を指定します。
 
 ```bash
 BASELINE=v1.31.0 tests/upgrade/run.sh -run TestStoredData -v
 ```
 
-`run.sh` には `go` と `git`（タグを取得済みのもの）が必要です。`webmcp.sh` には、さらに `node`・`pnpm`・`curl`、画面が無ければ `xvfb-run`、Playwright の Chromium（`.claude/skills/webmcp-e2e/scripts` で `pnpm exec playwright install chromium`）が必要です。別の Chromium を使うなら `E2E_BROWSER` にパスを指定します。Google Chrome は `--load-extension` を無視するので使えません。ログとスクリーンショットは `tests/upgrade/tmp/` に書き出されます。
+`run.sh` には `go` と `git`（タグを取得済みのもの）が必要です。`webmcp.sh` には、さらに `node`・`pnpm`・`curl`、画面が無ければ `xvfb-run`、Playwright の Chromium（`.claude/skills/webmcp-e2e/scripts` で `pnpm install --frozen-lockfile && pnpm exec playwright install chromium`）が必要です。別の Chromium を使うなら `E2E_BROWSER` にパスを指定します。Google Chrome は `--load-extension` を無視するので使えません。ログとスクリーンショットは `tests/upgrade/tmp/` に書き出されます。
 
 ## 確認していること
 

@@ -301,10 +301,17 @@ func (l *oauthLogin) requestToken(t *testing.T, g *gatewayProcess, form url.Valu
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 	}
-	if json.Unmarshal([]byte(answer.body), &body) == nil {
-		l.accessToken, l.refreshToken = body.AccessToken, body.RefreshToken
+	if answer.status != http.StatusOK {
+		return okOrStatus(answer, http.StatusOK)
 	}
-	return okOrStatus(answer, http.StatusOK)
+	if err := json.Unmarshal([]byte(answer.body), &body); err != nil {
+		return "unreadable token response: " + err.Error()
+	}
+	if body.AccessToken == "" || body.RefreshToken == "" {
+		return "token response without a token"
+	}
+	l.accessToken, l.refreshToken = body.AccessToken, body.RefreshToken
+	return "ok"
 }
 
 // call は、手元のトークンでツールを呼び、上流に上流のトークンが届いたことを確かめる。
