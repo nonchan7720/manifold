@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -146,6 +147,21 @@ func TestGetBaseUrlFromOpenAPI3_RelativeServer(t *testing.T) {
 	}
 	got := GetBaseUrlFromOpenAPI3(t.Context(), spec, "https://example.com/openapi.json")
 	require.Equal(t, "https://example.com/api/v1", got)
+}
+
+// spec にだけ書かれたパスは、設定の URL と違って、ログの出口で伏せられない。
+func TestGetBaseUrlFromOpenAPI3_RelativeServer_LogOmitsPath(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	spec := &openapi3.T{Servers: openapi3.Servers{{URL: "/s/SECRETKEY/api"}}}
+
+	got := GetBaseUrlFromOpenAPI3(t.Context(), spec, "https://example.com/openapi.json")
+
+	require.Equal(t, "https://example.com/s/SECRETKEY/api", got)
+	require.Contains(t, buf.String(), "https://example.com")
+	require.NotContains(t, buf.String(), "SECRETKEY")
 }
 
 func TestGetBaseUrlFromOpenAPI3_NoServers(t *testing.T) {

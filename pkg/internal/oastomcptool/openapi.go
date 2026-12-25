@@ -246,11 +246,9 @@ func GetBaseUrlFromOpenAPI3(ctx context.Context, spec *openapi3.T, specPath stri
 				if err == nil {
 					baseDomain := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
 					fullBaseURL := baseDomain + serverURL
-					slog.InfoContext(ctx, fmt.Sprintf(
-						"OpenAPI spec has relative server URL '%s'. Deriving base from spec_path: %s",
-						serverURL,
-						fullBaseURL,
-					))
+					// spec にだけ書かれたパスは、設定の URL と違って、ログの出口で伏せられない。
+					slog.InfoContext(ctx, "OpenAPI spec has relative server URL. "+
+						"Deriving base from the host of spec_path: "+baseDomain)
 					return fullBaseURL
 				}
 			}

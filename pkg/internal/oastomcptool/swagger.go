@@ -104,7 +104,12 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 		if len(spec.Schemes) > 0 {
 			scheme = spec.Schemes[0]
 		}
-		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, spec.BasePath)
+		basePath := spec.BasePath
+		if basePath != "" && !strings.HasPrefix(basePath, "/") {
+			// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
+			basePath = "/" + basePath
+		}
+		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
 	}
 	return deriveBaseUrlFromSpecPath(ctx, specPath)
 }

@@ -7,9 +7,15 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const EXT_DIST = path.join(REPO_ROOT, "tools/extension/dist");
-const USER_DATA_DIR = path.join(__dirname, "chrome-profile");
-const SHOT_DIR = path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e");
+// The defaults are the steps in SKILL.md; tests/upgrade/webmcp.sh overrides them.
+const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extension/dist");
+// The directory is deleted on every run, so only its parent can be chosen.
+const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile");
+const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e");
+// Playwright's own Chromium unless set. Branded Chrome ignores --load-extension.
+const BROWSER = process.env.E2E_BROWSER || undefined;
+// Set when the extension or the gateway is a release that cannot revoke the token on logout.
+const SKIP_LOGOUT = process.env.E2E_SKIP_LOGOUT === "1";
 const MCP_URL = "http://localhost:9999/mcp/app1";
 const EDGE_WS_URL = "ws://localhost:9999/edge/ws";
 const DEMO_URL = "http://localhost:5173";
@@ -67,6 +73,7 @@ async function main() {
   const results = {};
 
   const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
+    executablePath: BROWSER,
     headless: false,
     // Manifest V3 拡張は headless で正しく動かないため headless: false は必須だが、
     // ウィンドウを画面外に出してフォーカスを奪わないようにする(スクリーンショットは
@@ -98,13 +105,18 @@ async function main() {
   await popup.fill("#edge-url", EDGE_WS_URL);
   await popup.fill("#pairing-code", code);
   await popup.click("button[type=submit]");
-  await popup.waitForTimeout(1000);
+  // Wait for the outcome, however long the gateway takes: reloading the popup
+  // earlier would cancel the pairing request.
+  await popup.waitForFunction(
+    () => document.querySelector("#status").textContent || document.querySelector("#error").textContent,
+  );
   await popup.screenshot({ path: path.join(SHOT_DIR, "02-popup-paired.png") });
   const statusAfterPair = await popup.textContent("#status");
   const errorAfterPair = await popup.textContent("#error");
   log("popup status after pairing:", statusAfterPair, "| error:", errorAfterPair);
   results.pairingPopupStatus = statusAfterPair;
   results.pairingPopupError = errorAfterPair;
+  assertExpected(!errorAfterPair, `pairing should succeed, got: ${errorAfterPair}`);
 
   // Reload popup to re-query background connection status.
   await popup.reload();
@@ -199,31 +211,33 @@ async function main() {
   }
 
   // --- Step: log out while a tab is connected ---
-  const demoPage2 = await context.newPage();
-  await demoPage2.goto(DEMO_URL);
-  // The last known tools stay listed without a tab, so call one to see whether it is reachable.
-  async function callEcho() {
-    const client = await newMcpClient();
-    const result = await client.callTool({ name: "echo", arguments: { message: "still there?" } });
-    await client.close();
-    return result;
-  }
-  for (let i = 0; i < 10 && (await callEcho()).isError; i++) await sleep(1000);
-  assertExpected(!(await callEcho()).isError, "the reopened tab should be connected");
-  const { edgeToken } = await popup.evaluate(() => chrome.storage.local.get("edgeToken"));
+  if (!SKIP_LOGOUT) {
+    const demoPage2 = await context.newPage();
+    await demoPage2.goto(DEMO_URL);
+    // The last known tools stay listed without a tab, so call one to see whether it is reachable.
+    async function callEcho() {
+      const client = await newMcpClient();
+      const result = await client.callTool({ name: "echo", arguments: { message: "still there?" } });
+      await client.close();
+      return result;
+    }
+    for (let i = 0; i < 10 && (await callEcho()).isError; i++) await sleep(1000);
+    assertExpected(!(await callEcho()).isError, "the reopened tab should be connected");
+    const { edgeToken } = await popup.evaluate(() => chrome.storage.local.get("edgeToken"));
 
-  await popup.click("#logout-button");
-  await sleep(1000);
-  const logoutError = await popup.textContent("#error");
-  assertExpected(!logoutError, `logging out should revoke the token, got: ${logoutError}`);
-  const echoAfterLogout = await callEcho();
-  log("echo after logout:", JSON.stringify(echoAfterLogout));
-  results.echoAfterLogout = echoAfterLogout;
-  assertExpected(echoAfterLogout.isError, "logging out should disconnect the tab");
-  const closeCode = await closeCodeForToken(edgeToken);
-  log("close code for the logged-out token:", closeCode);
-  results.closeCodeAfterLogout = closeCode;
-  assertExpected(closeCode === 4401, `the old token should be rejected with 4401, got: ${closeCode}`);
+    await popup.click("#logout-button");
+    await sleep(1000);
+    const logoutError = await popup.textContent("#error");
+    assertExpected(!logoutError, `logging out should revoke the token, got: ${logoutError}`);
+    const echoAfterLogout = await callEcho();
+    log("echo after logout:", JSON.stringify(echoAfterLogout));
+    results.echoAfterLogout = echoAfterLogout;
+    assertExpected(echoAfterLogout.isError, "logging out should disconnect the tab");
+    const closeCode = await closeCodeForToken(edgeToken);
+    log("close code for the logged-out token:", closeCode);
+    results.closeCodeAfterLogout = closeCode;
+    assertExpected(closeCode === 4401, `the old token should be rejected with 4401, got: ${closeCode}`);
+  }
 
   await popup.screenshot({ path: path.join(SHOT_DIR, "06-popup-final.png") });
 

@@ -16,12 +16,12 @@ import (
 // newRedactingTracerProvider は、NewTracerProvider と同じく伏せ字のエクスポーターを通す
 // TracerProvider と、エクスポートされたスパンの記録先を返す。
 func newRedactingTracerProvider(
-	t *testing.T,
+	t *testing.T, configuredURLs ...string,
 ) (*sdktrace.TracerProvider, *tracetest.InMemoryExporter) {
 	t.Helper()
 	exporter := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithSyncer(newURLRedactingExporter(exporter)),
+		sdktrace.WithSyncer(newURLRedactingExporter(exporter, configuredURLs...)),
 	)
 	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
 	return tp, exporter
@@ -112,13 +112,13 @@ func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 		attribute.Int("http.response.status_code", 200),
 		attribute.String("tool", "listpets"),
 	}
-	got, changed := redactURLAttributes(attrs)
+	got, changed := urlRedactor{}.redactURLAttributes(attrs)
 	require.False(t, changed)
 	require.Equal(t, attrs, got)
 
 	// 書き換えるときは元のスライスを変えない（スパンが保持する属性を壊さない）。
 	withSecret := []attribute.KeyValue{attribute.String("url.query", "code=abc")}
-	got, changed = redactURLAttributes(withSecret)
+	got, changed = urlRedactor{}.redactURLAttributes(withSecret)
 	require.True(t, changed)
 	require.Equal(t, "code=REDACTED", got[0].Value.AsString())
 	require.Equal(t, "code=abc", withSecret[0].Value.AsString())
@@ -126,7 +126,7 @@ func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 
 // MCP のリソースの URI は "://" を含まないことがある。
 func TestRedactURLAttributes_ResourceURI_RedactsOpaqueURI(t *testing.T) {
-	got, changed := redactURLAttributes([]attribute.KeyValue{
+	got, changed := urlRedactor{}.redactURLAttributes([]attribute.KeyValue{
 		attribute.String("resource-uri", "memo:x?token=SECRET"),
 	})
 	require.True(t, changed)
@@ -162,4 +162,53 @@ func TestURLRedactingExporter_ErrorStatusAndEvent_RedactURL(t *testing.T) {
 	for _, kv := range spans[0].Events[0].Attributes {
 		require.NotContains(t, kv.Value.AsString(), "SECRET-KEY", string(kv.Key))
 	}
+}
+
+// 設定したバックエンドの URL のパスにある API キーが、成功しても失敗しても記録されない。
+func TestURLRedactingExporter_ClientSpan_RedactsConfiguredPath(t *testing.T) {
+	backend := httptest.NewServer(http.NotFoundHandler())
+	configured := backend.URL + "/s/SECRETKEY/mcp"
+	tp, exporter := newRedactingTracerProvider(t, configured)
+	httpClient := &http.Client{
+		Transport: otelhttp.NewTransport(http.DefaultTransport, otelhttp.WithTracerProvider(tp)),
+	}
+	call := func() error {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, configured, nil)
+		require.NoError(t, err)
+		res, err := httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		return res.Body.Close()
+	}
+	require.NoError(t, call())
+	backend.Close()
+	callErr := call()
+	require.Error(t, callErr)
+	_, span := tp.Tracer("test").Start(t.Context(), "tools/call")
+	span.RecordError(callErr)
+	span.SetStatus(codes.Error, callErr.Error())
+	span.End()
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 3)
+	require.Equal(t, backend.URL+"/s/REDACTED/mcp", spanAttr(t, spans[0], "url.full"))
+	for _, s := range spans {
+		requireNoSecret(t, s, "SECRETKEY")
+		require.NotContains(t, s.Status.Description, "SECRETKEY")
+		for _, event := range s.Events {
+			for _, kv := range event.Attributes {
+				require.NotContains(t, kv.Value.String(), "SECRETKEY")
+			}
+		}
+	}
+}
+
+// 伏せる処理が panic しても、プロセスを止めず、伏せていないスパンも送らない。
+func TestURLRedactingExporter_PanicDropsBatch(t *testing.T) {
+	inner := tracetest.NewInMemoryExporter()
+	exporter := newURLRedactingExporter(inner)
+	err := exporter.ExportSpans(t.Context(), []sdktrace.ReadOnlySpan{nil})
+	require.ErrorContains(t, err, "dropped 1 spans")
+	require.Empty(t, inner.GetSpans())
 }

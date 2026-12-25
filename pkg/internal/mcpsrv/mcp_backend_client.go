@@ -558,12 +558,15 @@ func (c *MCPBackendClient) GetPrompt(
 // リーダー側が closed フラグを見て破棄する。
 func (c *MCPBackendClient) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
-	if c.session != nil {
-		c.session.Close()
-		c.session = nil
-		c.connected = false
+	session := c.session
+	c.session = nil
+	c.connected = false
+	c.mu.Unlock()
+	// 子プロセスの終了を待つことがあるので、ロックを持ったまま閉じない（待つ間、ほかの
+	// 呼び出しがエラーも返せずに止まる）。
+	if session != nil {
+		session.Close()
 	}
 	c.closeIdleConnections()
 }
