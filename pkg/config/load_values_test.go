@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 環境変数の名前は大文字小文字を区別する。
+// 環境変数の名前は大文字小文字を区別する。1.32.x までが渡していた小文字の名前も残す。
 func TestLoadInternal_StdioEnv_PreservesKeyCase(t *testing.T) {
 	t.Setenv("TEST_TOK", "secret")
 	t.Setenv("TEST_PROXY", "http://upper")
@@ -32,13 +32,15 @@ mcpServers:
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{
 		"GITHUB_TOKEN": "secret", "mixedCase": "plain", "PORT": "8080",
+		"github_token": "secret", "mixedcase": "plain", "port": "8080",
 		"HTTP_PROXY": "http://upper", "http_proxy": "http://lower",
 	}, cfg.MCPServer["github"].Env)
 	require.Empty(t, cfg.MCPServer["other"].Env)
 }
 
-// 名前だけを書いた環境変数は、ゲートウェイから引き継ぐ値を空で上書きしない。
-func TestLoadInternal_StdioEnv_NameWithoutValue_IsNotSet(t *testing.T) {
+// 値が空の環境変数は、ゲートウェイから引き継ぐ同じ名前の値を上書きしない。小文字の名前は、
+// 1.32.x までと同じく空で渡す。
+func TestLoadInternal_StdioEnv_EmptyValue_KeepsInherited(t *testing.T) {
 	cfg, err := loadFromYAML(t, `
 mcpServers:
   mixed:
@@ -59,7 +61,7 @@ mcpServers:
 `)
 	require.NoError(t, err)
 	require.Equal(t,
-		map[string]string{"EMPTY": "", "http_proxy": "http://lower"}, cfg.MCPServer["mixed"].Env)
+		map[string]string{"empty": "", "http_proxy": "http://lower"}, cfg.MCPServer["mixed"].Env)
 	require.Empty(t, cfg.MCPServer["only"].Env)
 }
 
@@ -85,7 +87,8 @@ mcpServers:
 `)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"GITHUB_TOKEN": "secret"}, cfg.MCPServer["json"].Env)
-	require.Equal(t, map[string]string{"API_KEY": "k"}, cfg.MCPServer["included"].Env)
+	require.Equal(t,
+		map[string]string{"API_KEY": "k", "api_key": "k"}, cfg.MCPServer["included"].Env)
 }
 
 // 起動時のエラーはログに出るので、設定の値を含めない。

@@ -27,11 +27,15 @@ func collectServerEnv(raw map[string]any) rawServerEnv {
 	return out
 }
 
-// restore は、各サーバーの env のキーを、設定ファイルに書かれた大文字小文字へ戻す。環境変数の名前は
-// 大文字小文字を区別するので、小文字のままだと GITHUB_TOKEN と書いてもプロセスに届かない。
+// restore は、各サーバーの env に、設定ファイルに書かれた大文字小文字のままの名前を足す。環境変数の
+// 名前は大文字小文字を区別するので、小文字だけだと GITHUB_TOKEN と書いてもプロセスに届かない。
+//
+// 1.32.x までは小文字にした名前だけを渡していたので、それに頼る設定（args のシェルで読み替えるなど）が
+// 動き続けるように、小文字の名前と値はそのまま残す。書いた名前の値が空なら足さない。これまで
+// 引き継いでいた、ゲートウェイの同じ名前の環境変数を消さないため。
 //
 // HTTP_PROXY と http_proxy のように、小文字にすると同じになるキーは、viper が片方の値しか残さない。
-// その場合は書かれた値から作り直し、両方を渡す。
+// その場合は書かれた値から作り直し、それぞれの値を渡す。
 func (r rawServerEnv) restore(servers Servers) error {
 	for name, srv := range servers {
 		raw := r[strings.ToLower(name)]
@@ -42,28 +46,25 @@ func (r rawServerEnv) restore(servers Servers) error {
 		for key := range raw {
 			spellings[strings.ToLower(key)]++
 		}
-		restored := make(map[string]string, len(raw))
-		for key, value := range srv.Env {
-			if spellings[key] == 0 {
-				restored[key] = value
-			}
-		}
+		restored := maps.Clone(srv.Env)
 		for key, rawValue := range raw {
 			if rawValue == nil {
-				// 値を書かずに名前だけを書いたもの。空で渡すと、ゲートウェイから引き継ぐ同じ名前の
-				// 環境変数を消してしまう。
-				continue
+				continue // 値を書かずに名前だけを書いたもの。1.32.x までも渡していない。
 			}
 			lower := strings.ToLower(key)
-			if value, ok := srv.Env[lower]; ok && spellings[lower] == 1 {
+			value, ok := srv.Env[lower]
+			if !ok || spellings[lower] > 1 {
+				var err error
+				value, err = expandEnvValue(
+					fmt.Sprintf("mcpServers.%s.env.%s", name, key), rawValue,
+				)
+				if err != nil {
+					return err
+				}
+			}
+			if key == lower || value != "" {
 				restored[key] = value
-				continue
 			}
-			value, err := expandEnvValue(fmt.Sprintf("mcpServers.%s.env.%s", name, key), rawValue)
-			if err != nil {
-				return err
-			}
-			restored[key] = value
 		}
 		srv.Env = restored
 	}

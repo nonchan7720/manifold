@@ -70,12 +70,12 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
 
-**The names in a `stdio` server's `env` are now passed with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
+**A `stdio` server's `env` is now also passed under the names with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
 
-- If you worked around this, for example with a shell in `args` that reads the lower-case name, change it to the name written in `env`.
-- If the gateway's own environment has the same name, the value written in `env` wins. An empty string, or a `${VAR}` that refers to an unset variable, passes an empty value. To use the inherited value, remove the name from `env`, or leave the name without a value.
+- The lower-case names are still passed. If you worked around this, for example with a shell in `args` that reads the lower-case name, it keeps working.
+- If the gateway's own environment has the same name, the value written in `env` is passed (the gateway's value used to be). If the value in `env` is empty, the gateway's value is kept, as before.
 - A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
-- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass the lower-case names. **Rolling back** restores the previous behavior.
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass only the lower-case names. **Rolling back** restores the previous behavior.
 
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
