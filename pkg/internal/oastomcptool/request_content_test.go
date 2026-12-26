@@ -137,7 +137,59 @@ func TestBuildInputSchema_ArrayBodyWithJSONSuffix_IsIgnored(t *testing.T) {
 	require.Empty(t, schema["properties"])
 }
 
-// "body" という名前のパラメータがあれば、1.32.x までが読まなかったボディは読まない。読んでいたボディは、
+// oneOf / anyOf が配列しか許さないボディも、引数に載せない。自分を参照していても止まる。
+func TestBuildInputSchema_JSONSuffixBody_OneOfAnyOf(t *testing.T) {
+	array := openapi3.NewArraySchema().WithItems(openapi3.NewObjectSchema())
+	object := openapi3.NewObjectSchema()
+	cyclic := openapi3.NewSchema()
+	cyclic.OneOf = openapi3.SchemaRefs{{Value: cyclic}, {Value: array}}
+	for _, tt := range []struct {
+		name   string
+		schema *openapi3.Schema
+		want   bool
+	}{
+		{"arrays only in oneOf", openapi3.NewOneOfSchema(array), false},
+		{"arrays only in anyOf", openapi3.NewAnyOfSchema(array, openapi3.NewStringSchema()), false},
+		{"nested", openapi3.NewOneOfSchema(openapi3.NewAnyOfSchema(array)), false},
+		{"in allOf", openapi3.NewAllOfSchema(openapi3.NewOneOfSchema(array)), false},
+		{"object in oneOf", openapi3.NewOneOfSchema(array, object), true},
+		{"same object in both", &openapi3.Schema{
+			OneOf: openapi3.SchemaRefs{{Value: object}},
+			AnyOf: openapi3.SchemaRefs{{Value: array}, {Value: object}},
+		}, true},
+		{"no type", openapi3.NewSchema(), true},
+		{"cyclic", cyclic, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			op := requestBodyOperation("application/vnd.api+json")
+			op.RequestBody.Value.Content["application/vnd.api+json"].Schema = tt.schema.NewRef()
+			schema, _ := BuildInputSchemaLimited(op)
+			if tt.want {
+				require.Contains(t, schema["properties"], "body")
+			} else {
+				require.Empty(t, schema["properties"])
+			}
+		})
+	}
+}
+
+// スキーマの無い JSON は引数に載せられないので、input schema と同じく、送るときもフォームを選ぶ。
+func TestCreateToolFunction_RequestBody_SkipsMediaTypeWithoutSchema(t *testing.T) {
+	api := newRecordingAPI(t)
+	op := requestBodyOperation(
+		"application/vnd.api+json", "application/x-www-form-urlencoded; charset=utf-8",
+	)
+	op.RequestBody.Value.Content["application/vnd.api+json"].Schema = nil
+	schema, _ := BuildInputSchemaLimited(op)
+	require.Contains(t, schema["properties"], "p1")
+	_, _, err := CreateToolFunction(
+		http.DefaultClient, "/x", "post", op, api.URL, nil, false,
+	)(t.Context(), map[string]any{"p1": "v"})
+	require.NoError(t, err)
+	require.Equal(t, "p1=v", api.body)
+}
+
+// 引数の名前がパラメータとぶつかるときは、1.32.x までが読まなかったボディは読まない。読んでいたボディは、
 // これまでどおり残す。
 func TestWithoutShadowingRequestBody(t *testing.T) {
 	param := func(name string) openapi3.Parameters {
@@ -153,6 +205,8 @@ func TestWithoutShadowingRequestBody(t *testing.T) {
 		{"another parameter", "application/vnd.api+json", param("q"), true},
 		{"plain json", "application/json", param("body"), true},
 		{"form", "multipart/form-data; charset=utf-8", param("body"), true},
+		{"form field", "multipart/form-data; charset=utf-8", param("p0"), false},
+		{"plain form field", "multipart/form-data", param("p0"), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			op := requestBodyOperation(tt.mediaType)
@@ -235,7 +289,8 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 	}{
 		{"https only", "http://a.example/spec", "https://a.example/v2", []string{"https"}},
 		{"both", "http://a.example/spec", "http://a.example/v2", []string{"https", "http"}},
-		{"explicit port", "http://a.example:8080/spec", "http://a.example:8080/v2", []string{"https"}},
+		{"explicit port", "http://a.example:8080/spec", "", []string{"https"}},
+		{"explicit port with http", "http://a.example:8080/spec", "http://a.example:8080/v2", []string{"https", "http"}},
 		{"no downgrade", "https://a.example/spec", "https://a.example/v2", []string{"http"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
