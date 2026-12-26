@@ -397,11 +397,16 @@ func guardrailPostCall(
 			return nil, fmt.Errorf("encode structuredContent for the guardrail: %w", err)
 		}
 		in.addText(string(raw), func(text string) error {
+			// 読んだ値を返すと大きな整数が丸まるので、読めることだけを確かめて、受け取った JSON のまま
+			// 返す。読めない数値（1e999 など）を通すと、クライアントが結果全体を読めなくなる。
 			var structured any
 			if err := json.Unmarshal([]byte(text), &structured); err != nil {
 				return fmt.Errorf("structuredContent is not JSON: %w", err)
 			}
-			copied.StructuredContent = structured
+			copied.StructuredContent = nil // null なら項目ごと省く（MCP の仕様に合わない）
+			if structured != nil {
+				copied.StructuredContent = json.RawMessage(text)
+			}
 			return nil
 		})
 	}
