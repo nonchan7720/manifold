@@ -13,18 +13,16 @@ type credentialGuardRoundTripper struct {
 	onlyContentHeaders bool
 }
 
-// contentHeaders は、本文と応答の形式を伝えるヘッダーと、net/http が付けるヘッダー。資格情報を
+// contentHeaders は、本文と応答の形式を伝えるヘッダー。値はゲートウェイと net/http が決め、資格情報を
 // 運ばないので、どのホストにも送ってよい。
+//
+// User-Agent や Accept-Language などは入れない。spec の in: header のパラメータにできるので、値は
+// ツールの引数のことがある。
 var contentHeaders = map[string]bool{
-	"Accept":           true,
-	"Accept-Encoding":  true,
-	"Accept-Language":  true,
-	"Content-Encoding": true,
-	"Content-Language": true,
-	"Content-Length":   true,
-	"Content-Type":     true,
-	"Referer":          true,
-	"User-Agent":       true,
+	"Accept":          true,
+	"Accept-Encoding": true,
+	"Content-Length":  true,
+	"Content-Type":    true,
 }
 
 // NewCredentialGuardRoundTripper は、allowedURLs のホスト以外へ向かうリクエストから

@@ -33,7 +33,8 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	operation := &openapi3.Operation{Parameters: openapi3.Parameters{
 		param("header", "X-Tenant"), param("header", "X-Api-Key"), param("header", "x-forwarded"),
 		param("header", "Authorization"), param("header", "Accept"), param("header", "Host"),
-		param("header", "accept-encoding"),
+		param("header", "accept-encoding"), param("header", "keep-alive"),
+		param("header", "Proxy-Connection"),
 		param("header", "X-Ids"), param("header", "X-Object"), exploded, param("header", "X-Empty"),
 		param("cookie", "session"), param("cookie", "lang"),
 	}}
@@ -44,8 +45,8 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	_, _, err := fn(ctx, map[string]any{
 		"X-Tenant": float64(1234567), "X-Api-Key": "from-caller", "x-forwarded": "from-caller",
 		"Authorization": "Bearer from-caller", "Accept": "from/caller", "Host": "from.caller",
-		"accept-encoding": "br",
-		"X-Ids":           []any{"a", float64(2)}, "X-Object": map[string]any{"b": "2", "a": "1"},
+		"accept-encoding": "br", "keep-alive": "timeout=9", "Proxy-Connection": "keep-alive",
+		"X-Ids": []any{"a", float64(2)}, "X-Object": map[string]any{"b": "2", "a": "1"},
 		"X-Exploded": map[string]any{"b": "2", "a": "1"}, "X-Empty": "",
 		"session": "from-caller", "lang": "ja",
 	})
@@ -64,6 +65,8 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	require.Empty(t, got.Header.Get("Authorization"))
 	require.NotEqual(t, "from/caller", got.Header.Get("Accept"))
 	require.NotEqual(t, "from.caller", got.Host)
+	require.Empty(t, got.Header.Get("Keep-Alive"))
+	require.Empty(t, got.Header.Get("Proxy-Connection"))
 	require.Equal(t, "gzip", got.Header.Get("Accept-Encoding"), "net/http must keep decompressing")
 }
 
@@ -92,6 +95,21 @@ func TestCreateToolFunction_CookieParameter_RejectsInjection(t *testing.T) {
 	_, _, err := fn(t.Context(), map[string]any{"lang": "ja; admin=secret"})
 	require.ErrorContains(t, err, `cookie parameter "lang"`)
 	require.NotContains(t, err.Error(), "secret")
+}
+
+// in: header で書かれた Cookie と in: cookie のパラメータを、両方送る。
+func TestCreateToolFunction_CookieHeaderAndCookieParameter(t *testing.T) {
+	srv, request := newHeaderCaptureServer(t)
+	operation := &openapi3.Operation{Parameters: openapi3.Parameters{
+		param("cookie", "lang"), param("header", "Cookie"), param("cookie", "theme"),
+	}}
+	fn := CreateToolFunction(srv.Client(), "/", "get", operation, srv.URL, nil, false)
+	_, _, err := fn(
+		t.Context(),
+		map[string]any{"Cookie": "a=1; theme=x", "lang": "ja", "theme": "y"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "a=1; theme=x; lang=ja", request().Header.Get("Cookie"))
 }
 
 func TestCreateToolFunctionSwagger_HeaderParameters(t *testing.T) {
