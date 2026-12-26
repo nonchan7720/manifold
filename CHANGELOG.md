@@ -1,5 +1,70 @@
 # Changelog
 
+## [1.33.0](https://github.com/nonchan7720/manifold/compare/v1.32.1...v1.33.0) (2026-12-26)
+
+
+### Features
+
+* **gateway:** 呼び出し元を確かめないサーバーへの、Web ページからの要求を拒否する ([#601](https://github.com/nonchan7720/manifold/issues/601)) ([c9d9b78](https://github.com/nonchan7720/manifold/commit/c9d9b788ba0816faeed99913f453b3bcce8cfe23))
+* **oauth:** gateway.publicURL で OAuth の URL を固定できるようにする ([#616](https://github.com/nonchan7720/manifold/issues/616)) ([d0f7f31](https://github.com/nonchan7720/manifold/commit/d0f7f3136b15fb5a1e95fe039e46d3abe2b01878))
+
+
+### Bug Fixes
+
+* **auth:** headers の Authorization で認証するサーバーを OAuth 自動検出の対象から外す ([#586](https://github.com/nonchan7720/manifold/issues/586)) ([bb2b434](https://github.com/nonchan7720/manifold/commit/bb2b43465cb4e5e87fb44936fab32f9f04e1e3d6))
+* **authz:** MCP バックエンドの resources/* を認可の判定対象にする ([#591](https://github.com/nonchan7720/manifold/issues/591)) ([da4d9ae](https://github.com/nonchan7720/manifold/commit/da4d9ae54a66c4a11571c2a92226ac6e86524b97))
+* **auth:** ログイン中のデータを暗号化し、認可コードを 1 回だけ使えるようにする ([#605](https://github.com/nonchan7720/manifold/issues/605)) ([08c144c](https://github.com/nonchan7720/manifold/commit/08c144c8f871c0919b8aabf561bf05c1deeece58))
+* **client:** プロキシ経由でも宛先の内部アドレスを拒否する ([#596](https://github.com/nonchan7720/manifold/issues/596)) ([a894f79](https://github.com/nonchan7720/manifold/commit/a894f79b3137847ef8c8d3b75568c79b1506d256))
+* **client:** 固定の資格情報をリダイレクト先の別ホストへ送らない ([#590](https://github.com/nonchan7720/manifold/issues/590)) ([8022b9a](https://github.com/nonchan7720/manifold/commit/8022b9ac34171af97207febafe216b023cabc14a))
+* **config:** stdio の env の名前を書いたとおりに渡し、使えない authValue を警告する ([#620](https://github.com/nonchan7720/manifold/issues/620)) ([a675a57](https://github.com/nonchan7720/manifold/commit/a675a57746f0c225664f40505185e786a03e869b))
+* **deps:** update go patch dependencies ([#640](https://github.com/nonchan7720/manifold/issues/640)) ([2784294](https://github.com/nonchan7720/manifold/commit/27842948cd8e801f61fa9e484eb001735e918b96))
+* **deps:** update module github.com/coder/websocket to v1.8.17 ([#648](https://github.com/nonchan7720/manifold/issues/648)) ([b76afb3](https://github.com/nonchan7720/manifold/commit/b76afb33845d2c551536a70d95d80216c5f72e69))
+* **deps:** update module github.com/gabriel-vasile/mimetype to v1.4.17 ([#650](https://github.com/nonchan7720/manifold/issues/650)) ([7ee3a16](https://github.com/nonchan7720/manifold/commit/7ee3a16a10b30ed9d66fed181b52e34877788a49))
+* **deps:** update webmcp-e2e scripts ([#639](https://github.com/nonchan7720/manifold/issues/639)) ([f83c38d](https://github.com/nonchan7720/manifold/commit/f83c38d980980cc5710f84fcd446ce46763a5c47))
+* **edge:** edge token とペアリングコードをストアキーに平文で含めない ([#588](https://github.com/nonchan7720/manifold/issues/588)) ([8311ae6](https://github.com/nonchan7720/manifold/commit/8311ae62a630eaf412402ccb7072d882973740a4))
+* **edge:** Web ページからの /edge/* と static reverse への要求を拒否する ([#587](https://github.com/nonchan7720/manifold/issues/587)) ([f2059c4](https://github.com/nonchan7720/manifold/commit/f2059c4537c875578b64219ae52cd7c363116cf1))
+* **edge:** 大きなフレームでの切断と、切断時に実行中の呼び出しが待たされる問題を直す ([#595](https://github.com/nonchan7720/manifold/issues/595)) ([5dbff47](https://github.com/nonchan7720/manifold/commit/5dbff47f8f942a44893e41bad4421495aa74cacb))
+* **edge:** 拡張のログアウトで edge token を失効させ、接続も切る ([#602](https://github.com/nonchan7720/manifold/issues/602)) ([8ca85be](https://github.com/nonchan7720/manifold/commit/8ca85befceb186bea5d7d45380e2a9ded2ed9e84))
+* **edge:** 相手の送り方しだいでメモリやゴルーチンが増え続けるのを防ぐ ([#615](https://github.com/nonchan7720/manifold/issues/615)) ([bcf61f0](https://github.com/nonchan7720/manifold/commit/bcf61f0a0a7a56a04a96e10f0e705fd5171d197f))
+* **gateway:** 同時に走る結果の絞り込みと OPA の応答に、メモリの上限を付ける ([#618](https://github.com/nonchan7720/manifold/issues/618)) ([d0035a0](https://github.com/nonchan7720/manifold/commit/d0035a0a8412e3aac0251a0b6f67e8749e604042))
+* **gateway:** 検証していない入力や上流の応答で、メモリが際限なく増えないようにする ([#606](https://github.com/nonchan7720/manifold/issues/606)) ([8d55335](https://github.com/nonchan7720/manifold/commit/8d553357fe3ae82ed663b44d6dd2b9fc240f5471))
+* **guardrail:** storage に保存するファイルも 100MiB まで検査し、配信時に HTML を開かせない ([#603](https://github.com/nonchan7720/manifold/issues/603)) ([ea1937a](https://github.com/nonchan7720/manifold/commit/ea1937abf1c75dee42ebd47582b18858b83b2186))
+* **guardrail:** storage を使わないときの PDF なども検査し、guardrails のエラーに秘匿値を出さない ([#626](https://github.com/nonchan7720/manifold/issues/626)) ([eb2a74b](https://github.com/nonchan7720/manifold/commit/eb2a74b48f5461007d0636568836afd15bb625bd))
+* **guardrail:** 空の応答が拒否されるデグレを直し、リリース PR でデグレを自動検出する ([#644](https://github.com/nonchan7720/manifold/issues/644)) ([df7982e](https://github.com/nonchan7720/manifold/commit/df7982eef2a60abc199966337bd1aed21eebec1c))
+* **mcp:** https の A2A エージェントへ資格情報を平文で送らず、resources/read を監査ログに残す ([#625](https://github.com/nonchan7720/manifold/issues/625)) ([9010e6d](https://github.com/nonchan7720/manifold/commit/9010e6d9b091d8c9f1eb6256e27ae945caf11ce9))
+* **mcpsrv:** 共有セッションの一覧が利用者間で混ざるのを直す ([#599](https://github.com/nonchan7720/manifold/issues/599)) ([8a82515](https://github.com/nonchan7720/manifold/commit/8a825156686471e8d307b66bd8db04cb0e0b8d65))
+* **mcpsrv:** 外部から来た spec や応答での panic でプロセスが落ちないようにする ([#589](https://github.com/nonchan7720/manifold/issues/589)) ([c167f35](https://github.com/nonchan7720/manifold/commit/c167f35e4a387fc106f9695a8a232e75c7e9bd95))
+* **oauth:** OAuth のエンドポイントの応答を仕様に合わせる ([#619](https://github.com/nonchan7720/manifold/issues/619)) ([6f0dbd5](https://github.com/nonchan7720/manifold/commit/6f0dbd5ee7992cf146931271d6fd015d960ed46f))
+* **openapi:** "+json" などのリクエストボディと、host の無い Swagger 2.x の basePath を読む ([#623](https://github.com/nonchan7720/manifold/issues/623)) ([aa43ffb](https://github.com/nonchan7720/manifold/commit/aa43ffb83b239be7fa90e744cc5e4f345e809da5))
+* **openapi:** http(s) で取得した spec にローカルファイルの $ref を解決させない ([#593](https://github.com/nonchan7720/manifold/issues/593)) ([b040725](https://github.com/nonchan7720/manifold/commit/b040725bc4850831a8b083a6663f927a3106b470))
+* **openapi:** tools.file と structuredContent の値が書き換わらないようにする ([#624](https://github.com/nonchan7720/manifold/issues/624)) ([e67b75f](https://github.com/nonchan7720/manifold/commit/e67b75f16a84256f76f1829192c019dd45a350a1))
+* **openapi:** バイナリの応答を base64 に 2 回変換しない ([#622](https://github.com/nonchan7720/manifold/issues/622)) ([c038c65](https://github.com/nonchan7720/manifold/commit/c038c65508fefe857060a2a1c1c67cf6a70869e4))
+* **openapi:** パス・ヘッダー・Cookie のパラメータを spec どおりに扱う ([#617](https://github.com/nonchan7720/manifold/issues/617)) ([729d925](https://github.com/nonchan7720/manifold/commit/729d9258f9c2b5b3bd56de8b04708e95bc334f26))
+* **openapi:** 再取得した spec が、資格情報の送り先を別のホストへ変えられないようにする ([#604](https://github.com/nonchan7720/manifold/issues/604)) ([93227af](https://github.com/nonchan7720/manifold/commit/93227af62b7c45e6d607e8bacd651db4cae7e83b))
+* **security:** storage なしで返す画像の二重 base64 を直し、PDF なども検査する ([#634](https://github.com/nonchan7720/manifold/issues/634)) ([27fd156](https://github.com/nonchan7720/manifold/commit/27fd156c21d25d4ac6728aba8ad321a39f41e3c9))
+* **security:** リリース前の見直しで見つかった、ファイル検査のすり抜けと誤拒否などを直す ([#633](https://github.com/nonchan7720/manifold/issues/633)) ([e4c9d47](https://github.com/nonchan7720/manifold/commit/e4c9d47e1cd616e91d600e425f37d33107b418a4))
+* **security:** 認可の効く API の取り違え、過大なスコープ、秘匿値の漏れを塞ぐ ([#638](https://github.com/nonchan7720/manifold/issues/638)) ([14e0069](https://github.com/nonchan7720/manifold/commit/14e0069042a69d0b9a7211c6f1a016e362bd5f11))
+* **security:** 資格情報と検査中の本文を、別のホストやサーバーへ渡さない ([#636](https://github.com/nonchan7720/manifold/issues/636)) ([dbb2bec](https://github.com/nonchan7720/manifold/commit/dbb2becb8b5bee1960a1b87f122e124c128712a8))
+* **telemetry:** トレースの URL 属性から認可コードや state を取り除く ([#592](https://github.com/nonchan7720/manifold/issues/592)) ([d01138a](https://github.com/nonchan7720/manifold/commit/d01138a584aa7efb809760b064e9dcf8ab1937c9))
+* **telemetry:** 設定した URL のパスとクエリを、トレースとログで伏せる ([#621](https://github.com/nonchan7720/manifold/issues/621)) ([ef9a3d2](https://github.com/nonchan7720/manifold/commit/ef9a3d2539539e041e2087204bbafeeb6dd3cf7b))
+* 下流への応答から接続先の URL と利用者ごとの結果が漏れないようにする ([#610](https://github.com/nonchan7720/manifold/issues/610)) ([5539593](https://github.com/nonchan7720/manifold/commit/553959314026bab5879818bca5ca493c8c6c10b2))
+
+
+### Miscellaneous
+
+* **deps:** update actions/create-github-app-token action to v3.5.0 ([#653](https://github.com/nonchan7720/manifold/issues/653)) ([fe8dcb9](https://github.com/nonchan7720/manifold/commit/fe8dcb961e65f1de9e980e6fe88b0edb9727ad09))
+* **deps:** update dependency typescript to v7.1.2 ([#641](https://github.com/nonchan7720/manifold/issues/641)) ([c550b24](https://github.com/nonchan7720/manifold/commit/c550b24883ba877c0267a4dd71f5b8998f4420cd))
+* **deps:** update dependency vite to v8.4.4 ([#598](https://github.com/nonchan7720/manifold/issues/598)) ([6e19d13](https://github.com/nonchan7720/manifold/commit/6e19d13a9405067d35381c1e526dd9e9fca3cb8d))
+* **deps:** update googleapis/release-please-action action to v5.0.4 ([#652](https://github.com/nonchan7720/manifold/issues/652)) ([76e432e](https://github.com/nonchan7720/manifold/commit/76e432eb8d2e9c8da94378e1f50bb6e700dac8cd))
+* **deps:** update grafana/otel-lgtm docker tag to v0.44.0 ([#649](https://github.com/nonchan7720/manifold/issues/649)) ([f96b84d](https://github.com/nonchan7720/manifold/commit/f96b84d9ade780011c17947da2bcde14860b9b45))
+* **deps:** update kubernetes e2e ([#651](https://github.com/nonchan7720/manifold/issues/651)) ([afd1fa5](https://github.com/nonchan7720/manifold/commit/afd1fa54bb34de217056e7039bd733a7625cce2a))
+* **deps:** 拡張の開発用ツールの、脆弱性のある推移的依存を修正版で上書きする ([#642](https://github.com/nonchan7720/manifold/issues/642)) ([a481946](https://github.com/nonchan7720/manifold/commit/a481946813ed8178c9852f74f6c78cce62266061))
+
+
+### Documentation
+
+* ガードレールの新しい版が未リリースの間の、アップグレードの案内を直す ([#635](https://github.com/nonchan7720/manifold/issues/635)) ([378758c](https://github.com/nonchan7720/manifold/commit/378758c464c53dd831519404f15a180e7054c1aa))
+
 ## [1.32.1](https://github.com/nonchan7720/manifold/compare/v1.32.0...v1.32.1) (2026-12-23)
 
 
