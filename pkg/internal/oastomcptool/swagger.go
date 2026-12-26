@@ -135,11 +135,15 @@ func hostlessBaseURL(spec *openapi2.T, basePath, specPath string) string {
 		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
 			(u.Scheme == "http" || u.Scheme == "https") {
 			scheme := u.Scheme
-			if u.Port() == "" && len(spec.Schemes) > 0 && !slices.Contains(spec.Schemes, "http") &&
+			if scheme == "http" && !slices.Contains(spec.Schemes, "http") &&
 				slices.Contains(spec.Schemes, "https") {
 				// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
-				// ポートの指定があるときは、平文で応答したそのポートに https でつなげないので変えない。
+				// ポートの指定があるときは、平文で応答したそのポートに https ではつなげず、API の
+				// ポートが分からないので、baseURL を設定してもらう。
 				// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
+				if u.Port() != "" {
+					return ""
+				}
 				scheme = "https"
 			}
 			return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)

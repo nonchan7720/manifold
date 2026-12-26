@@ -25,7 +25,7 @@ URL として指定できる範囲は、[`fileFetch`](#url-からのファイル
 
 バイナリとして扱うのは、成功（2xx）で、かつ実際の `Content-Type` がテキスト系でないレスポンスだけです。`binaryResponse: true` のツールでも、エラーレスポンス・3xx・テキスト / JSON / XML / YAML（`+json` / `+xml` を含む）のボディは、そのまま返します。
 
-`storage` を設定していないときは、画像と音声を MCP の `image` / `audio` の content で返します。それ以外のバイナリは、base64（URL セーフ）にして `text` で返します。A2A エージェントが返すファイルは、UTF-8 として読めればそのまま `text` で返します。
+`storage` を設定していないときは、画像と音声を MCP の `image` / `audio` の content で返します。それ以外のバイナリは、base64（URL セーフ）にして `text` で返します。A2A エージェントが返すファイルも、画像（SVG を含む）と音声は `image` / `audio` で返し、それ以外は、UTF-8 として読めればそのまま `text` で返します。
 
 ### JSON レスポンスの中のバイナリのフィールド
 
