@@ -603,6 +603,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	spec *openapi2.T,
 	base_url string,
 	headers map[string]string,
+	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
@@ -796,6 +797,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
 		}
+		reportBinary(ctx, isBinaryResponse, response.StatusCode, contentType)
 		return respBody, contentType, nil
 	}
 

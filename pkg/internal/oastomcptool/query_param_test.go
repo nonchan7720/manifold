@@ -257,7 +257,8 @@ func TestCreateToolFunction_QueryParamSerialization(t *testing.T) {
 			srv := newQueryServer(t)
 			fn := CreateToolFunction(
 				http.DefaultClient, "/items"+tt.pathQuery, "get",
-				oasQueryOperation(tt.params...), srv.URL, nil)
+				oasQueryOperation(tt.params...), srv.URL, nil, false,
+			)
 
 			_, _, err := fn(t.Context(), tt.input)
 			require.NoError(t, err)
@@ -335,7 +336,8 @@ func TestCreateToolFunction_QueryParamExplodedObjectCollision(t *testing.T) {
 			srv := newQueryServer(t)
 			fn := CreateToolFunction(
 				http.DefaultClient, "/items"+tt.pathQuery, "get",
-				oasQueryOperation(tt.params...), srv.URL, nil)
+				oasQueryOperation(tt.params...), srv.URL, nil, false,
+			)
 
 			_, _, err := fn(t.Context(), tt.input)
 			require.Error(t, err)
@@ -414,7 +416,8 @@ func TestCreateToolFunctionSwagger_QueryParamSerialization(t *testing.T) {
 			srv := newQueryServer(t)
 			op := &openapi2.Operation{Parameters: tt.params}
 			fn := CreateToolFunctionSwagger(
-				http.DefaultClient, "/items", "get", op, nil, &openapi2.T{}, srv.URL, nil)
+				http.DefaultClient, "/items", "get", op, nil, &openapi2.T{}, srv.URL, nil, false,
+			)
 
 			_, _, err := fn(t.Context(), tt.input)
 			require.NoError(t, err)

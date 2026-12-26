@@ -66,11 +66,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - The callback URL sent to the upstream is now saved with the login in progress, and the token exchange uses that value. A login that is in progress while you change `publicURL` still completes as long as the old URL reaches the gateway. Keep routing the old URL until logins in progress have finished.
 - **Rolling update**: 1.32.x pods keep building the URL from `Host`. A login started on 1.32.x has no saved callback URL, so it is built from the request's `Host` as before. 1.32.x pods do not use the saved value either, so set a `publicURL` that differs from `Host` only after every pod is updated. Otherwise a login that spans old and new pods can fail and has to be started again. **Rolling back**: you can leave `publicURL` in the config (it is ignored).
 
-**How files other than images and audio are returned, and how files are saved to `storage`, changes.**
+**How files from A2A agents are returned, and how files are saved to `storage`, changes.**
 
-- Without `storage`, OpenAPI / Swagger tools returned every binary other than images and audio as base64 `text`. Those readable as UTF-8 are now returned as is. If a client always decodes base64, change it.
-- Files returned by A2A agents, on the other hand, arrived as broken `text` when they were not readable as UTF-8. They are now returned in URL-safe base64. Checking their content requires `guardrail.files.enabled: true`.
+- Without `storage`, files other than images and audio returned by A2A agents arrived as broken `text` when they were not readable as UTF-8. They are now returned in URL-safe base64. Checking their content requires `guardrail.files.enabled: true`.
 - A file saved to `storage` used to be decoded first if its content happened to be valid base64. It is now saved exactly as received.
+- The form of the binaries that OpenAPI / Swagger tools return is unchanged.
 - The format of persistent data is unchanged. **During a rolling update**, pods still on 1.32.x respond as before. **Rolling back** restores the previous behavior.
 
 **A spec with `null` entries no longer crashes the gateway.** In 1.32.x and earlier, a `null` path item or parameter in a Swagger 2.0 spec, or a `null` first server in an OpenAPI 3.x spec, crashed the gateway at startup and `openapi generate`. Such entries are now skipped.

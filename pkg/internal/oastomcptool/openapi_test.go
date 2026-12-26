@@ -382,7 +382,7 @@ func TestCreateToolFunction_GET(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets/{petId}", "get", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets/{petId}", "get", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"petId": "42"})
 	require.NoError(t, err)
 	require.Contains(t, string(result), "42")
@@ -417,7 +417,7 @@ func TestCreateToolFunction_POST_JSONBody(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"name": "Fido"},
 	})
@@ -446,7 +446,7 @@ func TestCreateToolFunction_POST_StringBody(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 	// body が JSON 文字列として渡される
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": `{"name":"Fido"}`,
@@ -475,7 +475,7 @@ func TestCreateToolFunction_WithQueryParams(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "get", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "get", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"status": "available"})
 	require.NoError(t, err)
 	require.Equal(t, "available", capturedQuery)
@@ -495,7 +495,7 @@ func TestCreateToolFunction_WithAuthHeader(t *testing.T) {
 	fn := CreateToolFunction(http.DefaultClient,
 		"/resource", "get", op, srv.URL, map[string]string{
 			"Authorization": "Bearer static-token",
-		})
+		}, false)
 
 	result, _, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
@@ -516,7 +516,7 @@ func TestCreateToolFunction_AuthOverrideFromContext(t *testing.T) {
 	fn := CreateToolFunction(http.DefaultClient,
 		"/resource", "get", op, srv.URL, map[string]string{
 			"Authorization": "Bearer static-token",
-		})
+		}, false)
 
 	ctx := contexts.ToRequestAuthHeader(context.Background(), "override-token")
 	result, _, err := fn(ctx, map[string]any{})
@@ -541,7 +541,7 @@ func TestCreateToolFunction_AuthOverrideFromContext_LowercaseConfigKey(t *testin
 	fn := CreateToolFunction(http.DefaultClient,
 		"/resource", "get", op, srv.URL, map[string]string{
 			"authorization": "Bearer static-token",
-		})
+		}, false)
 
 	ctx := contexts.ToRequestAuthHeader(context.Background(), "override-token")
 	// map の走査順に依存していないことを確かめるため、何度か呼ぶ。
@@ -574,8 +574,9 @@ func TestCreateToolFunction_InvalidPathParam(t *testing.T) {
 		"get",
 		op,
 		"http://example.com",
-		nil)
-
+		nil,
+		false,
+	)
 	// パスパラメータに "/" を含む場合エラー
 	_, _, err := fn(context.Background(), map[string]any{"id": "a/b"})
 	require.Error(t, err)
@@ -590,7 +591,9 @@ func TestCreateToolFunction_UnsupportedMethod(t *testing.T) {
 		"UNKNOWN",
 		op,
 		"http://example.com",
-		nil)
+		nil,
+		false,
+	)
 
 	_, _, err := fn(context.Background(), map[string]any{})
 	require.Error(t, err)
@@ -626,7 +629,7 @@ func TestCreateToolFunction_FormURLEncoded(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/login", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/login", "post", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"username": "alice"})
 	require.NoError(t, err)
 	require.Contains(t, capturedContentType, "application/x-www-form-urlencoded")
@@ -641,7 +644,7 @@ func TestCreateToolFunction_DELETE(t *testing.T) {
 	defer srv.Close()
 
 	op := &openapi3.Operation{}
-	fn := CreateToolFunction(http.DefaultClient, "/resource/1", "delete", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/resource/1", "delete", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
 	_ = result
@@ -1084,7 +1087,7 @@ func TestCreateToolFunction_BodyAsNonMapString(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 	// body が非JSONの文字列（数値など）の場合
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": 42,
@@ -1112,7 +1115,7 @@ func TestCreateToolFunction_ExtractParameters_BodyInParam(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/resource", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/resource", "post", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{
 		"myBody": map[string]any{"key": "value"},
 	})
@@ -1142,7 +1145,7 @@ func TestCreateToolFunction_PATCH(t *testing.T) {
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/resource/1", "patch", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/resource/1", "patch", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"name": "new-name"},
 	})
@@ -2138,7 +2141,7 @@ func TestCreateToolFunction_Multipart_FileBase64(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": base64.StdEncoding.EncodeToString(content),
 	})
@@ -2175,7 +2178,7 @@ func TestCreateToolFunction_Multipart_FileObjectValue(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"filename":    "report.pdf",
@@ -2215,7 +2218,7 @@ func TestCreateToolFunction_Multipart_FileObjectValue_Base64DetectsContentType(t
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"filename": "sample.pdf",
@@ -2252,7 +2255,7 @@ func TestCreateToolFunction_Multipart_FileObjectValue_ExplicitContentTypeNotOver
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"contentType": "application/custom",
@@ -2289,7 +2292,7 @@ func TestCreateToolFunction_Multipart_FileObjectValue_TextDetectsContentType(t *
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"text": text},
 	})
@@ -2328,7 +2331,7 @@ func TestCreateToolFunction_Multipart_FileObjectValue_Base64LargeBodyKeepsLeadin
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"base64": base64.StdEncoding.EncodeToString(content),
@@ -2364,7 +2367,7 @@ func TestCreateToolFunction_Multipart_FileRawString(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{"file": raw})
 	require.NoError(t, err)
 	require.Equal(t, []byte(raw), capturedContent)
@@ -2393,7 +2396,7 @@ func TestCreateToolFunction_Multipart_MultipleFiles(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"files": []any{
 			base64.StdEncoding.EncodeToString([]byte("one")),
@@ -2429,7 +2432,7 @@ func TestCreateToolFunction_Multipart_NestedObjectExpandedToBracketFields(t *tes
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{"name": "foo", "tags": []any{"a", "b"}},
 	})
@@ -2471,7 +2474,7 @@ func TestCreateToolFunction_Multipart_NestedObjectExpansion_RestoresBracketedPro
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{"filter_status": "active"},
 	})
@@ -2528,7 +2531,7 @@ func TestCreateToolFunction_Multipart_NestedBinaryField_Resolved(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	thumbnailURL := urlSrv.URL + "/thumb.png"
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{"thumbnail": thumbnailURL},
@@ -2577,7 +2580,7 @@ func TestCreateToolFunction_Multipart_NestedBinaryField_FileObjectValue_Filename
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{
 			"thumbnail": map[string]any{
@@ -2613,7 +2616,7 @@ func TestCreateToolFunction_Multipart_ArrayExpandedToIndexedFields(t *testing.T)
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"tags": []any{"a", "b", "c"},
 	})
@@ -2655,7 +2658,7 @@ func TestCreateToolFunction_Multipart_NestedNilAndEmptyStringFieldsOmitted(t *te
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{
 			"name":  "foo",
@@ -2714,7 +2717,7 @@ func TestCreateToolFunction_Multipart_OneOfWithoutDiscriminator_UsesMergedFallba
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"item": map[string]any{
 			"name":          "foo",
@@ -2812,7 +2815,7 @@ func TestCreateToolFunction_Multipart_ArrayOfObjects_OneOfDiscriminator_UsesMatc
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"parent": map[string]any{
 			"title": "example title",
@@ -2880,7 +2883,7 @@ func TestCreateToolFunction_FormURLEncoded_ComplexValue(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"filters": map[string]any{"status": "active"},
 	})
@@ -2919,7 +2922,7 @@ func TestCreateToolFunction_FormURLEncoded_ArrayExpandedToIndexedFields(t *testi
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"metadata": map[string]any{"tags": []any{"a", "b"}},
 	})
@@ -2977,7 +2980,7 @@ func TestCreateToolFunction_FormURLEncoded_OneOfDiscriminator_UsesMatchingBranch
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/search", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"item": map[string]any{"type": "TypeA", "filter_status": "active"},
 	})
@@ -3018,7 +3021,7 @@ func TestCreateToolFunction_FormURLEncoded_FileFromURL_ObjectValue(t *testing.T)
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"url": fileSrv.URL + "/f"},
 	})
@@ -3046,7 +3049,7 @@ func TestCreateToolFunction_FormURLEncoded_FileExplicitBase64Key(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"base64": base64.StdEncoding.EncodeToString(content)},
 	})
@@ -3082,7 +3085,7 @@ func TestCreateToolFunction_FormURLEncoded_FileRawURLString(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": fileSrv.URL + "/f",
 	})
@@ -3117,7 +3120,7 @@ func TestCreateToolFunction_FormURLEncoded_FileArray_AddsMultipleValues(t *testi
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"files": []any{
 			base64.StdEncoding.EncodeToString(one),
@@ -3150,7 +3153,7 @@ func TestCreateToolFunction_FormURLEncoded_FileFromURL_HTTPError(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"url": fileSrv.URL + "/missing"},
 	})
@@ -3196,7 +3199,7 @@ func TestCreateToolFunction_Multipart_FileFromURL(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	// 署名付きURL相当（クエリ付き）
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": fileSrv.URL + "/files/report.pdf?X-Signature=abc123&Expires=9999999999",
@@ -3245,7 +3248,7 @@ func TestCreateToolFunction_Multipart_FileFromURL_NoContentTypeHeaderDetectsCont
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": fileSrv.URL + "/files/report.pdf",
 	})
@@ -3291,7 +3294,7 @@ func TestCreateToolFunction_Multipart_FileFromURL_ObjectValueOverrides(t *testin
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"filename":    "renamed.bin",
@@ -3327,7 +3330,7 @@ func TestCreateToolFunction_Multipart_FileFromURL_HTTPError(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": fileSrv.URL + "/files/secret.pdf",
 	})
@@ -3360,7 +3363,7 @@ func TestCreateToolFunction_Multipart_FileFromURL_AllowLocalFalse_RejectsHTTP(t 
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": fileSrv.URL + "/secret.txt",
 	})
@@ -3541,7 +3544,7 @@ func TestCreateToolFunction_Multipart_FileExplicitURLKey(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"url": fileSrv.URL + "/f"},
 	})
@@ -3564,7 +3567,7 @@ func TestCreateToolFunction_Multipart_FileExplicitURLKey_RejectsNonHTTPValue(t *
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"url": "not-a-url"},
 	})
@@ -3596,7 +3599,7 @@ func TestCreateToolFunction_Multipart_FileExplicitBase64Key(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"base64": base64.StdEncoding.EncodeToString(content)},
 	})
@@ -3621,7 +3624,7 @@ func TestCreateToolFunction_Multipart_FileExplicitBase64Key_InvalidBase64Errors(
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"base64": "not valid base64!!!"},
 	})
@@ -3646,7 +3649,7 @@ func TestCreateToolFunction_Multipart_FileExplicitBase64Key_MaxSizeExceeded(t *t
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"base64": base64.StdEncoding.EncodeToString(
@@ -3682,7 +3685,7 @@ func TestCreateToolFunction_Multipart_FileExplicitTextKey(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{"text": text},
 	})
@@ -3708,7 +3711,7 @@ func TestCreateToolFunction_Multipart_FileContentLegacy_MaxSizeExceeded(t *testi
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": "this raw string is definitely longer than five bytes",
 	})
@@ -3747,7 +3750,7 @@ func TestCreateToolFunction_Multipart_FileExplicitKeyPriority_URLWinsOverBase64(
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file": map[string]any{
 			"url":    fileSrv.URL + "/f",
@@ -4127,7 +4130,7 @@ func TestCreateToolFunction_QueryParamWithBrackets_UsesOriginalNameOnWire(t *tes
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "get", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "get", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"tag_": "cute"})
 	require.NoError(t, err)
 	require.NotEmpty(t, result)
@@ -4163,8 +4166,9 @@ func TestCreateToolFunction_PathParamWithBrackets_UsesOriginalNameOnWire(t *test
 		"get",
 		op,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{"filter_id": "42"})
 	require.NoError(t, err)
 	require.NotEmpty(t, result)
@@ -4201,7 +4205,7 @@ func TestCreateToolFunction_FormURLEncodedParamWithBrackets_UsesOriginalNameOnWi
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"tag_": "cute"})
 	require.NoError(t, err)
 	require.NotEmpty(t, result)
@@ -4243,7 +4247,7 @@ func TestCreateToolFunction_MultipartParamWithBrackets_UsesOriginalNameOnWire(t 
 		},
 	}
 
-	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 	result, _, err := fn(context.Background(), map[string]any{"tag_": "cute"})
 	require.NoError(t, err)
 	require.NotEmpty(t, result)
@@ -4331,7 +4335,7 @@ func TestCreateToolFunction_JSONBody_FileBareBase64String(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"file": base64.StdEncoding.EncodeToString(content),
@@ -4363,7 +4367,7 @@ func TestCreateToolFunction_JSONBody_FileObjectValueBase64(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"file": map[string]any{"base64": base64.StdEncoding.EncodeToString(content)},
@@ -4401,7 +4405,7 @@ func TestCreateToolFunction_JSONBody_FileFromURLBareString(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"file": fileSrv.URL + "/report.pdf"},
 	})
@@ -4437,7 +4441,7 @@ func TestCreateToolFunction_JSONBody_FileObjectValueURL(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"file": map[string]any{"url": fileSrv.URL + "/report.pdf"},
@@ -4469,7 +4473,7 @@ func TestCreateToolFunction_JSONBody_FileObjectValueText(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"file": map[string]any{"text": text},
@@ -4514,7 +4518,7 @@ func TestCreateToolFunction_JSONBody_NestedBinaryField_Resolved(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"metadata": map[string]any{
@@ -4566,7 +4570,7 @@ func TestCreateToolFunction_JSONBody_NestedArrayBinaryField_Resolved(t *testing.
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"items": []any{
@@ -4609,7 +4613,7 @@ func TestCreateToolFunction_JSONBody_ArrayOfBinary_MultipleFiles(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"files": []any{
@@ -4650,7 +4654,7 @@ func TestCreateToolFunction_JSONBody_NonBinaryFieldUnchanged(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"name": "some plain text, not base64",
@@ -4681,7 +4685,7 @@ func TestCreateToolFunction_JSONBody_FileNullValue_PassesThroughUnchanged(t *tes
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"file": nil},
 	})
@@ -4709,7 +4713,7 @@ func TestCreateToolFunction_JSONBody_FileEmptyStringValue_PassesThroughUnchanged
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"file": ""},
 	})
@@ -4747,7 +4751,7 @@ func TestCreateToolFunction_JSONBody_NestedBinaryFieldNullValue_PassesThroughUnc
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"metadata": map[string]any{"thumbnail": nil},
@@ -4785,7 +4789,7 @@ func TestCreateToolFunction_JSONBody_ArrayOfBinary_EmptyElementsPassThrough(t *t
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"files": []any{
@@ -4828,7 +4832,7 @@ func TestCreateToolFunction_JSONBody_FileFromURL_HTTPError(t *testing.T) {
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"file": fileSrv.URL + "/secret.pdf"},
 	})
@@ -4882,7 +4886,9 @@ func TestCreateToolFunction_JSONBody_TopLevelOneOfDiscriminator_BranchSelectsFil
 		"post",
 		jsonOperation(schema),
 		srv.URL,
-		nil)
+		nil,
+		false,
+	)
 
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"kind": "B", "payload": "hello"},
@@ -4920,7 +4926,7 @@ func TestCreateToolFunction_JSONBody_SanitizedKeyRestored_WithoutBinary(t *testi
 		},
 	})
 
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"user_name": "x"},
 	})
@@ -4962,7 +4968,7 @@ func TestCreateToolFunction_JSONBody_MultipleSiblingBinaryFields(t *testing.T) {
 	})
 
 	rawB64 := base64.StdEncoding.EncodeToString([]byte("raw bytes"))
-	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/upload", "post", op, srv.URL, nil, false)
 	_, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{
 			"front": rawB64,
@@ -5080,7 +5086,7 @@ func TestCreateToolFunction_JSONBodyOnGETAndDELETE(t *testing.T) {
 			schema := BuildInputSchema(op)
 			require.Contains(t, schema["properties"], "body")
 
-			fn := CreateToolFunction(http.DefaultClient, "/search", method, op, srv.URL, nil)
+			fn := CreateToolFunction(http.DefaultClient, "/search", method, op, srv.URL, nil, false)
 			_, _, err := fn(context.Background(), map[string]any{
 				"body": map[string]any{"ids_": []any{"1", "2"}},
 			})
@@ -5124,7 +5130,7 @@ func TestCreateToolFunction_FormURLEncodedOnGET(t *testing.T) {
 			},
 		}},
 	}
-	fn := CreateToolFunction(http.DefaultClient, "/search", "get", op, srv.URL, nil)
+	fn := CreateToolFunction(http.DefaultClient, "/search", "get", op, srv.URL, nil, false)
 
 	_, _, err := fn(context.Background(), map[string]any{"name": "x"})
 	require.NoError(t, err)

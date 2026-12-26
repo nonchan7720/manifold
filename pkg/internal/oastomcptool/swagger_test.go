@@ -411,8 +411,9 @@ func TestCreateToolFunctionSwagger_GET(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{"petId": "99"})
 	require.NoError(t, err)
 	require.Contains(t, string(result), "99")
@@ -448,8 +449,9 @@ func TestCreateToolFunctionSwagger_POST_Body(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"name": "Buddy"},
 	})
@@ -482,8 +484,9 @@ func TestCreateToolFunctionSwagger_WithQueryParam(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{"status": "sold"})
 	require.NoError(t, err)
 	require.Equal(t, "sold", capturedQuery)
@@ -502,8 +505,9 @@ func TestCreateToolFunctionSwagger_UnsupportedMethod(t *testing.T) {
 		nil,
 		spec,
 		"http://example.com",
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported HTTP method")
@@ -525,8 +529,9 @@ func TestCreateToolFunctionSwagger_InvalidPathParam(t *testing.T) {
 		nil,
 		spec,
 		"http://example.com",
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{"id": "../evil"})
 	require.Error(t, err)
 }
@@ -554,7 +559,9 @@ func TestCreateToolFunctionSwagger_AuthOverrideFromContext(t *testing.T) {
 		srv.URL,
 		map[string]string{
 			"Authorization": "Bearer static",
-		})
+		},
+		false,
+	)
 
 	ctx := contexts.ToRequestAuthHeader(context.Background(), "override")
 	result, _, err := fn(ctx, map[string]any{})
@@ -582,8 +589,9 @@ func TestCreateToolFunctionSwagger_DELETE(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
 	_ = result
@@ -619,8 +627,9 @@ func TestCreateToolFunctionSwagger_PATCH(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{
 		"body": map[string]any{"name": "updated"},
 	})
@@ -921,8 +930,9 @@ func TestCreateToolFunctionSwagger_MultipartFileBase64(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"upload": base64.StdEncoding.EncodeToString(content),
 	})
@@ -976,8 +986,9 @@ func TestCreateToolFunctionSwagger_MultipartFileFromURL(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"upload": fileSrv.URL + "/files/report.pdf?sig=abc123",
 	})
@@ -1016,8 +1027,9 @@ func TestCreateToolFunctionSwagger_MultipartWithNonFileField(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"upload":  base64.StdEncoding.EncodeToString([]byte("data")),
 		"caption": "hello",
@@ -1046,8 +1058,9 @@ func TestCreateToolFunctionSwagger_PUT(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
 	require.NotEmpty(t, result)
@@ -1078,8 +1091,9 @@ func TestCreateToolFunctionSwagger_FormData(t *testing.T) {
 		nil,
 		spec,
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	result, _, err := fn(context.Background(), map[string]any{
 		"username": "alice",
 		"password": "secret",
@@ -1135,8 +1149,9 @@ func callSwaggerJSONBody(
 		nil,
 		spec,
 		baseURL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{"body": body})
 	return err
 }
@@ -1489,8 +1504,9 @@ func TestCreateToolFunctionSwagger_BracketNamesRestored(t *testing.T) {
 		nil,
 		&openapi2.T{},
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"id_":           "42",
 		"tag_":          "a",
@@ -1532,8 +1548,9 @@ func TestCreateToolFunctionSwagger_BodyOriginalBracketKeyPassesThrough(t *testin
 		nil,
 		&openapi2.T{},
 		srv.URL,
-		nil)
-
+		nil,
+		false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"id_":      "42",
 		"payload_": map[string]any{"ids[]": []any{"1"}},
@@ -1559,8 +1576,8 @@ func TestCreateToolFunctionSwagger_FormDataBracketNamesRestored(t *testing.T) {
 		},
 	}
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/items", "post", op, nil, &openapi2.T{}, srv.URL, nil)
-
+		http.DefaultClient, "/items", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{"ids_": "1", "name": "x"})
 	require.NoError(t, err)
 	require.Equal(t, url.Values{"ids[]": {"1"}, "name": {"x"}}, gotForm)
@@ -1584,8 +1601,8 @@ func TestCreateToolFunctionSwagger_MultipartBracketNameRestored(t *testing.T) {
 		},
 	}
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/upload", "post", op, nil, &openapi2.T{}, srv.URL, nil)
-
+		http.DefaultClient, "/upload", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"files_": base64.StdEncoding.EncodeToString([]byte("hello")),
 	})
@@ -1620,7 +1637,8 @@ func TestCreateToolFunctionSwagger_BodyOnGETAndDELETE(t *testing.T) {
 				},
 			}
 			fn := CreateToolFunctionSwagger(
-				http.DefaultClient, "/search", method, op, nil, &openapi2.T{}, srv.URL, nil)
+				http.DefaultClient, "/search", method, op, nil, &openapi2.T{}, srv.URL, nil, false,
+			)
 
 			_, _, err := fn(context.Background(), map[string]any{
 				"q":    "x",
@@ -1656,7 +1674,8 @@ func TestCreateToolFunctionSwagger_FormDataOnGET(t *testing.T) {
 		Parameters: []*openapi2.Parameter{{Name: "name", In: "formData"}},
 	}
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/search", "get", op, nil, &openapi2.T{}, srv.URL, nil)
+		http.DefaultClient, "/search", "get", op, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 
 	_, _, err := fn(context.Background(), map[string]any{"name": "x"})
 	require.NoError(t, err)
@@ -1785,8 +1804,8 @@ func TestCreateToolFunctionSwagger_FormDataArrayCollectionFormat(t *testing.T) {
 				}},
 			}
 			fn := CreateToolFunctionSwagger(
-				http.DefaultClient, "/items", "post", op, nil, &openapi2.T{}, srv.URL, nil)
-
+				http.DefaultClient, "/items", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+			)
 			_, _, err := fn(context.Background(), map[string]any{"tags_": []any{"a", "b"}})
 			require.NoError(t, err)
 			require.Equal(t, url.Values{"tags[]": tt.want}, gotForm)
@@ -1819,8 +1838,8 @@ func TestCreateToolFunctionSwagger_MultipartArrayCollectionFormat(t *testing.T) 
 		},
 	}
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/upload", "post", op, nil, &openapi2.T{}, srv.URL, nil)
-
+		http.DefaultClient, "/upload", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 	_, _, err := fn(context.Background(), map[string]any{
 		"file":  base64.StdEncoding.EncodeToString([]byte("hello")),
 		"csv":   []any{"a", "b"},
@@ -1899,15 +1918,20 @@ func TestCreateToolFunctionSwagger_BinaryResponseIsRaw(t *testing.T) {
 
 	op := &openapi2.Operation{Parameters: []*openapi2.Parameter{{Name: "fail", In: "query"}}}
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/image", "get", op, nil, &openapi2.T{}, srv.URL, nil)
+		http.DefaultClient, "/image", "get", op, nil, &openapi2.T{}, srv.URL, nil, true,
+	)
 
-	body, contentType, err := fn(context.Background(), map[string]any{})
+	ctx, isBinary := WithBinaryReport(t.Context())
+	body, contentType, err := fn(ctx, map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "image/png", contentType)
 	require.Equal(t, payload, body)
+	require.True(t, isBinary())
 
-	// エラー応答も生のまま返す。
-	_, _, err = fn(context.Background(), map[string]any{"fail": "1"})
+	// エラー応答も、生のまま返す。
+	ctx, isBinary = WithBinaryReport(t.Context())
+	_, _, err = fn(ctx, map[string]any{"fail": "1"})
+	require.False(t, isBinary())
 	upstreamErr, ok := errors.AsType[*UpstreamHTTPError](err)
 	require.True(t, ok)
 	require.Equal(t, http.StatusNotFound, upstreamErr.StatusCode)

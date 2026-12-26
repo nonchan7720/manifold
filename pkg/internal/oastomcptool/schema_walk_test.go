@@ -65,7 +65,7 @@ func TestInputSchema_SharedRefs_DoNotExplode(t *testing.T) {
 				var schema map[string]any
 				finishesWithin(t, 10*time.Second, func() {
 					schema = BuildInputSchema(op)
-					CreateToolFunction(http.DefaultClient, "/x", "post", op, "http://x", nil)
+					CreateToolFunction(http.DefaultClient, "/x", "post", op, "http://x", nil, false)
 				})
 				assertSharedRefInputSchema(t, kind, ct, schema)
 			})
@@ -98,8 +98,9 @@ func TestInputSchema_SharedRefs_DoNotExplode(t *testing.T) {
 						nil,
 						&doc,
 						"http://x",
-						nil)
-
+						nil,
+						false,
+					)
 				})
 				assertSharedRefInputSchema(t, kind, "application/json", schema)
 			})
