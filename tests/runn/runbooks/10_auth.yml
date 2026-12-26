@@ -76,7 +76,7 @@ steps:
       current.res.status == 401
       && hasPrefix(current.res.headers["Www-Authenticate"][0], "Bearer ")
   lowercase_scheme:
-    desc: The Bearer prefix is case-sensitive, so "bearer <token>" is 401
+    desc: The Bearer scheme is case-insensitive (RFC 9110), so "bearer <token>" is accepted
     req:
       /mcp/petstore:
         post:
@@ -86,7 +86,11 @@ steps:
           body:
             application/json:
               {jsonrpc: "2.0", id: 5, method: tools/list}
-    test: current.res.status == 401
+    test: |
+      let rpc = fromJSON(trimPrefix(filter(split(current.res.rawBody, "\n"), hasPrefix(#, "data:"))[0], "data:"));
+      current.res.status == 200
+      && rpc.error == nil
+      && len(rpc.result.tools) > 0
   empty_authorization:
     desc: An empty Authorization header is 401
     req:

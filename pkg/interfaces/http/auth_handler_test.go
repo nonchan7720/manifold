@@ -1703,7 +1703,7 @@ func TestTokenEndpoint_RefreshToken_InvalidSessionData(t *testing.T) {
 
 	h.TokenEndpoint(rw, req, srv)
 
-	require.Equal(t, http.StatusUnauthorized, rw.Code)
+	require.Equal(t, http.StatusBadRequest, rw.Code)
 }
 
 func TestTokenEndpoint_RefreshToken_ClientIDMismatch(t *testing.T) {
@@ -1763,7 +1763,7 @@ func TestTokenEndpoint_RefreshToken_UpstreamFails(t *testing.T) {
 
 	h.TokenEndpoint(rw, req, &config.Server{Name: "testserver"})
 
-	require.Equal(t, http.StatusUnauthorized, rw.Code)
+	require.Equal(t, http.StatusBadRequest, rw.Code)
 }
 
 func TestTokenEndpoint_RefreshToken_Success(t *testing.T) {
