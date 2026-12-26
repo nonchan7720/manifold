@@ -156,6 +156,12 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 		},
 		{"only a wildcard", []string{"application/*+json"}, nil, "application/json"},
 		{"no json", []string{"application/xml"}, nil, "application/json"},
+		{"only json patch", []string{"application/json-patch+json"}, nil, "application/json"},
+		{
+			"json patch skipped",
+			[]string{"application/json-patch+json", "application/merge-patch+json"}, nil,
+			"application/merge-patch+json",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newRecordingAPI(t)
