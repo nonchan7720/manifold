@@ -477,3 +477,29 @@ paths:
 	require.Equal(t, base64.URLEncoding.EncodeToString([]byte(`{"a":1}`)), text.Text)
 	require.Nil(t, res.StructuredContent)
 }
+
+// profile が application/json のバイナリは、JSON の配列に見えても加工せず、元のボディを base64 で返す。
+func TestBinaryResponse_JSONProfile_IsNotWrapped(t *testing.T) {
+	for _, body := range []string{`[1,2,3]`, `[not json`} {
+		res := callBinaryTool(t, `openapi: 3.0.0
+info: {title: t, version: "1"}
+paths:
+  /file:
+    get:
+      operationId: file
+      responses:
+        "200":
+          description: ok
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+`, "file",
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().
+					Set("Content-Type", `application/octet-stream; profile="application/json"`)
+				_, _ = w.Write([]byte(body))
+			}, storage.NewNoopUploader())
+		require.Equal(t, []mcp.Content{&mcp.TextContent{
+			Text: base64.URLEncoding.EncodeToString([]byte(body)),
+		}}, res.Content)
+		require.Nil(t, res.StructuredContent)
+	}
+}

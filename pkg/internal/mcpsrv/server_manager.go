@@ -526,7 +526,7 @@ func attachTools(
 				}
 				// JSON 内のバイナリフィールドを URL に置き換える（メディアストレージ有効時のみ）
 				var extraLinks []mcp.Content
-				if len(tool.binaryFields) > 0 && isJSONContentType(contentType) {
+				if len(tool.binaryFields) > 0 && !isBinary() && isJSONContentType(contentType) {
 					resp, extraLinks, err = rewriteBinaryFields(
 						ctx, resp, tool.binaryFields, mediaUploader,
 					)
@@ -684,7 +684,8 @@ func generateContent(
 	}
 	switch {
 	case oastomcptool.IsTextContentType(baseType):
-		if contentType != declaredType {
+		// バイナリの応答でここに来るのは、wrapToolFunc が profile の種類に置き換えたとき。
+		if contentType != declaredType || alwaysEncode {
 			return []mcp.Content{binaryTextContent(ctx, fileType, data, alwaysEncode)}, nil
 		}
 		return []mcp.Content{plainTextContent(ctx, fileType, data)}, nil
@@ -720,7 +721,8 @@ func generateContent(
 
 // binaryTextContent は、申告がテキスト・画像・音声のどれでもないボディを text の content にする。
 // UTF-8 として読めないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
-// base64 のテキストは中身を検査できないので、ファイルとして記録する。
+// base64 のテキストは中身を検査できないので、ファイルとして記録する。常に base64 にするもの以外は、
+// 読める部分をテキストとしても検査する（テキストだけを見るガードレールを、すり抜けないようにする）。
 func binaryTextContent(
 	ctx context.Context, fileType string, data []byte, alwaysEncode bool,
 ) mcp.Content {
@@ -728,7 +730,11 @@ func binaryTextContent(
 		return plainTextContent(ctx, fileType, data)
 	}
 	text := base64.URLEncoding.EncodeToString(data)
-	recordEncodedFile(ctx, text, func() guardrail.File {
+	readable := data
+	if alwaysEncode {
+		readable = nil
+	}
+	recordEncodedFile(ctx, text, readable, func() guardrail.File {
 		return guardrail.File{MIMEType: fileType, Data: data}
 	})
 	return &mcp.TextContent{Text: text}

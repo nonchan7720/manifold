@@ -68,9 +68,10 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **How files from A2A agents are returned, and how files are saved to `storage`, changes.**
 
-- Without `storage`, files other than images and audio returned by A2A agents arrived as broken `text` when they were not readable as UTF-8. They are now returned in URL-safe base64. Checking their content requires `guardrail.files.enabled: true`.
+- Without `storage`, a file returned by an A2A agent whose declared type is not an image, audio or text (`text/*`, JSON, XML, YAML) arrived as broken `text` when it was not readable as UTF-8. It is now returned in URL-safe base64. A file of a text type is still returned as is in `text`, even when it is not readable as UTF-8.
+- The readable part of these base64 files is still checked by the guardrail as text. When the guardrail rewrites that text, the rewritten text is returned as before (not base64). Checking the part that is not readable as UTF-8 (Japanese text in Shift_JIS, ...) requires `guardrail.files.enabled: true`. With it enabled, content that used to be checked as text only, such as Shift_JIS text declared as `octet-stream`, is also sent as a file, so the guardrail may reject it.
 - A file saved to `storage` used to be decoded first if its content happened to be valid base64. It is now saved exactly as received.
-- For OpenAPI / Swagger tools, the form of a binary response that the spec declares as binary is unchanged. When the upstream returns a binary the spec does not declare, it is now returned in URL-safe base64 instead of broken `text`, like the files of A2A agents.
+- For OpenAPI / Swagger tools, the form of a binary response that the spec declares as binary is unchanged. When the upstream returns a binary the spec does not declare, it is handled like the files of A2A agents: only what arrived as broken `text` under the same conditions is now base64. Images and audio, files saved to `storage` and returned as resource links, and content readable as UTF-8 are returned in the same form as before.
 - The format of persistent data is unchanged. **During a rolling update**, pods still on 1.32.x respond as before. **Rolling back** restores the previous behavior.
 
 **A spec with `null` entries no longer crashes the gateway.** In 1.32.x and earlier, a `null` path item or parameter in a Swagger 2.0 spec, or a `null` first server in an OpenAPI 3.x spec, crashed the gateway at startup and `openapi generate`. Such entries are now skipped.

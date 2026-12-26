@@ -57,6 +57,12 @@ func WithBinaryReport(ctx context.Context) (_ context.Context, isBinary func() b
 	return context.WithValue(ctx, binaryReportKey{}, &report), report.Load
 }
 
+// IsBinaryReported は、ctx で呼んだ ToolFunc が、バイナリの応答を返したかどうかを返す。
+func IsBinaryReported(ctx context.Context) bool {
+	report, ok := ctx.Value(binaryReportKey{}).(*atomic.Bool)
+	return ok && report.Load()
+}
+
 // reportBinary は、バイナリの応答だったことを WithBinaryReport の呼び出し側へ伝える。
 // spec がバイナリとする operation（declared）の、成功（2xx）かつ実際の Content-Type がテキスト系でない
 // 応答だけを数える。ResponseIsBinary が 2xx の応答だけを見るのに合わせ、3xx（304 等）は数えない。
