@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -391,6 +392,46 @@ func TestGuardrailMiddleware_ResourceReadDisabled(t *testing.T) {
 	require.Empty(t, g.requests)
 }
 
+// 書き換えても、伏せていない数値は変えない（2^53 を超える整数の ID など）。
+func TestGuardrailPostCall_StructuredContentKeepsLargeIntegers(t *testing.T) {
+	result := &mcp.CallToolResult{
+		StructuredContent: json.RawMessage(`{"email":"a@example.com","id":9007199254740993}`),
+	}
+	got, err := guardrailPostCall(t.Context(), &fakeGuardrail{fn: maskEmail},
+		map[string]any{}, GuardrailOptions{PostCall: true}, result)
+	require.NoError(t, err)
+	raw, err := json.Marshal(got.(*mcp.CallToolResult).StructuredContent)
+	require.NoError(t, err)
+	require.Equal(t, `{"email":"[EMAIL]","id":9007199254740993}`, string(raw))
+}
+
+// ガードレールが null に書き換えたら、structuredContent を省く。
+func TestGuardrailPostCall_StructuredContentRewrittenToNull_IsOmitted(t *testing.T) {
+	g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
+		return guardrail.Result{
+			Action: guardrail.ActionIntervened, Texts: []string{" null\n"},
+		}, nil
+	}}
+	got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true},
+		&mcp.CallToolResult{StructuredContent: map[string]any{"a": "b"}})
+	require.NoError(t, err)
+	require.Nil(t, got.(*mcp.CallToolResult).StructuredContent)
+}
+
+// クライアントが読めない数値に書き換えられたら、結果を拒否する。
+func TestGuardrailPostCall_StructuredContentRewrittenToUnreadableNumber_IsRejected(t *testing.T) {
+	g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
+		return guardrail.Result{
+			Action: guardrail.ActionIntervened, Texts: []string{`{"a":1e999}`},
+		}, nil
+	}}
+	_, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true},
+		&mcp.CallToolResult{StructuredContent: map[string]any{"a": "b"}})
+	require.Error(t, err)
+}
+
 // 書き換えは複製に対して行い、バックエンドから受け取った result 自体は変えない。
 func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	embedded := &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
@@ -408,7 +449,7 @@ func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	rewritten := got.(*mcp.CallToolResult)
 	require.Equal(t, "mail [EMAIL]", rewritten.Content[0].(*mcp.EmbeddedResource).Resource.Text)
 	require.Equal(t, "to [EMAIL]", rewritten.Content[1].(*mcp.TextContent).Text)
-	require.Equal(t, map[string]any{"email": "[EMAIL]"}, rewritten.StructuredContent)
+	require.Equal(t, json.RawMessage(`{"email":"[EMAIL]"}`), rewritten.StructuredContent)
 
 	require.Same(t, embedded, result.Content[0])
 	require.Equal(t, "mail a@example.com", embedded.Resource.Text)
@@ -489,6 +530,83 @@ func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T
 			got = append(got, req.Files...)
 		}
 		require.Equal(t, want, got, name)
+	}
+}
+
+// UTF-8 として読めないファイルを base64 で返すようにしても、読める部分は、これまでどおりテキストとして
+// 検査する。ファイルを検査しない構成や、テキストだけを見るガードレールを、すり抜けないようにする。
+func TestGuardrailMiddleware_PostCallChecksReadablePartOfEncodedFile(t *testing.T) {
+	const unmasked, masked = "%PDF-1.7\n\xff\xfe b@example.org", "\x93\xfa a@example.com"
+	encode := func(s string) string { return base64.URLEncoding.EncodeToString([]byte(s)) }
+	for _, tt := range []struct {
+		name, contentType, body, extra string
+		files                          bool
+		wantTexts, want                []string
+	}{
+		{
+			name: "files disabled", contentType: "application/pdf", body: unmasked,
+			wantTexts: []string{"%PDF-1.7\n\ufffd\ufffd b@example.org"},
+			want:      []string{encode(unmasked)},
+		},
+		{
+			name: "files enabled", contentType: "application/pdf", body: unmasked, files: true,
+			wantTexts: []string{"%PDF-1.7\n\ufffd\ufffd b@example.org"},
+			want:      []string{encode(unmasked)},
+		},
+		{
+			name: "rewritten", contentType: "application/octet-stream", body: masked,
+			wantTexts: []string{"\ufffd\ufffd a@example.com"},
+			want:      []string{"\ufffd\ufffd [EMAIL]"},
+		},
+		{
+			name: "only another text is rewritten", contentType: "application/pdf",
+			body: unmasked, extra: "a@example.com",
+			wantTexts: []string{"%PDF-1.7\n\ufffd\ufffd b@example.org", "a@example.com"},
+			want:      []string{encode(unmasked), "[EMAIL]"},
+		},
+		{
+			// 同じ文字列の別のテキストは、ファイルの base64 とは別に検査する。
+			name: "same text elsewhere", contentType: "application/pdf",
+			body: unmasked, extra: encode(unmasked),
+			wantTexts: []string{"%PDF-1.7\n\ufffd\ufffd b@example.org", encode(unmasked)},
+			want:      []string{encode(unmasked), encode(unmasked)},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+			srv.AddTool(
+				&mcp.Tool{Name: "file", InputSchema: map[string]any{"type": "object"}},
+				func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					content, err := generateContent(
+						ctx, tt.contentType, []byte(tt.body), false, storage.NewNoopUploader(),
+					)
+					if tt.extra != "" {
+						content = append(content, &mcp.TextContent{Text: tt.extra})
+					}
+					return &mcp.CallToolResult{Content: content}, err
+				},
+			)
+			g := &fakeGuardrail{fn: maskEmail}
+			srv.AddReceivingMiddleware(NewGuardrailMiddleware("svc", "svc", g, GuardrailOptions{
+				PostCall: true, Files: tt.files, MaxFileBytes: 1024,
+			}))
+			res, err := connectTestClient(t, t.Context(), srv).
+				CallTool(t.Context(), &mcp.CallToolParams{Name: "file"})
+			require.NoError(t, err)
+
+			require.Len(t, g.requests, 1)
+			require.Equal(t, tt.wantTexts, g.requests[0].Texts)
+			var wantFiles []guardrail.File
+			if tt.files {
+				wantFiles = []guardrail.File{{MIMEType: tt.contentType, Data: []byte(tt.body)}}
+			}
+			require.Equal(t, wantFiles, g.requests[0].Files)
+			got := make([]string, 0, len(res.Content))
+			for _, c := range res.Content {
+				got = append(got, c.(*mcp.TextContent).Text)
+			}
+			require.Equal(t, tt.want, got)
+		})
 	}
 }
 

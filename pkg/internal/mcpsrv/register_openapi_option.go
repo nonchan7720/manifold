@@ -28,7 +28,7 @@ type registerOpenAPIOption struct {
 	// config.DefaultOpenAPICallTimeout。
 	callTimeout time.Duration
 	// legacyParameters は、1.32.x までと同じ input schema を作る（OpenAPI 3.x のパスに書かれた
-	// parameters を読まず、送らないヘッダーも載せる）。1.32.x までの "manifold openapi generate" が
+	// parameters と "+json" などのリクエストボディを読まず、送らないヘッダーも載せる）。1.32.x までの "manifold openapi generate" が
 	// 書いた tools.file との照合にだけ使う。
 	legacyParameters bool
 }

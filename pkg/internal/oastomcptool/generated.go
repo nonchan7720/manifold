@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi2"
@@ -110,18 +111,38 @@ func generatedSpecSection(ctx context.Context, source *SpecSource) (map[string]a
 	if err := json.Unmarshal(raw, &specMap); err != nil {
 		return nil, fmt.Errorf("decode spec: %w", err)
 	}
+	if source.Swagger != nil {
+		keepEmptyConsumes(source.Swagger, specMap)
+	}
 	return specMap, nil
 }
 
-// WriteGeneratedCatalog encodes g as YAML (2-space indent) to w.
-func WriteGeneratedCatalog(w io.Writer, g *GeneratedCatalog) (rErr error) {
-	enc := yaml.NewEncoder(w, yaml.Indent(2), yaml.IndentSequence(true))
-	defer func() {
-		if err := enc.Close(); rErr == nil {
-			rErr = err
+// keepEmptyConsumes は、kin-openapi が書き出さない operation の空の consumes を specMap に戻す。
+// 空の配列は全体の consumes を打ち消すので、落とすと、読み戻したときに送る Content-Type が変わる。
+func keepEmptyConsumes(spec *openapi2.T, specMap map[string]any) {
+	if len(spec.Consumes) == 0 {
+		return
+	}
+	paths, _ := specMap["paths"].(map[string]any)
+	for path, item := range spec.Paths {
+		if item == nil {
+			continue
 		}
-	}()
-	return enc.Encode(g)
+		operations, _ := paths[path].(map[string]any)
+		for method, operation := range item.Operations() {
+			if operation.Consumes == nil || len(operation.Consumes) > 0 {
+				continue
+			}
+			if written, ok := operations[strings.ToLower(method)].(map[string]any); ok {
+				written["consumes"] = []any{}
+			}
+		}
+	}
+}
+
+// WriteGeneratedCatalog encodes g as YAML (2-space indent) to w.
+func WriteGeneratedCatalog(w io.Writer, g *GeneratedCatalog) error {
+	return encodeCatalogYAML(w, g)
 }
 
 // ReadGeneratedCatalog decodes a generated tools file from r, rejecting an

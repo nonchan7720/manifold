@@ -18,7 +18,7 @@ mcpServers:
     baseURL: https://example.com
 ```
 
-`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
+`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。Swagger 2.x では `host` と `basePath` から決め、`host` が無ければ spec を置いたディレクトリの URL を使います（`https://example.com/docs/swagger.json` なら `https://example.com/docs`）。このとき `basePath` は使わず、結果が変わる場合は警告を出します。spec の URL が `.json`・`.yaml`・`.yml` で終わらないときは、spec を取得したホストに `basePath` を付けます（`schemes` が `https` だけなら、`http://` で取得した spec でも `https://` にします）。次の場合は URL を決められないので、`baseURL` を設定してください: `host` も `basePath` も無く、spec の URL も `.json` などで終わらない場合、`host` の無い spec をファイルや `configmap://` から読む場合、`schemes` が `https` だけの spec を、ポートを指定した `http://` の URL（`.json` などで終わらないもの）で取得する場合。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
 
 OpenAPI 3 の spec が別の文書を `$ref` で参照している場合、Manifold はその文書も取得します。何を取得できるかは、`spec` の取得元で決まります。
 
@@ -45,6 +45,7 @@ operation 1 つが MCP ツール 1 つになります。ツール名は `operati
 - **パスに書かれたパラメータ**: パスに書いた `parameters` は、そのパスのすべての operation に効きます。`name` と `in` が同じパラメータを operation でも定義していれば、operation の定義を使います。
 - **ヘッダーと Cookie のパラメータ**（`in: header` / `in: cookie`）: リクエストのヘッダーと Cookie として送ります。`headers` に設定したヘッダーと Cookie、ゲートウェイが付ける資格情報は上書きしません。`Accept`・`Accept-Encoding`・`Content-Type`・`Authorization` と、`Host` のように接続を制御するヘッダーは、spec にパラメータとして書かれていても送らず、ツールの引数にも載せません。Cookie に使えない文字（`;` など）を含む値はエラーになります。別のホストへのリダイレクトには付けません。
 - **GET / DELETE のリクエストボディ**: spec がリクエストボディ（OpenAPI 3.x の `requestBody`、Swagger 2.x の `in: body` / `in: formData`）を定義していれば、メソッドに関係なく input schema に載り、呼び出し側が値を渡したときに送信します。GET / DELETE で値が渡されなければ、ボディも `Content-Type` も送りません。
+- **リクエストボディの Content-Type（OpenAPI 3.x）**: `application/json`、`application/x-www-form-urlencoded`、`multipart/form-data` の順に、spec にあるものを使います。どれも無ければ、パラメータ付きのもの（`application/json; charset=utf-8`）と `+json` のもの（`application/vnd.api+json`）を使います。JSON は spec に書かれた `Content-Type` で送ります。フォームは `charset` などを付けずに送ります（`multipart/form-data` には境界を付けます）。`*/*` や `application/*` だけのときは JSON で送ります。当てはまるものが複数あれば、名前の順で先のものを使います。次のボディには対応していません（ツールの引数に載りません）: XML やプレーンテキストだけのもの、`+json` で最上位が配列のもの（`application/json-patch+json` など）、上の 3 つに完全に一致しないボディのうち、スキーマが無いものと、引数の名前（JSON なら `body`、フォームなら各フィールド）が同じ operation のパラメータとぶつかるもの。Swagger 2.x の `in: body` は、`consumes` に `application/json` が無く `+json` のものがあれば、それを `Content-Type` にします（複数あれば名前の順で先のもの。配列を送る `application/json-patch+json` は除きます）。
 - **query パラメータの object / 配列**: OpenAPI 3.x では `style` / `explode`、Swagger 2.x では `collectionFormat` に従って送ります。たとえば `style: deepObject` の `filter: {status: "open"}` は `filter[status]=open`、`style: form`（既定は `explode: true`）の配列 `[1, 2]` は `ids=1&ids=2`、`explode: false` なら `ids=1,2` です。`style: form` で `explode: true` の object は、プロパティ名がそのままクエリ名になります（`status=open`）。object のプロパティから作るクエリ名（`form` なら `status`、`deepObject` なら `filter[status]`）が、spec のパスに書かれたクエリや同じ operation の別の query パラメータと衝突するときは、リクエストを送らずエラーにします（エラー文には名前だけを含め、値は含めません）。
 - **Swagger 2.x の `in: formData` の配列**: `collectionFormat` に従って送ります。既定の `csv` は `a,b`、`ssv` は空白、`tsv` はタブ、`pipes` は `|` で連結し、`multi` は同じ名前のフィールドを要素ごとに繰り返します。
 

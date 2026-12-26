@@ -591,6 +591,10 @@ func wrapToolFunc(tool ToolFunc) ToolFunc {
 			// JSON でないか、content type をパースできない場合はそのまま返す
 			return resp, contentType, nil
 		}
+		if oastomcptool.IsBinaryReported(ctx) {
+			// base64 で返すボディなので、JSON の配列に見えても加工しない
+			return resp, wrappedType, nil
+		}
 		v, err := wrapIfArray(resp)
 		if err != nil {
 			return nil, "", err
