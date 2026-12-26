@@ -404,6 +404,8 @@ type extractParameter struct {
 	// queryCollectionFormats は Swagger 2.x の in: query 配列の collectionFormat。formData 用の
 	// collectionFormats とキーが衝突しうるので別に持つ。
 	queryCollectionFormats map[string]string
+	// headerParams は in: header / in: cookie のパラメータ。
+	headerParams []headerParam
 }
 
 // sanitizeParamName converts an OpenAPI parameter/property name into one that is
@@ -1326,18 +1328,27 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart   = false
 		paramNameMap  = map[string]string{}
 		queryStyles   = map[string]openapi3.SerializationMethod{}
+		headerParams  []headerParam
 	)
 
 	for _, paramRef := range operation.Parameters {
 		p := paramRef.Value
 		name := sanitizeParamName(p.Name)
-		paramNameMap[name] = p.Name
 		switch p.In {
 		case "path":
 			pathParams = append(pathParams, name)
+			paramNameMap[name] = p.Name
 		case "query":
 			queryParams = append(queryParams, name)
+			paramNameMap[name] = p.Name
 			queryStyles[name] = queryParamSerialization(p)
+		case "header", "cookie":
+			headerParams = append(headerParams, headerParam{
+				input:   name,
+				name:    p.Name,
+				cookie:  p.In == "cookie",
+				explode: p.Explode != nil && *p.Explode,
+			})
 		case "body":
 			bodyParams = append(bodyParams, name)
 		}
@@ -1374,6 +1385,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart:   isMultipart,
 		paramNameMap:  paramNameMap,
 		queryStyles:   queryStyles,
+		headerParams:  headerParams,
 	}
 }
 
@@ -2563,7 +2575,7 @@ func methodAlwaysSendsBody(method string) bool {
 // CreateToolFunction creates a tool function for an OpenAPI 3.x operation.
 //
 // リクエストボディは、spec が定義していて呼び出し側が値を渡していれば、メソッドに関係なく
-// 送る（GET / DELETE にボディを取る API があるため）。
+// 送る（GET / DELETE にボディを取る API があるため）。応答のボディは、バイナリでも加工せずに返す。
 func CreateToolFunction( //nolint: gocyclo
 	client *http.Client,
 	path string,
@@ -2582,6 +2594,9 @@ func CreateToolFunction( //nolint: gocyclo
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
 		effective_headers := buildEffectiveHeaders(ctx, headers)
+		if err := extractParameter.applyHeaderParams(ctx, effective_headers, input); err != nil {
+			return nil, "", err
+		}
 
 		_url := base_url + path
 
@@ -2760,14 +2775,11 @@ func CreateToolFunction( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		// ボディと Content-Type は上流のものをそのまま持たせる。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
 		}
-		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
-		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return encodeResponse(ctx, respBody), contentType, nil
-		}
+		reportBinary(ctx, isBinaryResponse, response.StatusCode, contentType)
 		return respBody, contentType, nil
 	}
 

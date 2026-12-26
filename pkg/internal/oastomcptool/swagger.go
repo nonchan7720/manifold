@@ -347,6 +347,7 @@ func extractParametersSwagger(
 		queryCollectionFormats = map[string]string{}
 
 		bodyFormParam formParameter
+		headerParams  []headerParam
 	)
 
 	merged := mergeSwaggerParams(operation, pathItemParams, spec)
@@ -362,6 +363,10 @@ func extractParametersSwagger(
 			if p.CollectionFormat != "" {
 				queryCollectionFormats[name] = p.CollectionFormat
 			}
+		case "header":
+			headerParams = append(headerParams, headerParam{
+				input: name, name: p.Name, collectionFormat: p.CollectionFormat,
+			})
 		case "body":
 			bodyParams = append(bodyParams, name)
 			// 実行時に JSON ボディを解決（binary 値の読み込み・サニタイズ済みプロパティ名の
@@ -394,6 +399,7 @@ func extractParametersSwagger(
 		collectionFormats: collectionFormats,
 
 		queryCollectionFormats: queryCollectionFormats,
+		headerParams:           headerParams,
 	}
 }
 
@@ -608,6 +614,9 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
 		effective_headers := buildEffectiveHeaders(ctx, headers)
+		if err := extractParameter.applyHeaderParams(ctx, effective_headers, input); err != nil {
+			return nil, "", err
+		}
 
 		_url := base_url + path
 
@@ -784,14 +793,11 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		// ボディと Content-Type は上流のものをそのまま持たせる。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
 		}
-		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
-		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return encodeResponse(ctx, respBody), contentType, nil
-		}
+		reportBinary(ctx, isBinaryResponse, response.StatusCode, contentType)
 		return respBody, contentType, nil
 	}
 

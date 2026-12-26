@@ -9,60 +9,77 @@ import (
 )
 
 // uploadedFiles は、1 回の tools/call がメディアストレージへ保存したファイルと、base64 の
-// テキストで返すファイルを集める。
+// テキストで返すボディを集める。
 //
 // 保存したファイルは結果に resource_link（ダウンロード URL）としてだけ現れるので、結果を見る
 // だけではガードレールで中身を検査できない。保存する側（newResourceLink）が ctx 経由で渡す。
 type uploadedFiles struct {
-	mu    sync.Mutex
-	files []guardrail.File
-	// encoded は、files のうち base64 のテキストで返すものの、そのテキスト。
-	encoded []string
+	// checkFiles は、ファイルを検査に送るかどうか。送らなければ files には記録しない。
+	checkFiles bool
+
+	mu      sync.Mutex
+	files   []guardrail.File
+	encoded []encodedText
+}
+
+// encodedText は、base64 のテキスト text で返すボディ。
+type encodedText struct {
+	text string
+	// readable は、text の代わりにテキストとして検査に送るボディ。nil なら送らない（files で検査する）。
+	readable []byte
 }
 
 type uploadedFilesKey struct{}
 
 // withUploadedFiles は、以後の保存を集める ctx を返す。
-func withUploadedFiles(ctx context.Context) context.Context {
-	return context.WithValue(ctx, uploadedFilesKey{}, &uploadedFiles{})
+func withUploadedFiles(ctx context.Context, checkFiles bool) context.Context {
+	return context.WithValue(ctx, uploadedFilesKey{}, &uploadedFiles{checkFiles: checkFiles})
 }
 
 // recordUploadedFile は、結果を見るだけでは検査できないファイルを記録する。ctx が withUploadedFiles のもので
-// なければ何もしない。中身の用意に大きなメモリを使うことがあるので、file は記録するときだけ呼ぶ。
+// ないか、ファイルを検査に送らなければ何もしない。中身の用意に大きなメモリを使うことがあるので、file は記録するときだけ呼ぶ。
 func recordUploadedFile(ctx context.Context, file func() guardrail.File) {
-	recordFile(ctx, "", file)
-}
-
-// recordEncodedFile は、base64 のテキスト text で返すファイルを記録する。
-func recordEncodedFile(ctx context.Context, text string, file func() guardrail.File) {
-	recordFile(ctx, text, file)
-}
-
-// recordFile はファイルを記録する。encoded は、base64 のテキストで返すもののそのテキスト（無ければ空）。
-func recordFile(ctx context.Context, encoded string, file func() guardrail.File) {
-	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
-	if !ok {
-		return
-	}
-	f := file()
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.files = append(u.files, f)
-	if encoded != "" {
-		u.encoded = append(u.encoded, encoded)
+	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok && u.checkFiles {
+		f := file()
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.files = append(u.files, f)
 	}
 }
 
-// isEncodedFile は、text が、ファイルとして記録したものの base64 かどうかを返す。テキストとしても
-// 検査に送ると、同じ中身が 2 回分になり、ガードレールが受け付ける大きさを超えやすい。
-func isEncodedFile(ctx context.Context, text string) bool {
+// recordEncodedFile は、base64 のテキスト text で返すファイルを記録する。readable が nil でなければ、
+// text の代わりに readable をテキストとして検査する。
+func recordEncodedFile(
+	ctx context.Context, text string, readable []byte, file func() guardrail.File,
+) {
+	recordUploadedFile(ctx, file)
 	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
-	if !ok {
-		return false
+	if !ok || (readable == nil && !u.checkFiles) {
+		return // ファイルとして検査しないので、text をそのまま検査に送る
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return slices.Contains(u.encoded, text)
+	u.encoded = append(u.encoded, encodedText{text: text, readable: readable})
+}
+
+// takeEncodedText は、text が記録した base64 なら、その記録を取り出す。base64 のままテキストとして
+// 検査しても中身が分からず、files と両方で送ると、ガードレールが受け付ける大きさを超えやすい。
+//
+// 1 つの記録は 1 回だけ使う。同じ文字列の別のテキストが結果にあれば、そちらはそのまま検査する。
+func takeEncodedText(ctx context.Context, text string) (_ encodedText, ok bool) {
+	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
+	if !ok {
+		return encodedText{}, false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	i := slices.IndexFunc(u.encoded, func(e encodedText) bool { return e.text == text })
+	if i < 0 {
+		return encodedText{}, false
+	}
+	taken := u.encoded[i]
+	u.encoded = slices.Delete(u.encoded, i, i+1)
+	return taken, true
 }
 
 // isUploadedFile は、id が、ファイルとして記録したものの保存 ID かどうかを返す。そのリンクの名前と
