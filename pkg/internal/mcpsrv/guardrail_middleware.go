@@ -403,6 +403,9 @@ func guardrailPostCall(
 				return errors.New("structuredContent is not JSON")
 			}
 			copied.StructuredContent = json.RawMessage(text)
+			if strings.TrimSpace(text) == "null" {
+				copied.StructuredContent = nil // 項目ごと省く（null は MCP の仕様に合わない）
+			}
 			return nil
 		})
 	}

@@ -147,6 +147,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - For tools that return resource links, more `texts` are sent to the guardrail, and a result that used to pass can be blocked or rewritten. The `uri` is not sent, nor is the same value in `name` and the others. With `guardrail.files.enabled: true`, for a link to a file the gateway saved, the content of the file is checked instead of the name and description.
 - When a check carried files (`guardrail.files.enabled: true`) and the guardrail answers `GUARDRAIL_INTERVENED` without changing any text, the call is now rejected (unless all the files are images and it echoes them). In 1.32.x and earlier, the original file went through if the check also carried texts.
+- When the guardrail rewrites `structuredContent`, the numbers in the JSON it returns are passed on as they are. In 1.32.x and earlier, integers above 2^53 were rounded to a different value.
 - An RTF or a PDF is now sent as a file (in `files`) with `application/rtf` or `application/pdf` as its `mime_type`, even if the backend declares `text/plain`, `image/png` or another type. As `text/*`, a guardrail would check it as plain text and miss text that is encoded inside it. `manifold-guardrail file` rejects RTF by default, as a type it cannot transcribe.
 - No configuration change is needed and stored data is unchanged. **During a rolling update**, pods still on 1.32.x pass them unchecked as before. **Rolling back** restores the previous behavior.
 

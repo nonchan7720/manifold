@@ -405,6 +405,20 @@ func TestGuardrailPostCall_StructuredContentKeepsLargeIntegers(t *testing.T) {
 	require.Equal(t, `{"email":"[EMAIL]","id":9007199254740993}`, string(raw))
 }
 
+// ガードレールが null に書き換えたら、structuredContent を省く。
+func TestGuardrailPostCall_StructuredContentRewrittenToNull_IsOmitted(t *testing.T) {
+	g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
+		return guardrail.Result{
+			Action: guardrail.ActionIntervened, Texts: []string{" null\n"},
+		}, nil
+	}}
+	got, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true},
+		&mcp.CallToolResult{StructuredContent: map[string]any{"a": "b"}})
+	require.NoError(t, err)
+	require.Nil(t, got.(*mcp.CallToolResult).StructuredContent)
+}
+
 // 書き換えは複製に対して行い、バックエンドから受け取った result 自体は変えない。
 func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	embedded := &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
