@@ -11,7 +11,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **OpenAPI / Swagger servers now follow the spec for path-level, header, and cookie parameters.**
 
 - **Path-level parameters (OpenAPI 3.x)**: 1.32.x and earlier did not read `parameters` written on a path, so `/users/{id}` with `id` defined only on the path was sent with `{id}` as is. These parameters are now part of the input schema and are sent.
-- **Header and cookie parameters**: they were shown in the input schema but never sent. They are now sent, without replacing the headers in your configuration or the credentials the gateway adds. Headers that are never sent, such as `Authorization` and `Accept`, are removed from the input schema (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
+- **Header and cookie parameters**: they were shown in the input schema but never sent. They are now sent, without replacing the headers in your configuration or the credentials the gateway adds. Because values that used to be ignored are now sent, a cookie value with characters not allowed in a cookie (such as `;`) or a header value with a line break is now an error. Headers that are never sent, such as `Authorization` and `Accept`, are removed from the input schema (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
 - **Request bodies (OpenAPI 3.x)**: a body defined only as `application/vnd.api+json` or `application/json; charset=utf-8`, for example, is now part of the tool arguments and is sent. It used to be ignored (see [Parameter names and request bodies](openapi.md#parameter-names-and-request-bodies)).
 - **`Content-Type` of the request body (Swagger 2.x)**: when `consumes` has no `application/json` but has a `+json` type such as `application/vnd.api+json`, `in: body` is sent with that `Content-Type`. It used to be always `application/json`.
 - **Base URLs ending in `/`**: when `baseURL`, `servers` in OpenAPI 3.x, or `basePath` in Swagger 2.x ends in `/`, the request goes to `/items` instead of `//items` (this includes `basePath: /`). If routing or authorization in front of the upstream relies on paths containing `//`, update it.
@@ -75,7 +75,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 - Without `storage`, files other than images and audio returned by A2A agents arrived as broken `text` when they were not readable as UTF-8. They are now returned in URL-safe base64. Checking their content requires `guardrail.files.enabled: true`.
 - A file saved to `storage` used to be decoded first if its content happened to be valid base64. It is now saved exactly as received.
-- The form of the binaries that OpenAPI / Swagger tools return is unchanged.
+- For OpenAPI / Swagger tools, the form of a binary response that the spec declares as binary is unchanged. When the upstream returns a binary the spec does not declare, it is now returned in URL-safe base64 instead of broken `text`, like the files of A2A agents.
 - The format of persistent data is unchanged. **During a rolling update**, pods still on 1.32.x respond as before. **Rolling back** restores the previous behavior.
 
 **A spec with `null` entries no longer crashes the gateway.** In 1.32.x and earlier, a `null` path item or parameter in a Swagger 2.0 spec, or a `null` first server in an OpenAPI 3.x spec, crashed the gateway at startup and `openapi generate`. Such entries are now skipped.

@@ -544,8 +544,9 @@ func attachTools(
 					// structuredContent must be a JSON object; wrapToolFunc
 					// already wrapped application/json arrays, anything else
 					// (a JSON array or scalar under another content type)
-					// stays in the text content only.
-					if obj, ok := objectBody(contentType, resp); ok {
+					// stays in the text content only. A binary response
+					// is returned as base64 text alone.
+					if obj, ok := objectBody(contentType, resp); ok && !isBinary() {
 						result.StructuredContent = obj
 					}
 				}
