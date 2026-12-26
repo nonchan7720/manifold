@@ -98,16 +98,20 @@ func jsonRequestContentType(operation *openapi3.Operation) string {
 }
 
 // jsonRequestContentTypeSwagger は jsonRequestContentType の Swagger 2.x 版。consumes から選ぶ。
-// ツールの引数 body はオブジェクトなので、必ず配列になる JSON Patch は選ばない。
+// ツールの引数 body はオブジェクトなので、必ず配列になる JSON Patch は選ばない。application/json が
+// パラメータ付きで書かれていても、1.32.x までと同じ値で送る（JSON の charset に意味は無い）。
 func jsonRequestContentTypeSwagger(operation *openapi2.Operation, spec *openapi2.T) string {
 	consumes := operation.Consumes
-	if len(consumes) == 0 && spec != nil {
+	if consumes == nil && spec != nil { // 空の配列は、全体の定義を打ち消す
 		consumes = spec.Consumes
 	}
 	for _, mediaType := range jsonMediaTypes(consumes) {
 		base, _, _ := strings.Cut(mediaType, ";")
-		if !strings.Contains(base, "*") &&
-			!strings.EqualFold(strings.TrimSpace(base), "application/json-patch+json") {
+		base = strings.ToLower(strings.TrimSpace(base))
+		if base == jsonContentType {
+			return jsonContentType
+		}
+		if !strings.Contains(base, "*") && base != "application/json-patch+json" {
 			return mediaType
 		}
 	}
@@ -124,4 +128,20 @@ func WithPlainRequestContent(operation *openapi3.Operation) *openapi3.Operation 
 	copied := *operation
 	copied.RequestBody = nil
 	return &copied
+}
+
+// WithoutShadowingRequestBody は、1.32.x までが読まなかった JSON のリクエストボディと、入力の名前が
+// "body" のパラメータの両方がある operation から、ボディを除いて返す。ボディもツールの引数 body に
+// 載るので、両方を読むと、パラメータに渡した値をボディとしても送ってしまう。
+func WithoutShadowingRequestBody(operation *openapi3.Operation) *openapi3.Operation {
+	if operation.RequestBody == nil || operation.RequestBody.Value == nil {
+		return operation
+	}
+	_, mt := requestContent(operation.RequestBody.Value.Content, jsonContentType)
+	if mt == nil || !slices.ContainsFunc(operation.Parameters, func(p *openapi3.ParameterRef) bool {
+		return p != nil && p.Value != nil && sanitizeParamName(p.Value.Name) == "body"
+	}) {
+		return operation
+	}
+	return WithPlainRequestContent(operation)
 }
