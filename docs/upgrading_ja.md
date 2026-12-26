@@ -13,6 +13,8 @@
 - **パスに書かれたパラメータ（OpenAPI 3.x）**: 1.32.x 以前は、パスに書いた `parameters` を読んでいませんでした。`id` をパスにだけ定義した `/users/{id}` は、`{id}` のまま送られていました。今後は input schema に載り、値も送ります。
 - **ヘッダーと Cookie のパラメータ**: これまでは input schema に載るだけで、送っていませんでした。今後は送ります。設定した `headers` やゲートウェイが付ける資格情報は上書きしません。`Authorization` や `Accept` のように送らないヘッダーは、input schema から外します（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 - **リクエストボディ（OpenAPI 3.x）**: `application/vnd.api+json` や `application/json; charset=utf-8` だけで定義されたボディを、ツールの引数に載せて送ります。これまでは無視していました（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
+- **リクエストボディの `Content-Type`（Swagger 2.x）**: `consumes` に `application/json` が無く、`application/vnd.api+json` のような `+json` のものがあれば、`in: body` をその `Content-Type` で送ります。これまでは常に `application/json` でした。
+- **末尾が `/` のベース URL**: `baseURL`、OpenAPI 3.x の `servers`、Swagger 2.x の `basePath` が `/` で終わるとき、`//items` ではなく `/items` へ送ります（Swagger 2.x の `basePath: /` も含みます）。`//` を含むパスを前提に、上流の手前でルーティングや認可をしている場合は、直してください。
 - **`host` の無い Swagger 2.x**: `baseURL` を設定していない場合、API の URL はこれまでどおり、spec を置いたディレクトリです。`basePath` と合わないときは、警告を出すようになります。警告が出て API が別の場所にある場合は、`baseURL` を設定してください。spec の URL が `.json`・`.yaml`・`.yml` で終わらず、これまで `baseURL` が無いとエラーになっていた spec は、取得したホストと `basePath` から組み立てます。
 - **`tools.file`**: 1.32.x 以前で生成したファイルも読めます。パスのパラメータや上のリクエストボディが入っていない場合や、送らないヘッダーが載っている場合は警告を出します。`manifold openapi generate --check` は、いずれの場合も stale と報告します。
 - **`tools.file` に書く値**: 1.32.x 以前の `manifold openapi generate` は、一部の値を、読み戻すと変わる形で書いていました。`maximum: 1000000` のような 100 万以上で切りのよい数値や、`0.0000001` のような小さな数値が文字列になり、起動に失敗する場合がありました。説明文の中のタブも消えていました。該当する場合は再生成してください。以前のファイルの読み方は変わらず、再生成したファイルのこれらの値は 1.32.x でも読めます。

@@ -98,13 +98,16 @@ func jsonRequestContentType(operation *openapi3.Operation) string {
 }
 
 // jsonRequestContentTypeSwagger は jsonRequestContentType の Swagger 2.x 版。consumes から選ぶ。
+// ツールの引数 body はオブジェクトなので、必ず配列になる JSON Patch は選ばない。
 func jsonRequestContentTypeSwagger(operation *openapi2.Operation, spec *openapi2.T) string {
 	consumes := operation.Consumes
 	if len(consumes) == 0 && spec != nil {
 		consumes = spec.Consumes
 	}
 	for _, mediaType := range jsonMediaTypes(consumes) {
-		if !strings.Contains(mediaType, "*") {
+		base, _, _ := strings.Cut(mediaType, ";")
+		if !strings.Contains(base, "*") &&
+			!strings.EqualFold(strings.TrimSpace(base), "application/json-patch+json") {
 			return mediaType
 		}
 	}
