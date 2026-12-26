@@ -38,6 +38,32 @@ mcpServers:
 	require.Empty(t, cfg.MCPServer["other"].Env)
 }
 
+// 環境変数での上書き（MCPSERVERS_<名前>_ENV_<キー>）は設定ファイルより優先する。大文字小文字だけが違う
+// 名前を並べて書いても同じで、使われない設定ファイルの値は評価しない。
+func TestLoadInternal_StdioEnv_EnvironmentOverrideWins(t *testing.T) {
+	t.Setenv("MCPSERVERS_A_ENV_HTTP_PROXY", "http://override")
+	t.Setenv("MCPSERVERS_A_ENV_TOKEN", "override")
+	cfg, err := loadFromYAML(t, `
+mcpServers:
+  a:
+    description: a
+    transport: stdio
+    command: x
+    env:
+      HTTP_PROXY: ${1INVALID}
+      http_proxy: http://lower
+      TOKEN: file
+      NO_PROXY: upper
+      no_proxy: lower
+`)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"HTTP_PROXY": "http://override", "http_proxy": "http://override",
+		"TOKEN": "override", "token": "override",
+		"NO_PROXY": "upper", "no_proxy": "lower",
+	}, cfg.MCPServer["a"].Env)
+}
+
 // 値が空の環境変数は、ゲートウェイから引き継ぐ同じ名前の値を上書きしない。小文字の名前は、
 // 1.32.x までと同じく空で渡す。
 func TestLoadInternal_StdioEnv_EmptyValue_KeepsInherited(t *testing.T) {

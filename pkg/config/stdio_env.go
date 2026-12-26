@@ -35,7 +35,8 @@ func collectServerEnv(raw map[string]any) rawServerEnv {
 // 引き継いでいた、ゲートウェイの同じ名前の環境変数を消さないため。
 //
 // HTTP_PROXY と http_proxy のように、小文字にすると同じになるキーは、viper が片方の値しか残さない。
-// その場合は書かれた値から作り直し、それぞれの値を渡す。
+// その場合は書かれた値から作り直し、それぞれの値を渡す。ただし、環境変数での上書きがあれば、どの
+// 名前でもその値を渡す（上書きは設定ファイルより優先する）。
 func (r rawServerEnv) restore(servers Servers) error {
 	for name, srv := range servers {
 		raw := r[strings.ToLower(name)]
@@ -53,11 +54,10 @@ func (r rawServerEnv) restore(servers Servers) error {
 			}
 			lower := strings.ToLower(key)
 			value, ok := srv.Env[lower]
-			if !ok || spellings[lower] > 1 {
+			settingKey := fmt.Sprintf("mcpServers.%s.env.%s", name, key)
+			if !ok || (spellings[lower] > 1 && !hasEnvOverride(settingKey)) {
 				var err error
-				value, err = expandEnvValue(
-					fmt.Sprintf("mcpServers.%s.env.%s", name, key), rawValue,
-				)
+				value, err = expandEnvValue(settingKey, rawValue)
 				if err != nil {
 					return err
 				}

@@ -80,7 +80,7 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **A `stdio` server's `env` is now also passed under the names with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, one of them was lost.
 
 - The lower-case names are still passed. If you worked around this, for example with a shell in `args` that reads the lower-case name, it keeps working.
-- If the gateway's own environment has the same name, the value written in `env` is passed (the gateway's value used to be). If the value in `env` is empty, the gateway's value is kept, as before.
+- If the gateway's own environment has the same name, the value written in `env` is passed (the gateway's value used to be). If the value of a name with upper-case letters is empty, the gateway's value is kept, as before. A name in lower case only is still passed as empty.
 - A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
 - Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass only the lower-case names. **Rolling back** restores the previous behavior.
 
