@@ -70,7 +70,7 @@
 - `http` の loopback の `redirect_uri` は、登録した値とポートが違っても受け付けます。`Authorization` ヘッダーの `Bearer` は、大文字と小文字を区別しません。
 - 設定の変更は要らず、永続データも変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり応答します。**ロールバック**すると従来の挙動に戻ります。
 
-**固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
+**固定の資格情報を、設定したバックエンドのホストにだけ送るようになります。** 1.32.x 以前は、`authValue` のヘッダー、`tokenExchange` で得たトークン、`headers` のヘッダーを、バックエンドがリダイレクトした先の別ホストにも送っていました。上流の API がオープンリダイレクトを持つ場合などに、運用者の API キーが第三者のホストへ渡ります。今後は、OpenAPI / Swagger の `baseURL`、MCP の `http` トランスポートの `url`、`prompts.url`、A2A エージェントの `url`（Agent Card の取得）と Agent Card が宣言したエンドポイント（`message/send`）のホストとポートにだけ送り、ほかのホストへ向かうリクエストからは `Authorization` とこれらのヘッダーを外します。リダイレクト元の URL（パスやクエリに鍵を含むことがあります）を伝える `Referer` も外します。`oauth2`・`googleServiceAccount`・`forwardCallerToken` は、A2A エージェントの `message/send` を除き、以前からこの挙動です。
 
 - API がリクエストを別のホスト（別のポート、`https` から `http` を含む。同じホストの `http`（80）から `https`（443）は除く）へリダイレクトし、そこでも同じ資格情報を要求する構成は、リダイレクト先で認証に失敗するようになります。`baseURL` / `url` をリダイレクト先のホストに設定してください。
 - 認証の設定が無い OpenAPI / Swagger のサーバーでは、上流へ渡している呼び出し元のトークンも、同じようにリダイレクト先の別ホストへ送らなくなります。
