@@ -12,7 +12,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 const defaultURLExpiration = 1 * time.Hour
@@ -62,7 +61,8 @@ func (u *s3Service) SaveContent(
 	bucket := aws.String(u.bucket)
 	key := aws.String(fmt.Sprintf("%s/%s", u.keyPrefix, id))
 
-	ctx = trace.StartSpan(ctx, "MediaService/S3/Upload", attribute.String("key", id))
+	// ID を知っていれば /media/download/{id} から認証なしで取得できるので、スパンとエラー文に載せない。
+	ctx = trace.StartSpan(ctx, "MediaService/S3/Upload")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 	_, err := u.api.UploadObject(ctx, &transfermanager.UploadObjectInput{
 		Bucket:      bucket,
@@ -71,14 +71,14 @@ func (u *s3Service) SaveContent(
 		ContentType: aws.String(contentType),
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("failed to s3 upload(%s): %w", id, err)
+		return "", "", fmt.Errorf("failed to s3 upload: %w", err)
 	}
 	url, err := u.api.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: bucket,
 		Key:    key,
 	}, defaultURLExpiration)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to generate pre-sign url(%s): %w", id, err)
+		return "", "", fmt.Errorf("failed to generate pre-sign url: %w", err)
 	}
 	return id, url, nil
 }
@@ -90,7 +90,7 @@ func (u *s3Service) DownloadContent(
 	bucket := aws.String(u.bucket)
 	key := aws.String(fmt.Sprintf("%s/%s", u.keyPrefix, id))
 
-	ctx = trace.StartSpan(ctx, "MediaService/S3/DownloadContent", attribute.String("key", id))
+	ctx = trace.StartSpan(ctx, "MediaService/S3/DownloadContent")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	resp, err := u.api.GetObject(ctx, &s3.GetObjectInput{

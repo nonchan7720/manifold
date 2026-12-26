@@ -26,9 +26,9 @@ func TestS3Service_EndsOnlyItsOwnSpan(t *testing.T) {
 		getObjectOutput: &s3.GetObjectOutput{Body: io.NopCloser(strings.NewReader("data"))},
 	}, "bucket", "prefix")
 	ctx, parent := provider.Tracer("test").Start(t.Context(), "parent")
-	_, _, err := svc.SaveContent(ctx, []byte("data"), "image/png")
+	id, _, err := svc.SaveContent(ctx, []byte("data"), "image/png")
 	require.NoError(t, err)
-	_, _, err = svc.DownloadContent(ctx, "id")
+	_, _, err = svc.DownloadContent(ctx, id)
 	require.NoError(t, err)
 	require.True(t, parent.IsRecording())
 
@@ -36,6 +36,10 @@ func TestS3Service_EndsOnlyItsOwnSpan(t *testing.T) {
 	for _, span := range exporter.GetSpans() {
 		ended[span.Name[strings.LastIndex(span.Name, "/")+1:]] = true
 		require.Equal(t, parent.SpanContext().TraceID(), span.SpanContext.TraceID())
+		// ID だけでファイルを取得できるので、スパンに載せない。
+		for _, attr := range span.Attributes {
+			require.NotContains(t, attr.Value.String(), id)
+		}
 	}
 	require.True(t, ended["Upload"])
 	require.True(t, ended["DownloadContent"])
