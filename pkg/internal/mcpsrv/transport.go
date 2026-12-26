@@ -113,11 +113,12 @@ func credentialHeaderNames(auth *config.AuthValue, headers map[string]string) []
 }
 
 // guardRequestHeaders は、呼び出し側がリクエストに直接付ける headers を、allowedURLs の
-// ホスト以外へ向かうホップ（リダイレクト先）から取り除く RoundTripper を返す。
+// ホスト以外へ向かうホップ（リダイレクト先）から取り除く RoundTripper を返す。ツールの引数で渡された
+// ヘッダーと Cookie も取り除く。
 func guardRequestHeaders(
 	rt http.RoundTripper, allowedURLs []string, headers map[string]string,
 ) http.RoundTripper {
-	return client.NewCredentialGuardRoundTripper(
+	return client.NewRequestHeaderGuardRoundTripper(
 		rt, allowedURLs, credentialHeaderNames(nil, headers)...,
 	)
 }
