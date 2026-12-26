@@ -419,6 +419,19 @@ func TestGuardrailPostCall_StructuredContentRewrittenToNull_IsOmitted(t *testing
 	require.Nil(t, got.(*mcp.CallToolResult).StructuredContent)
 }
 
+// クライアントが読めない数値に書き換えられたら、結果を拒否する。
+func TestGuardrailPostCall_StructuredContentRewrittenToUnreadableNumber_IsRejected(t *testing.T) {
+	g := &fakeGuardrail{fn: func(guardrail.Request) (guardrail.Result, error) {
+		return guardrail.Result{
+			Action: guardrail.ActionIntervened, Texts: []string{`{"a":1e999}`},
+		}, nil
+	}}
+	_, err := guardrailPostCall(t.Context(), g, map[string]any{},
+		GuardrailOptions{PostCall: true},
+		&mcp.CallToolResult{StructuredContent: map[string]any{"a": "b"}})
+	require.Error(t, err)
+}
+
 // 書き換えは複製に対して行い、バックエンドから受け取った result 自体は変えない。
 func TestGuardrailPostCall_DoesNotMutateResult(t *testing.T) {
 	embedded := &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
