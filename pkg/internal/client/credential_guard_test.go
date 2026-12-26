@@ -150,6 +150,11 @@ func TestHostAllowlist_UpgradeToHTTPS(t *testing.T) {
 }
 
 func TestRequestHeaderGuardRoundTripper_OtherHost_KeepsOnlyContentHeaders(t *testing.T) {
+	// どれも in: header のパラメータにでき、値はツールの引数のことがある。
+	names := []string{
+		"X-Spec-Key", "X-Configured", "Cookie", "Authorization", "User-Agent", "Referer",
+		"Accept-Language", "Content-Language", "Content-Encoding",
+	}
 	for _, tt := range []struct {
 		url  string
 		want string
@@ -159,18 +164,18 @@ func TestRequestHeaderGuardRoundTripper_OtherHost_KeepsOnlyContentHeaders(t *tes
 	} {
 		rec := &recordingRoundTripper{}
 		rt := NewRequestHeaderGuardRoundTripper(
-			rec, []string{"https://api.example.com"}, "User-Agent",
+			rec, []string{"https://api.example.com"}, "X-Configured",
 		)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.url, nil)
 		req.Header.Set("Content-Type", "application/json")
-		for _, name := range []string{"X-Spec-Key", "Cookie", "Authorization", "User-Agent"} {
+		for _, name := range names {
 			req.Header.Set(name, "secret")
 		}
 		res, err := rt.RoundTrip(req)
 		require.NoError(t, err)
 		require.NoError(t, res.Body.Close())
 		require.Equal(t, "application/json", rec.got.Get("Content-Type"))
-		for _, name := range []string{"X-Spec-Key", "Cookie", "Authorization", "User-Agent"} {
+		for _, name := range names {
 			require.Equal(t, tt.want, rec.got.Get(name), name)
 		}
 		require.Equal(

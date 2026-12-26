@@ -24,6 +24,8 @@ var ignoredHeaderParams = map[string]bool{
 	"Proxy-Authorization": true,
 	"Host":                true,
 	"Connection":          true,
+	"Keep-Alive":          true,
+	"Proxy-Connection":    true,
 	"Upgrade":             true,
 	"Te":                  true,
 	"Trailer":             true,
@@ -58,7 +60,7 @@ func (e extractParameter) applyHeaderParams(
 	for name := range contexts.FromHeaderContext(ctx) {
 		reserved[http.CanonicalHeaderKey(name)] = true
 	}
-	cookies := newCookieHeader(headers["Cookie"])
+	var cookieParams [][2]string // 名前と値
 	for _, p := range e.headerParams {
 		value := input[p.input]
 		if isEmptyFormValue(value) {
@@ -69,9 +71,7 @@ func (e extractParameter) applyHeaderParams(
 			continue
 		}
 		if p.cookie {
-			if err := cookies.add(p.name, text); err != nil {
-				return err
-			}
+			cookieParams = append(cookieParams, [2]string{p.name, text})
 			continue
 		}
 		key := http.CanonicalHeaderKey(p.name)
@@ -79,6 +79,13 @@ func (e extractParameter) applyHeaderParams(
 			continue
 		}
 		headers[key] = text
+	}
+	// in: header の Cookie の引数も残すため、ヘッダーを決めてから足す。
+	cookies := newCookieHeader(headers["Cookie"])
+	for _, p := range cookieParams {
+		if err := cookies.add(p[0], p[1]); err != nil {
+			return err
+		}
 	}
 	if cookies.added {
 		headers["Cookie"] = strings.Join(cookies.pairs, "; ")
