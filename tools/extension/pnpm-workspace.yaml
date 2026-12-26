@@ -14,7 +14,7 @@ overrides:
   # GHSA-ph9p-34f9-6g65 (high)
   web-ext-run>tmp: ^0.2.6
   # GHSA-w5hq-g745-h8pq (moderate)
-  node-notifier>uuid: ^11.1.1
+  node-notifier>uuid: ^14.0.0
 
   # vite-plugin-web-extension → linkedom の推移的依存も同じ理由で上書きする。
   # 開発サーバー（vite）がこの拡張の HTML を書き換える経路だけで使われ、ビルドした拡張には入らない。
