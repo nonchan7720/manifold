@@ -129,27 +129,25 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 // hostlessBaseURL は、host の無い spec の API の URL を、spec を取得した URL と basePath から
 // 組み立てる。組み立てられなければ空。
 func hostlessBaseURL(spec *openapi2.T, basePath, specPath string) string {
-	if basePath != "" {
-		// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
-		// （Swagger 2.0 の host と basePath の定義）。
-		if u, err := url.Parse(specPath); err == nil && u.Host != "" &&
-			(u.Scheme == "http" || u.Scheme == "https") {
-			scheme := u.Scheme
-			if scheme == "http" && !slices.Contains(spec.Schemes, "http") &&
-				slices.Contains(spec.Schemes, "https") {
-				// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
-				// ポートの指定があるときは、平文で応答したそのポートに https ではつなげず、API の
-				// ポートが分からないので、baseURL を設定してもらう。
-				// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
-				if u.Port() != "" {
-					return ""
-				}
-				scheme = "https"
-			}
-			return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
-		}
+	// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
+	// （Swagger 2.0 の host と basePath の定義）。
+	u, err := url.Parse(specPath)
+	if basePath == "" || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
 	}
-	return ""
+	scheme := u.Scheme
+	if scheme == "http" && !slices.Contains(spec.Schemes, "http") &&
+		slices.Contains(spec.Schemes, "https") {
+		// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
+		// ポートの指定があるときは、平文で応答したそのポートに https ではつなげず、API のポートが
+		// 分からないので、baseURL を設定してもらう。
+		// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
+		if u.Port() != "" {
+			return ""
+		}
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
 }
 
 // resolveSwaggerParamRef resolves a $ref parameter to the concrete *openapi2.Parameter.
