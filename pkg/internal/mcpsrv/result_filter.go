@@ -483,7 +483,7 @@ func (r *resultFilterRun) filter(doc []byte) (out []byte, ok bool, err error) {
 			"the result is too large to filter (it has too many JSON values)")
 	}
 	if err != nil {
-		return nil, false, nil //nolint:nilerr // JSON でないテキストは絞り込まずに返す
+		return nil, false, nil // JSON でないテキストは絞り込まずに返す
 	}
 	if out, err = r.query.Search(r.ctx, document); err != nil {
 		r.failedOn = document

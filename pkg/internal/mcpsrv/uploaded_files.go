@@ -30,21 +30,26 @@ func withUploadedFiles(ctx context.Context) context.Context {
 // recordUploadedFile は、結果を見るだけでは検査できないファイルを記録する。ctx が withUploadedFiles のもので
 // なければ何もしない。中身の用意に大きなメモリを使うことがあるので、file は記録するときだけ呼ぶ。
 func recordUploadedFile(ctx context.Context, file func() guardrail.File) {
-	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok {
-		f := file()
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.files = append(u.files, f)
-	}
+	recordFile(ctx, "", file)
 }
 
 // recordEncodedFile は、base64 のテキスト text で返すファイルを記録する。
 func recordEncodedFile(ctx context.Context, text string, file func() guardrail.File) {
-	recordUploadedFile(ctx, file)
-	if u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles); ok {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.encoded = append(u.encoded, text)
+	recordFile(ctx, text, file)
+}
+
+// recordFile はファイルを記録する。encoded は、base64 のテキストで返すもののそのテキスト（無ければ空）。
+func recordFile(ctx context.Context, encoded string, file func() guardrail.File) {
+	u, ok := ctx.Value(uploadedFilesKey{}).(*uploadedFiles)
+	if !ok {
+		return
+	}
+	f := file()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.files = append(u.files, f)
+	if encoded != "" {
+		u.encoded = append(u.encoded, encoded)
 	}
 }
 

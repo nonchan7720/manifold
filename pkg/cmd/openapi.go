@@ -359,39 +359,48 @@ func (o *openAPIGenerateOptions) run(cmd *cobra.Command) error {
 // spec and writes the generated tools file, continuing past per-server
 // failures and returning them joined.
 func runOpenAPIGenerate(cmd *cobra.Command, serverFilter, output string) error {
+	return forEachGenerateTarget(cmd, serverFilter, output,
+		func(name string, srv *config.Server, outPath string) error {
+			n, err := generateOne(cmd.Context(), srv, outPath)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "server %q: wrote %s (%d tools)\n", name, outPath, n)
+			return nil
+		})
+}
+
+// forEachGenerateTarget calls fn for each selected server that has an output
+// path, continuing past per-server failures: each is printed to stderr, and
+// all of them are returned joined.
+func forEachGenerateTarget(
+	cmd *cobra.Command, serverFilter, output string,
+	fn func(name string, srv *config.Server, outPath string) error,
+) error {
 	if output != "" && serverFilter == "" {
 		return fmt.Errorf("--output requires --server")
 	}
-
-	ctx := cmd.Context()
 	names, err := selectOpenAPIServers(globalConfig, serverFilter)
 	if err != nil {
 		return err
 	}
 
-	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	stderr := cmd.ErrOrStderr()
 	var errs []error
 	for _, name := range names {
 		srv := globalConfig.MCPServer[name]
-
 		outPath, skip, err := resolveGenerateOutput(srv, serverFilter, output)
-		if err != nil {
-			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-			continue
-		}
-		if skip {
+		if err == nil && skip {
 			fmt.Fprintf(stderr, "server %q: no tools.file configured, skipping\n", name)
 			continue
 		}
-
-		n, err := generateOne(ctx, srv, outPath)
+		if err == nil {
+			err = fn(name, srv, outPath)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
 			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-			continue
 		}
-		fmt.Fprintf(stdout, "server %q: wrote %s (%d tools)\n", name, outPath, n)
 	}
 	return errors.Join(errs...)
 }
@@ -566,57 +575,34 @@ func checkOne(
 // catalog against the file on disk without writing it, returning a non-nil
 // error if any server had drift or failed to load.
 func runOpenAPIGenerateCheck(cmd *cobra.Command, serverFilter, output string) error {
-	if output != "" && serverFilter == "" {
-		return fmt.Errorf("--output requires --server")
-	}
-
-	ctx := cmd.Context()
-	names, err := selectOpenAPIServers(globalConfig, serverFilter)
-	if err != nil {
-		return err
-	}
-
-	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
-	var errs []error
 	driftCount := 0
-	for _, name := range names {
-		srv := globalConfig.MCPServer[name]
-
-		outPath, skip, err := resolveGenerateOutput(srv, serverFilter, output)
-		if err != nil {
-			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-			continue
-		}
-		if skip {
-			fmt.Fprintf(stderr, "server %q: no tools.file configured, skipping\n", name)
-			continue
-		}
-
-		drift, err := checkOne(ctx, srv, outPath)
-		switch {
-		case err != nil:
-			fmt.Fprintf(stderr, "server %q: %v\n", name, err)
-			errs = append(errs, fmt.Errorf("server %q: %w", name, err))
-		case drift.Missing:
-			driftCount++
-			fmt.Fprintf(
-				stdout,
-				"server %q: %s is missing (run \"manifold openapi generate\")\n",
-				name, outPath,
-			)
-		case drift.empty():
-			fmt.Fprintf(stdout, "server %q: up to date (%s)\n", name, outPath)
-		default:
-			driftCount++
-			writeDriftReport(stdout, name, outPath, drift)
-		}
-	}
-
+	err := forEachGenerateTarget(cmd, serverFilter, output,
+		func(name string, srv *config.Server, outPath string) error {
+			drift, err := checkOne(cmd.Context(), srv, outPath)
+			if err != nil {
+				return err
+			}
+			stdout := cmd.OutOrStdout()
+			switch {
+			case drift.Missing:
+				driftCount++
+				fmt.Fprintf(
+					stdout,
+					"server %q: %s is missing (run \"manifold openapi generate\")\n",
+					name, outPath,
+				)
+			case drift.empty():
+				fmt.Fprintf(stdout, "server %q: up to date (%s)\n", name, outPath)
+			default:
+				driftCount++
+				writeDriftReport(stdout, name, outPath, drift)
+			}
+			return nil
+		})
 	if driftCount > 0 {
-		errs = append(errs, fmt.Errorf("drift detected in %d server(s)", driftCount))
+		err = errors.Join(err, fmt.Errorf("drift detected in %d server(s)", driftCount))
 	}
-	return errors.Join(errs...)
+	return err
 }
 
 // writeDriftReport prints the "drift detected" header and one line per
