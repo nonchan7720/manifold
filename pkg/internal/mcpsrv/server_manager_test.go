@@ -57,7 +57,7 @@ func TestGenerateContent_BinaryImage_NoopUploader(t *testing.T) {
 		context.Background(),
 		"image/png",
 		raw,
-		storage.NewNoopUploader(),
+		false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
@@ -76,7 +76,7 @@ func TestGenerateContent_OtherBinary_NoopUploader_IsText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			contents, err := generateContent(
 				context.Background(), "application/x-custom", []byte(tt.data),
-				storage.NewNoopUploader(),
+				false, storage.NewNoopUploader(),
 			)
 			require.NoError(t, err)
 			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: tt.want}}, contents)
@@ -84,17 +84,46 @@ func TestGenerateContent_OtherBinary_NoopUploader_IsText(t *testing.T) {
 	}
 }
 
+// バイナリを返す OpenAPI / Swagger のツールは、1.32.x までと同じく、UTF-8 として読めるものも base64 で
+// 返す。クライアントは、必ずデコードすればよい。
+func TestGenerateContent_AlwaysEncode_EncodesReadableBody(t *testing.T) {
+	for _, tt := range []struct{ name, contentType, data, wantType string }{
+		{"custom type", "application/x-custom", "hello", "application/x-custom"},
+		{"detected text", "application/octet-stream", "hello, world", "text/plain"},
+		{"undeclared", "", "hello, world", "text/plain"},
+		{"ascii pdf", "application/pdf", "%PDF-1.7\n", "application/pdf"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := withUploadedFiles(t.Context())
+			contents, err := generateContent(
+				ctx, tt.contentType, []byte(tt.data), true, storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			want := base64.URLEncoding.EncodeToString([]byte(tt.data))
+			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: want}}, contents)
+			require.True(t, isEncodedFile(ctx, want))
+			require.Equal(t, []guardrail.File{{MIMEType: tt.wantType, Data: []byte(tt.data)}},
+				uploadedFilesFrom(ctx))
+		})
+	}
+	contents, err := generateContent(
+		t.Context(), "application/pdf", nil, true, storage.NewNoopUploader(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, []mcp.Content{&mcp.TextContent{}}, contents)
+}
+
 // base64 として読める中身も、そのまま渡す。型も、返す中身から判定する。
 func TestGenerateContent_Base64LookingBody_NoopUploader(t *testing.T) {
 	contents, err := generateContent(
-		t.Context(), "audio/L16;rate=8000", []byte("QUJD"), storage.NewNoopUploader(),
+		t.Context(), "audio/L16;rate=8000", []byte("QUJD"), false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Equal(t, []byte("QUJD"), contents[0].(*mcp.AudioContent).Data)
 
 	png := base64.URLEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n...."))
 	contents, err = generateContent(
-		t.Context(), "application/octet-stream", []byte(png), storage.NewNoopUploader(),
+		t.Context(), "application/octet-stream", []byte(png), false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Equal(t, png, contents[0].(*mcp.TextContent).Text)
@@ -151,7 +180,7 @@ func TestGenerateContent_TextForm_RecordsFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := withUploadedFiles(t.Context())
 			contents, err := generateContent(
-				ctx, tc.contentType, []byte(tc.body), storage.NewNoopUploader(),
+				ctx, tc.contentType, []byte(tc.body), false, storage.NewNoopUploader(),
 			)
 			require.NoError(t, err)
 			want := tc.body
@@ -181,7 +210,7 @@ func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 		},
 	}
 
-	contents, err := generateContent(context.Background(), "image/png", raw, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, false, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
@@ -210,7 +239,7 @@ func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 		context.Background(),
 		"application/octet-stream",
 		png,
-		mediaService,
+		false, mediaService,
 	)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
@@ -233,7 +262,7 @@ func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T)
 		},
 	}
 
-	contents, err := generateContent(context.Background(), "image/png", raw, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, false, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
@@ -251,7 +280,7 @@ func TestGenerateContent_OctetStream_NoopUploader_RoutesByDetectedType(t *testin
 		context.Background(),
 		"application/octet-stream",
 		png,
-		storage.NewNoopUploader(),
+		false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
@@ -268,7 +297,7 @@ func TestGenerateContent_XMLSuffixRouting(t *testing.T) {
 
 	t.Run("image/svg+xml storage disabled is ImageContent", func(t *testing.T) {
 		contents, err := generateContent(
-			context.Background(), "image/svg+xml", data, storage.NewNoopUploader(),
+			context.Background(), "image/svg+xml", data, false, storage.NewNoopUploader(),
 		)
 		require.NoError(t, err)
 		require.Len(t, contents, 1)
@@ -293,7 +322,7 @@ func TestGenerateContent_XMLSuffixRouting(t *testing.T) {
 			context.Background(),
 			"image/svg+xml",
 			data,
-			mediaService,
+			false, mediaService,
 		)
 		require.NoError(t, err)
 		require.Len(t, contents, 1)
@@ -307,7 +336,7 @@ func TestGenerateContent_XMLSuffixRouting(t *testing.T) {
 	t.Run("application/atom+xml is TextContent", func(t *testing.T) {
 		atom := []byte("<feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>")
 		contents, err := generateContent(
-			context.Background(), "application/atom+xml", atom, storage.NewNoopUploader(),
+			context.Background(), "application/atom+xml", atom, false, storage.NewNoopUploader(),
 		)
 		require.NoError(t, err)
 		require.Len(t, contents, 1)

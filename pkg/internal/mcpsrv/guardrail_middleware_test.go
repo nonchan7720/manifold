@@ -462,7 +462,7 @@ func TestGuardrailMiddleware_PostCallChecksBinaryBodyWithoutStorage(t *testing.T
 			&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				content, err := generateContent(
-					ctx, file.MIMEType, file.Data, storage.NewNoopUploader(),
+					ctx, file.MIMEType, file.Data, false, storage.NewNoopUploader(),
 				)
 				return &mcp.CallToolResult{Content: content}, err
 			},
@@ -611,14 +611,14 @@ func TestGuardrailMiddleware_PostCallChecksUploadedFiles(t *testing.T) {
 		srv.AddTool(
 			&mcp.Tool{Name: "image", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				content, err := generateContent(ctx, "image/png", []byte("img!"), media)
+				content, err := generateContent(ctx, "image/png", []byte("img!"), false, media)
 				return &mcp.CallToolResult{Content: content}, err
 			},
 		)
 		srv.AddTool(
 			&mcp.Tool{Name: "empty", InputSchema: map[string]any{"type": "object"}},
 			func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				content, err := generateContent(ctx, "", nil, media)
+				content, err := generateContent(ctx, "", nil, false, media)
 				return &mcp.CallToolResult{Content: content}, err
 			},
 		)

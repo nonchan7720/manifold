@@ -39,8 +39,7 @@ func TestCreateToolFunction_HeaderAndCookieParameters(t *testing.T) {
 	}}
 	fn := CreateToolFunction(srv.Client(), "/", "get", operation, srv.URL, map[string]string{
 		"x-api-key": "configured", "cookie": "session=configured",
-	})
-
+	}, false)
 	ctx := contexts.ToHeaderContext(t.Context(), map[string][]string{"X-Forwarded": {"client"}})
 	_, _, err := fn(ctx, map[string]any{
 		"X-Tenant": float64(1234567), "X-Api-Key": "from-caller", "x-forwarded": "from-caller",
@@ -74,7 +73,7 @@ func TestCreateToolFunction_CookieParameter_SendsValueAsIs(t *testing.T) {
 	operation := &openapi3.Operation{Parameters: openapi3.Parameters{
 		param("cookie", "ids"), param("cookie", "name"),
 	}}
-	fn := CreateToolFunction(srv.Client(), "/", "get", operation, srv.URL, nil)
+	fn := CreateToolFunction(srv.Client(), "/", "get", operation, srv.URL, nil, false)
 	_, _, err := fn(t.Context(), map[string]any{"ids": []any{1, 2}, "name": "a b"})
 	require.NoError(t, err)
 	require.Equal(t, "ids=1,2; name=a b", request().Header.Get("Cookie"))
@@ -88,8 +87,8 @@ func TestCreateToolFunction_CookieParameter_SendsValueAsIs(t *testing.T) {
 func TestCreateToolFunction_CookieParameter_RejectsInjection(t *testing.T) {
 	operation := &openapi3.Operation{Parameters: openapi3.Parameters{param("cookie", "lang")}}
 	fn := CreateToolFunction(
-		http.DefaultClient, "/", "get", operation, "http://127.0.0.1:0", nil)
-
+		http.DefaultClient, "/", "get", operation, "http://127.0.0.1:0", nil, false,
+	)
 	_, _, err := fn(t.Context(), map[string]any{"lang": "ja; admin=secret"})
 	require.ErrorContains(t, err, `cookie parameter "lang"`)
 	require.NotContains(t, err.Error(), "secret")
@@ -102,8 +101,8 @@ func TestCreateToolFunctionSwagger_HeaderParameters(t *testing.T) {
 		{In: "header", Name: "X-Ids", CollectionFormat: "pipes"},
 	}}
 	fn := CreateToolFunctionSwagger(
-		srv.Client(), "/", "get", operation, nil, &openapi2.T{}, srv.URL, nil)
-
+		srv.Client(), "/", "get", operation, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 	_, _, err := fn(t.Context(), map[string]any{"X-Tenant": "a", "X-Ids": []any{"1", "2"}})
 	require.NoError(t, err)
 	require.Equal(t, "a", request().Header.Get("X-Tenant"))
@@ -125,7 +124,7 @@ func TestWithPathLevelParameters(t *testing.T) {
 	require.Equal(t, "operation", merged.Parameters.GetByInAndName("query", "limit").Description)
 	require.Equal(t, []string{"id"}, BuildInputSchema(merged)["required"])
 
-	fn := CreateToolFunction(srv.Client(), "/users/{id}", "get", merged, srv.URL, nil)
+	fn := CreateToolFunction(srv.Client(), "/users/{id}", "get", merged, srv.URL, nil, false)
 	_, _, err := fn(t.Context(), map[string]any{"id": "42"})
 	require.NoError(t, err)
 	require.Equal(t, "/users/42", request().URL.Path)

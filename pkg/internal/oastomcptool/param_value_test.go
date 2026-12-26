@@ -80,7 +80,9 @@ func TestCreateToolFunction_PathParamNumber(t *testing.T) {
 				"get",
 				op,
 				srv.URL,
-				nil)
+				nil,
+				false,
+			)
 
 			_, _, err := fn(t.Context(), map[string]any{"id": tt.value})
 			require.NoError(t, err)
@@ -106,7 +108,9 @@ func TestCreateToolFunction_FormNumber(t *testing.T) {
 					"post",
 					op,
 					srv.URL,
-					nil)
+					nil,
+					false,
+				)
 
 				_, _, err := fn(t.Context(), map[string]any{"id": tt.value})
 				require.NoError(t, err)
@@ -137,10 +141,11 @@ func TestCreateToolFunction_JSONBodyKeepsLargeInteger(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv, got := newCaptureServer(t)
 			for _, fn := range []ToolFunc{
-				CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil),
+				CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false),
 				CreateToolFunctionSwagger(
 					http.DefaultClient, "/pets", "post", swaggerOp, nil, &openapi2.T{},
-					srv.URL, nil),
+					srv.URL, nil, false,
+				),
 			} {
 				_, _, err := fn(t.Context(), map[string]any{"body": body})
 				require.NoError(t, err)
@@ -193,7 +198,7 @@ func TestCreateToolFunction_DiscriminatorWithIntegerValue(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, got := newCaptureServer(t)
-			fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil)
+			fn := CreateToolFunction(http.DefaultClient, "/pets", "post", op, srv.URL, nil, false)
 
 			_, _, err := fn(t.Context(), map[string]any{
 				"item": map[string]any{"kind": tt.kind, "v_x": "x"},
@@ -226,7 +231,9 @@ func TestCreateToolFunctionSwagger_PathParamNumber(t *testing.T) {
 				nil,
 				&openapi2.T{},
 				srv.URL,
-				nil)
+				nil,
+				false,
+			)
 
 			_, _, err := fn(t.Context(), map[string]any{"id": tt.value})
 			require.NoError(t, err)
@@ -243,7 +250,8 @@ func TestCreateToolFunctionSwagger_FormDataNumber(t *testing.T) {
 				&openapi2.Parameter{Name: "id", In: "formData", Type: &openapi3.Types{"integer"}},
 			)
 			fn := CreateToolFunctionSwagger(
-				http.DefaultClient, "/pets", "post", op, nil, &openapi2.T{}, srv.URL, nil)
+				http.DefaultClient, "/pets", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+			)
 
 			_, _, err := fn(t.Context(), map[string]any{"id": tt.value})
 			require.NoError(t, err)
@@ -259,7 +267,8 @@ func TestCreateToolFunctionSwagger_FormDataMultiNumbers(t *testing.T) {
 		Items: &openapi2.SchemaRef{Value: &openapi2.Schema{Type: &openapi3.Types{"integer"}}},
 	})
 	fn := CreateToolFunctionSwagger(
-		http.DefaultClient, "/pets", "post", op, nil, &openapi2.T{}, srv.URL, nil)
+		http.DefaultClient, "/pets", "post", op, nil, &openapi2.T{}, srv.URL, nil, false,
+	)
 
 	_, _, err := fn(t.Context(), map[string]any{
 		"ids": []any{float64(1234567), json.Number("1234567890123456789")},

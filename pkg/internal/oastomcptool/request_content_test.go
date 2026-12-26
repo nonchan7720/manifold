@@ -91,8 +91,17 @@ func TestCreateToolFunction_RequestBody_MediaTypes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newRecordingAPI(t)
 			op := requestBodyOperation(tt.mediaTypes...)
-			_, _, err := CreateToolFunction(http.DefaultClient, "/x", "post", op, api.URL, nil)(
-				t.Context(), tt.input,
+			_, _, err := CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				"post",
+				op,
+				api.URL,
+				nil,
+				false,
+			)(
+				t.Context(),
+				tt.input,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantType, api.contentType)
@@ -156,7 +165,7 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 			}
 			_, _, err := CreateToolFunctionSwagger(
 				http.DefaultClient, "/x", "post", op, nil, &openapi2.T{Consumes: tt.spec},
-				api.URL, nil,
+				api.URL, nil, false,
 			)(t.Context(), map[string]any{"body": map[string]any{"a": "b"}})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, api.contentType)
@@ -168,14 +177,14 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 func TestCreateToolFunction_BaseURLWithTrailingSlash(t *testing.T) {
 	api := newRecordingAPI(t)
 	_, _, err := CreateToolFunction(
-		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, api.URL+"/v1/", nil,
+		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, api.URL+"/v1/", nil, false,
 	)(t.Context(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "/v1/pets", api.path)
 
 	_, _, err = CreateToolFunctionSwagger(
 		http.DefaultClient, "/pets", "get", &openapi2.Operation{}, nil, &openapi2.T{},
-		api.URL+"/", nil,
+		api.URL+"/", nil, false,
 	)(t.Context(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "/pets", api.path)

@@ -1,8 +1,10 @@
 package oastomcptool
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 // textualApplicationTypes はテキストとして扱う application/* の Content-Type。
@@ -43,4 +45,26 @@ func IsTextContentType(contentType string) bool {
 		strings.HasSuffix(baseType, "+json") ||
 		strings.HasSuffix(baseType, "+xml") ||
 		slices.Contains(textualApplicationTypes, baseType)
+}
+
+type binaryReportKey struct{}
+
+// WithBinaryReport は、ToolFunc に渡す ctx と、ToolFunc が返したボディがバイナリの応答だったかどうかを
+// 返す関数を返す。ToolFunc の外からは正しく決められない（ステータスが分からず、呼び出し側が
+// Content-Type を書き換えることがある）。
+func WithBinaryReport(ctx context.Context) (_ context.Context, isBinary func() bool) {
+	var report atomic.Bool
+	return context.WithValue(ctx, binaryReportKey{}, &report), report.Load
+}
+
+// reportBinary は、バイナリの応答だったことを WithBinaryReport の呼び出し側へ伝える。
+// spec がバイナリとする operation（declared）の、成功（2xx）かつ実際の Content-Type がテキスト系でない
+// 応答だけを数える。ResponseIsBinary が 2xx の応答だけを見るのに合わせ、3xx（304 等）は数えない。
+func reportBinary(ctx context.Context, declared bool, statusCode int, contentType string) {
+	if !declared || statusCode >= 300 || IsTextContentType(contentType) {
+		return
+	}
+	if report, ok := ctx.Value(binaryReportKey{}).(*atomic.Bool); ok {
+		report.Store(true)
+	}
 }

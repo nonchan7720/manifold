@@ -74,8 +74,8 @@ func TestCreateToolFunction_UpstreamHTTPError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newUpstreamServer(t, tt.status, tt.contentType, tt.body)
 			fn := CreateToolFunction(
-				http.DefaultClient, "/pets", "get", &openapi3.Operation{}, srv.URL, nil)
-
+				http.DefaultClient, "/pets", "get", &openapi3.Operation{}, srv.URL, nil, false,
+			)
 			body, ct, err := fn(context.Background(), map[string]any{})
 			requireUpstreamError(t, tt, body, ct, err)
 		})
@@ -86,8 +86,8 @@ func TestCreateToolFunction_Success_NoUpstreamHTTPError(t *testing.T) {
 	t.Setenv("TEST", "true")
 	srv := newUpstreamServer(t, http.StatusOK, "application/json", `{"ok":true}`)
 	fn := CreateToolFunction(
-		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, srv.URL, nil)
-
+		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, srv.URL, nil, false,
+	)
 	body, ct, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, `{"ok":true}`, string(body))
@@ -101,8 +101,8 @@ func TestCreateToolFunctionSwagger_UpstreamHTTPError(t *testing.T) {
 			srv := newUpstreamServer(t, tt.status, tt.contentType, tt.body)
 			fn := CreateToolFunctionSwagger(
 				http.DefaultClient, "/pets", "get", &openapi2.Operation{}, nil,
-				&openapi2.T{}, srv.URL, nil)
-
+				&openapi2.T{}, srv.URL, nil, false,
+			)
 			body, ct, err := fn(context.Background(), map[string]any{})
 			requireUpstreamError(t, tt, body, ct, err)
 		})
@@ -114,8 +114,8 @@ func TestCreateToolFunctionSwagger_Success_NoUpstreamHTTPError(t *testing.T) {
 	srv := newUpstreamServer(t, http.StatusOK, "application/json", `{"ok":true}`)
 	fn := CreateToolFunctionSwagger(
 		http.DefaultClient, "/pets", "get", &openapi2.Operation{}, nil,
-		&openapi2.T{}, srv.URL, nil)
-
+		&openapi2.T{}, srv.URL, nil, false,
+	)
 	body, ct, err := fn(context.Background(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, `{"ok":true}`, string(body))
