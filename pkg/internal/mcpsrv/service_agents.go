@@ -55,42 +55,42 @@ func (sa *serviceAgents) ensureCards(ctx context.Context) {
 	}
 }
 
-// listTools は全エージェントのスキルツールをエージェント名順に返す。Agent Card を
-// 取得できないエージェントは ERROR ログを出して読み飛ばし、サービス自身のツールや
-// 他のエージェントのツールまで tools/list ごと失敗させない。
+// listTools は全エージェントのスキルツールをエージェント名順に返す。
 func (sa *serviceAgents) listTools(ctx context.Context) []*mcp.Tool {
-	var tools []*mcp.Tool
-	for _, agentName := range sa.names {
-		res, err := sa.clients[agentName].ListTools(ctx, nil)
-		if err != nil {
-			slog.ErrorContext(ctx, "service agent skipped from tools/list: agent card unavailable",
-				slog.String("server", sa.server), slog.String("agent", agentName),
-				slog.Any("error", err))
-			continue
-		}
-		tools = append(tools, res.Tools...)
-	}
-	return tools
+	return collectFromAgents(ctx, sa, "tools/list",
+		func(c *A2ABackendClient) ([]*mcp.Tool, error) {
+			res, err := c.ListTools(ctx, nil)
+			if err != nil {
+				return nil, err
+			}
+			return res.Tools, nil
+		})
 }
 
 // listToolInfos は /mcp/list 用に listTools と同じ方針でツール情報を返す。
 func (sa *serviceAgents) listToolInfos(ctx context.Context) []ToolInfo {
-	var infos []ToolInfo
+	return collectFromAgents(ctx, sa, "tool catalog",
+		func(c *A2ABackendClient) ([]ToolInfo, error) { return c.ListToolInfos(ctx) })
+}
+
+// collectFromAgents は全エージェントの list の結果をエージェント名順につなげる。Agent Card を
+// 取得できないエージェントは ERROR ログを出して読み飛ばし、サービス自身のツールや
+// 他のエージェントのツールまで一覧（from）ごと失敗させない。
+func collectFromAgents[T any](
+	ctx context.Context, sa *serviceAgents, from string, list func(*A2ABackendClient) ([]T, error),
+) []T {
+	var all []T
 	for _, agentName := range sa.names {
-		agentInfos, err := sa.clients[agentName].ListToolInfos(ctx)
+		items, err := list(sa.clients[agentName])
 		if err != nil {
-			slog.ErrorContext(
-				ctx,
-				"service agent skipped from tool catalog: agent card unavailable",
-				slog.String("server", sa.server),
-				slog.String("agent", agentName),
-				slog.Any("error", err),
-			)
+			slog.ErrorContext(ctx, "service agent skipped from "+from+": agent card unavailable",
+				slog.String("server", sa.server), slog.String("agent", agentName),
+				slog.Any("error", err))
 			continue
 		}
-		infos = append(infos, agentInfos...)
+		all = append(all, items...)
 	}
-	return infos
+	return all
 }
 
 // route は tools/call のツール名から担当のエージェントクライアントを返す。
