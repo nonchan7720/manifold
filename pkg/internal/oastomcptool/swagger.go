@@ -793,14 +793,11 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		}
 		contentType := response.Header.Get("Content-Type")
 		// 400 以上は UpstreamHTTPError として返す。ステータスを失わないようにするためで、
-		// ボディと Content-Type は上流のものをそのまま持たせる（base64 化もしない）。
+		// ボディと Content-Type は上流のものをそのまま持たせる。
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
 		}
-		// バイナリ応答でも、エラーやテキスト系の応答は生のまま返す
-		if shouldBase64EncodeResponse(isBinaryResponse, response.StatusCode, contentType) {
-			return encodeResponse(ctx, respBody), contentType, nil
-		}
+		reportBinary(ctx, isBinaryResponse, response.StatusCode, contentType)
 		return respBody, contentType, nil
 	}
 
