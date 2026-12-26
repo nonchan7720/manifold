@@ -1,4 +1,8 @@
-import { RECONNECT_BRIDGE_MESSAGE, isReconnectRequestMessage } from "../shared/messages";
+import {
+  RECONNECT_BRIDGE_MESSAGE,
+  isReauthenticateMessage,
+  isReconnectRequestMessage,
+} from "../shared/messages";
 import { EDGE_TOKEN_KEY, EDGE_URL_KEY, getEdgeSettings } from "../shared/storage";
 import type { TransportLike } from "../shared/types";
 import { createAppSessionRegistry } from "./appSessionRegistry";
@@ -127,9 +131,8 @@ export function createBackgroundApp(deps: BackgroundAppDeps): BackgroundApp {
   // The popup saves edgeUrl/edgeToken to storage after a successful pairing,
   // but that happens in a separate execution context (the popup page), so
   // this service worker's already-run connection.start() never sees the new
-  // credentials on its own. Retry once storage gains them, but only from the
-  // "closed" state (no credentials, or a fatal auth failure) — otherwise a
-  // connect already in flight would end up with two sockets.
+  // credentials on its own. A new token always replaces the connection: the
+  // live one, if any, was authenticated with the old token.
   deps.storageOnChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     if (!(EDGE_URL_KEY in changes) && !(EDGE_TOKEN_KEY in changes)) return;
@@ -139,7 +142,7 @@ export function createBackgroundApp(deps: BackgroundAppDeps): BackgroundApp {
       connection.stop();
       return;
     }
-    if (status !== "closed") return;
+    if (status !== "closed" && !(EDGE_TOKEN_KEY in changes)) return;
     void connection.start();
   });
 
@@ -147,6 +150,13 @@ export function createBackgroundApp(deps: BackgroundAppDeps): BackgroundApp {
     if (isGetStatusMessage(message)) {
       sendResponse(getStatus());
       return undefined;
+    }
+    if (isReauthenticateMessage(message)) {
+      void connection
+        .start()
+        .catch(() => undefined)
+        .then(() => sendResponse(getStatus()));
+      return true;
     }
     if (isReconnectRequestMessage(message)) {
       void (async () => {

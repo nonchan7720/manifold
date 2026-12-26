@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  REAUTHENTICATE_MESSAGE,
   RECONNECT_BRIDGE_MESSAGE,
   RECONNECT_REQUEST_MESSAGE,
+  isReauthenticateMessage,
   isReconnectBridgeMessage,
   isReconnectRequestMessage,
 } from "./messages";
@@ -32,5 +34,14 @@ describe("isReconnectRequestMessage", () => {
     expect(isReconnectRequestMessage(RECONNECT_BRIDGE_MESSAGE)).toBe(false);
     expect(isReconnectRequestMessage(undefined)).toBe(false);
     expect(isReconnectRequestMessage(null)).toBe(false);
+  });
+});
+
+describe("isReauthenticateMessage", () => {
+  it("recognizes only the reauthenticate message", () => {
+    expect(isReauthenticateMessage(REAUTHENTICATE_MESSAGE)).toBe(true);
+    expect(isReauthenticateMessage(RECONNECT_REQUEST_MESSAGE)).toBe(false);
+    expect(isReauthenticateMessage(undefined)).toBe(false);
+    expect(isReauthenticateMessage(null)).toBe(false);
   });
 });
