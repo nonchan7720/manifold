@@ -103,8 +103,8 @@ func guardrailToolsCall(
 			return nil, err
 		}
 	}
-	if opts.PostCall && opts.Files {
-		ctx = withUploadedFiles(ctx)
+	if opts.PostCall {
+		ctx = withUploadedFiles(ctx, opts.Files)
 	}
 	res, err := next(ctx, authzMethodToolsCall, req)
 	if err != nil || !opts.PostCall {
@@ -332,10 +332,17 @@ func guardrailPostCall(
 	for i, c := range result.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
-			if isEncodedFile(ctx, v.Text) {
-				continue // the base64 of a file in uploadedFilesFrom
+			sent := v.Text
+			if encoded, ok := takeEncodedText(ctx, v.Text); ok {
+				if encoded.readable == nil {
+					continue // the base64 of a file in uploadedFilesFrom
+				}
+				sent = readableText(encoded.readable)
 			}
-			in.addText(v.Text, func(text string) error {
+			in.addText(sent, func(text string) error {
+				if text == sent {
+					return nil // keeps the base64 when sent is its readable text
+				}
 				rewritten := *v
 				rewritten.Text = text
 				copied.Content[i] = &rewritten
@@ -407,6 +414,18 @@ func guardrailPostCall(
 		return result, nil
 	}
 	return &copied, nil
+}
+
+// readableText returns data as text, with U+FFFD for each byte that is not
+// UTF-8. This is what encoding data as a JSON string gives, so a text that the
+// guardrail left alone comes back equal to it.
+func readableText(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, r := range string(data) {
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // hideLinkURI returns text with the path and query of every occurrence of uri

@@ -263,6 +263,15 @@ func restoreOverrideKeys(servers Servers, keys map[string]map[string]string) {
 	}
 }
 
+// envKeyReplacer は、設定のキーを上書きする環境変数の名前を作る（authz.enabled なら AUTHZ_ENABLED）。
+var envKeyReplacer = strings.NewReplacer(".", "_")
+
+// hasEnvOverride は、設定のキー key を上書きする環境変数があるかを返す。viper の AutomaticEnv と
+// 同じく、空の値は無いものとして扱う。
+func hasEnvOverride(key string) bool {
+	return os.Getenv(envKeyReplacer.Replace(strings.ToUpper(key))) != ""
+}
+
 func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	if configName == "" {
 		configName = "config"
@@ -277,7 +286,7 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	v.AddConfigPath(filepath.Join(root, "config")) // Optional alternative
 
 	// Enable ENV expansion
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.SetEnvKeyReplacer(envKeyReplacer)
 	v.AutomaticEnv()
 
 	// Defaults must be registered explicitly for viper.AutomaticEnv() to take effect
@@ -347,6 +356,7 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	serverEnv := collectServerEnv(merged)
 	if err := v.MergeConfigMap(merged); err != nil {
 		return nil, fmt.Errorf("error merging included config files: %w", err)
 	}
@@ -367,6 +377,9 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 
 	markBaseURLSet(conf.MCPServer, baseURLPresent)
 	restoreOverrideKeys(conf.MCPServer, overrideKeys)
+	if err := serverEnv.restore(conf.MCPServer); err != nil {
+		return nil, err
+	}
 	if err := loadOperationOverridesFiles(conf.MCPServer); err != nil {
 		return nil, err
 	}

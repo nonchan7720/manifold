@@ -73,9 +73,10 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 **How files from A2A agents are returned, and how files are saved to `storage`, changes.**
 
-- Without `storage`, files other than images and audio returned by A2A agents arrived as broken `text` when they were not readable as UTF-8. They are now returned in URL-safe base64. Checking their content requires `guardrail.files.enabled: true`.
+- Without `storage`, a file returned by an A2A agent whose declared type is not an image, audio or text (`text/*`, JSON, XML, YAML) arrived as broken `text` when it was not readable as UTF-8. It is now returned in URL-safe base64. A file of a text type is still returned as is in `text`, even when it is not readable as UTF-8.
+- The readable part of these base64 files is still checked by the guardrail as text. When the guardrail rewrites that text, the rewritten text is returned as before (not base64). Checking the part that is not readable as UTF-8 (Japanese text in Shift_JIS, ...) requires `guardrail.files.enabled: true`. With it enabled, content that used to be checked as text only, such as Shift_JIS text declared as `octet-stream`, is also sent as a file, so the guardrail may reject it.
 - A file saved to `storage` used to be decoded first if its content happened to be valid base64. It is now saved exactly as received.
-- For OpenAPI / Swagger tools, the form of a binary response that the spec declares as binary is unchanged. When the upstream returns a binary the spec does not declare, it is now returned in URL-safe base64 instead of broken `text`, like the files of A2A agents.
+- For OpenAPI / Swagger tools, the form of a binary response that the spec declares as binary is unchanged. When the upstream returns a binary the spec does not declare, it is handled like the files of A2A agents: only what arrived as broken `text` under the same conditions is now base64. Images and audio, files saved to `storage` and returned as resource links, and content readable as UTF-8 are returned in the same form as before.
 - The format of persistent data is unchanged. **During a rolling update**, pods still on 1.32.x respond as before. **Rolling back** restores the previous behavior.
 
 **A spec with `null` entries no longer crashes the gateway.** In 1.32.x and earlier, a `null` path item or parameter in a Swagger 2.0 spec, or a `null` first server in an OpenAPI 3.x spec, crashed the gateway at startup and `openapi generate`. Such entries are now skipped.
@@ -88,6 +89,14 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - When the upstream authorization server ends a login with an error (for example, the user declined consent), the gateway returns `error` to the client's `redirect_uri` instead of stopping at a `400` page.
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
+
+**A `stdio` server's `env` is now also passed under the names with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, the lower-case value was ignored and `http_proxy` got the value of `HTTP_PROXY`.
+
+- **If names that differ only in case have different values**, the value of the lower-case name changes: `http_proxy` now gets the value written for `http_proxy`. To keep passing the same value as before, write the same value for both.
+- The lower-case names are still passed. If you worked around this, for example with a shell in `args` that reads the lower-case name, it keeps working.
+- If the gateway's own environment has the same name, the value written in `env` is passed (the gateway's value used to be). If the value of a name with upper-case letters is empty, the gateway's value is kept, as before. A name in lower case only is still passed as empty.
+- A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass only the lower-case names. **Rolling back** restores the previous behavior.
 
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host. `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
