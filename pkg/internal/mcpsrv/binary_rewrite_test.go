@@ -452,3 +452,28 @@ paths:
 		})
 	}
 }
+
+// バイナリと宣言した operation が Content-Type 無しで JSON を返しても、これまでどおり base64 の
+// テキストだけを返す。
+func TestBinaryResponse_WithoutContentType_IsOnlyBase64Text(t *testing.T) {
+	res := callBinaryTool(t, `openapi: 3.0.0
+info: {title: t, version: "1"}
+paths:
+  /file:
+    get:
+      operationId: file
+      responses:
+        "200":
+          description: ok
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+`, "file",
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header()["Content-Type"] = nil
+			_, _ = w.Write([]byte(`{"a":1}`))
+		}, storage.NewNoopUploader())
+	require.Len(t, res.Content, 1)
+	text, ok := res.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	require.Equal(t, base64.URLEncoding.EncodeToString([]byte(`{"a":1}`)), text.Text)
+	require.Nil(t, res.StructuredContent)
+}
