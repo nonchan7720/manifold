@@ -60,21 +60,27 @@ if [ -z "$pause" ] || [ -z "$coredns" ]; then
   exit 1
 fi
 IMAGES=("$pause" "$coredns" "$REDIS_IMAGE")
+sources=("ghcr.io/nonchan7720/manifold:$BASELINE" "$CURRENT_IMAGE")
 for i in "${!IMAGES[@]}"; do
   docker pull --quiet "${IMAGES[$i]}"
   docker tag "${IMAGES[$i]}" "manifold:upgrade-$$-$i"
   names+=("manifold:upgrade-$$-$i")
+  sources+=("${IMAGES[$i]}")
 done
-# Docker keeps the index of a multi-platform image but only one of the platforms, and the import fails on
-# the missing ones.
-docker save --platform "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
-  --output "$WORK/images.tar" "${names[@]}" || {
-  # Which parts of the images docker has, to tell a download that was skipped from a missing platform.
-  docker version
-  docker image ls --tree
-  exit 1
-}
-k3d image import --cluster "$CLUSTER" "$WORK/images.tar"
+mkdir "$WORK/images"
+platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+for i in "${!names[@]}"; do
+  tar="$WORK/images/$i.tar"
+  # Docker keeps the index of a multi-platform image but only one of the platforms, and the import fails
+  # on the missing ones.
+  docker save --platform "$platform" --output "$tar" "${names[$i]}" && continue
+  # Docker 29.4 does not download a layer that another image has already unpacked, even when that image
+  # has it compressed differently, and then cannot save it. The builder downloads what is missing.
+  echo "saving ${sources[$i]} with docker build instead" >&2
+  echo "FROM ${sources[$i]}" | docker build --quiet --platform "$platform" \
+    --output "type=docker,name=${names[$i]},dest=$tar" -
+done
+k3d image import --cluster "$CLUSTER" "$WORK"/images/*.tar
 # Given their real names only inside the cluster, so that the tags in docker stay as they were.
 for i in "${!IMAGES[@]}"; do
   name="${IMAGES[$i]%@*}"
