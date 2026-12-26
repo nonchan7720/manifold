@@ -115,8 +115,9 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 	derived := deriveBaseUrlFromSpecPath(ctx, specPath)
 	if derived != "" {
 		// 1.32.x までと同じ URL を使い続ける。basePath を使うと、アップグレードしただけで送り先が変わる。
-		if basePath != "" && strings.TrimRight(derived, "/") !=
-			strings.TrimRight(hostlessBaseURL(spec, basePath, specPath), "/") {
+		u, err := url.Parse(derived)
+		if basePath != "" && err == nil &&
+			strings.TrimRight(u.Path, "/") != strings.TrimRight(basePath, "/") {
 			slog.WarnContext(ctx, "the Swagger spec has a basePath but no host; the API URL is "+
 				"derived from the directory of the spec and ignores basePath. "+
 				"Set baseURL if the API is served elsewhere")
