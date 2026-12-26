@@ -66,6 +66,16 @@ var knownChanges = map[string][]knownChange{
 			},
 		},
 		{
+			check:  `responses/openapi(-bearer)?/get`,
+			reason: "OpenAPI のヘッダーのパラメータを、上流へ送る",
+			expect: strings.NewReplacer(
+				`\"tag\":\"\"`,
+				`\"tag\":\"t\"`,
+				`"tag": ""`,
+				`"tag": "t"`,
+			).Replace,
+		},
+		{
 			check:  `responses/unreachable/call`,
 			reason: "接続できなかったバックエンドの URL は、パスとクエリを伏せて返す",
 			expect: replaceAll("http://127.0.0.1:1/v1/items/1", "http://127.0.0.1:1"),
