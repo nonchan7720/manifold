@@ -18,7 +18,7 @@ services:
   # profiles により `docker compose up -d` では起動しない（`mise run neo4j` で名前を指定して起動する）。
   neo4j:
     profiles: ["depgraph"]
-    image: neo4j:5.26.35@sha256:11840c0d05d796e092205eea604aec64d447e3f259fb7bde105d0adc14c8dd4f
+    image: neo4j:5.26.35@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5
     container_name: manifold-neo4j
     ports:
       - "127.0.0.1:27474:7474" # browser UI
