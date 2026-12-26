@@ -77,6 +77,14 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - An `http` loopback `redirect_uri` is accepted even when its port differs from the registered one. `Bearer` in the `Authorization` header is case-insensitive.
 - No configuration change is needed, and persistent data is unchanged. **During a rolling update**, pods still on 1.32.x answer as before. **Rolling back** restores the previous behavior.
 
+**A `stdio` server's `env` is now also passed under the names with the case you wrote.** In 1.32.x and earlier, `GITHUB_TOKEN` reached the process as `github_token`, and when both `HTTP_PROXY` and `http_proxy` were set, the lower-case value was ignored and `http_proxy` got the value of `HTTP_PROXY`.
+
+- **If names that differ only in case have different values**, the value of the lower-case name changes: `http_proxy` now gets the value written for `http_proxy`. To keep passing the same value as before, write the same value for both.
+- The lower-case names are still passed. If you worked around this, for example with a shell in `args` that reads the lower-case name, it keeps working.
+- If the gateway's own environment has the same name, the value written in `env` is passed (the gateway's value used to be). If the value of a name with upper-case letters is empty, the gateway's value is kept, as before. A name in lower case only is still passed as empty.
+- A server whose `authValue` lacks a usable `header` or `value` logs a warning at startup (startup is not stopped).
+- Persistent data is unchanged. **During a rolling update**, pods still on 1.32.x pass only the lower-case names. **Rolling back** restores the previous behavior.
+
 **Fixed credentials are now sent only to the configured backend host.** In 1.32.x and earlier, the `authValue` header, the token obtained through `tokenExchange`, and the `headers` headers were also sent to another host when the backend redirected there. If the upstream API has an open redirect, for example, the operator's API key reaches a third-party host. They are now sent only to the host and port of `baseURL` (OpenAPI / Swagger), `url` (the MCP `http` transport), `prompts.url`, an A2A agent's `url` (fetching the Agent Card), and the endpoint its Agent Card declares (`message/send`); `Authorization` and those headers are removed from requests to any other host, and so is `Referer`, which carries the URL of the redirecting request (its path or query may contain a key). `oauth2`, `googleServiceAccount`, and `forwardCallerToken` already behaved this way, except on an A2A agent's `message/send`.
 
 - A setup where the API redirects requests to another host (including another port, or `https` to `http`, but not `http` (80) to `https` (443) on the same host) that requires the same credential now fails to authenticate at the redirect target. Set `baseURL` / `url` to the host the API redirects to.
