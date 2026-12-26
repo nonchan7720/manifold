@@ -94,14 +94,15 @@ func TestGenerateContent_AlwaysEncode_EncodesReadableBody(t *testing.T) {
 		{"ascii pdf", "application/pdf", "%PDF-1.7\n", "application/pdf"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := withUploadedFiles(t.Context())
+			ctx := withUploadedFiles(t.Context(), true)
 			contents, err := generateContent(
 				ctx, tt.contentType, []byte(tt.data), true, storage.NewNoopUploader(),
 			)
 			require.NoError(t, err)
 			want := base64.URLEncoding.EncodeToString([]byte(tt.data))
 			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: want}}, contents)
-			require.True(t, isEncodedFile(ctx, want))
+			_, ok := takeEncodedText(ctx, want)
+			require.True(t, ok)
 			require.Equal(t, []guardrail.File{{MIMEType: tt.wantType, Data: []byte(tt.data)}},
 				uploadedFilesFrom(ctx))
 		})
@@ -178,7 +179,7 @@ func TestGenerateContent_TextForm_RecordsFile(t *testing.T) {
 		{name: "empty", contentType: "application/pdf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := withUploadedFiles(t.Context())
+			ctx := withUploadedFiles(t.Context(), true)
 			contents, err := generateContent(
 				ctx, tc.contentType, []byte(tc.body), false, storage.NewNoopUploader(),
 			)
@@ -188,7 +189,11 @@ func TestGenerateContent_TextForm_RecordsFile(t *testing.T) {
 				want = base64.URLEncoding.EncodeToString([]byte(tc.body))
 			}
 			require.Equal(t, want, contents[0].(*mcp.TextContent).Text)
-			require.Equal(t, tc.encoded, isEncodedFile(ctx, want))
+			encoded, ok := takeEncodedText(ctx, want)
+			require.Equal(t, tc.encoded, ok)
+			if tc.encoded {
+				require.Equal(t, tc.body, string(encoded.readable))
+			}
 			var files []guardrail.File
 			if tc.wantType != "" {
 				files = []guardrail.File{{MIMEType: tc.wantType, Data: []byte(tc.body)}}
