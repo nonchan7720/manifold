@@ -586,7 +586,7 @@ func (h *AuthHandler) resolveLoginClient(
 		http.Error(w, "invalid_client", http.StatusUnauthorized)
 		return nil, false, nil
 	}
-	if !slices.Contains(clientReg.RedirectURIs, req.redirectURI) {
+	if !redirectURIRegistered(clientReg.RedirectURIs, req.redirectURI) {
 		slog.WarnContext(ctx, "redirect_uri not registered for client",
 			slog.String("client_id", util.SanitizeLog(req.clientID)),
 			slog.String("redirect_uri", util.SanitizeLog(req.redirectURI)))
@@ -843,7 +843,7 @@ func (h *AuthHandler) rejectAuthCode(
 			slog.String("mcp_server", util.SanitizeLog(data.MCPServerName)),
 		)
 		h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return true
 	}
 
@@ -851,7 +851,7 @@ func (h *AuthHandler) rejectAuthCode(
 		slog.WarnContext(ctx, "auth code rejected: issued for another server",
 			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
 			slog.String("issued_for", util.SanitizeLog(data.MCPServerName)))
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return true
 	}
 	return false
@@ -870,13 +870,18 @@ func (h *AuthHandler) CallbackEndpoint(
 	q := r.URL.Query()
 	sessionID := q.Get("state")
 	code := q.Get("code")
+	upstreamError := q.Get("error")
 
 	slog.InfoContext(ctx, "CallbackEndpoint called",
 		slog.String("state_fp", util.Fingerprint(sessionID)),
 		slog.Bool("has_code", code != ""),
 	)
+	if upstreamError != "" {
+		slog.WarnContext(ctx, "upstream returned an authorization error",
+			slog.String("upstream_error", util.SanitizeLog(upstreamError)))
+	}
 
-	if sessionID == "" || code == "" {
+	if sessionID == "" || (code == "" && upstreamError == "") {
 		slog.WarnContext(ctx, "callback missing params")
 		http.Error(w, "missing state or code", http.StatusBadRequest)
 		return
@@ -887,9 +892,14 @@ func (h *AuthHandler) CallbackEndpoint(
 		err = sanitizeStoreErr("auth session not found", err)
 		slog.WarnContext(
 			ctx,
-			"session not found in redis",
+			"failed to look up auth session",
 			slog.String("state_fp", util.Fingerprint(sessionID)),
+			slog.Any("error", err),
 		)
+		if !errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
 		http.Error(w, "invalid or expired session", http.StatusBadRequest)
 		return
 	}
@@ -910,6 +920,20 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 	if rejectCallback(ctx, w, session, srv) {
+		return
+	}
+
+	if upstreamError != "" {
+		// 利用者が同意を断ったときなど。クライアントへ返さないと、認可の結果を待ち続ける。
+		redirectURI, redirectErr := authErrorRedirectURL(
+			session.RedirectURI, authErrorCode(upstreamError), session.State,
+		)
+		if redirectErr != nil {
+			err = redirectErr
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, redirectURI, http.StatusFound)
 		return
 	}
 
@@ -1016,7 +1040,7 @@ func (h *AuthHandler) TokenEndpoint(
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB limit
 	if err = r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidRequest, "malformed request body")
 		return
 	}
 	grantType := r.FormValue("grant_type")
@@ -1042,13 +1066,18 @@ func (h *AuthHandler) TokenEndpoint(
 			"unsupported grant type",
 			slog.String("grant_type", util.SanitizeLog(grantType)),
 		)
-		http.Error(w, "unsupported_grant_type", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrUnsupportedGrantType, "")
 		return
 	}
 
 	if code == "" || codeVerifier == "" {
 		slog.WarnContext(ctx, "missing code or verifier")
-		http.Error(w, "missing code or code_verifier", http.StatusBadRequest)
+		writeTokenError(
+			w,
+			http.StatusBadRequest,
+			oauthErrInvalidRequest,
+			"missing code or code_verifier",
+		)
 		return
 	}
 
@@ -1057,16 +1086,17 @@ func (h *AuthHandler) TokenEndpoint(
 		err = sanitizeStoreErr("auth code not found", err)
 		slog.WarnContext(
 			ctx,
-			"auth code not found in redis",
+			"failed to look up auth code",
 			slog.String("code_fp", util.Fingerprint(code)),
+			slog.Any("error", err),
 		)
-		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		writeGrantLookupError(w, err, "invalid or expired code")
 		return
 	}
 	var authCodeData AuthCodeData
 	if err = json.Unmarshal([]byte(authCodeJSON), &authCodeData); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal auth code data", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 
@@ -1079,20 +1109,25 @@ func (h *AuthHandler) TokenEndpoint(
 		slog.WarnContext(ctx, "client_id mismatch in token request",
 			slog.String("expected", authCodeData.ClientID),
 			slog.String("got", util.SanitizeLog(clientID)))
-		http.Error(w, "invalid_client", http.StatusUnauthorized)
+		writeTokenError(w, http.StatusUnauthorized, oauthErrInvalidClient, "")
 		return
 	}
 
 	// Verify PKCE S256
 	expectedChallenge := generateS256Challenge(codeVerifier)
 	if expectedChallenge != authCodeData.CodeChallenge {
-		http.Error(w, "invalid code_verifier", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "invalid code_verifier")
 		return
 	}
 
 	// Validate resource parameter (RFC 8707): if both sides specify resource, they must match
 	if resource != "" && authCodeData.Resource != "" && resource != authCodeData.Resource {
-		http.Error(w, "invalid_target: resource parameter mismatch", http.StatusBadRequest)
+		writeTokenError(
+			w,
+			http.StatusBadRequest,
+			oauthErrInvalidTarget,
+			"resource parameter mismatch",
+		)
 		return
 	}
 
@@ -1102,13 +1137,13 @@ func (h *AuthHandler) TokenEndpoint(
 		ctx, secretStoreKey(authCodeUsedKeyPrefix, code), "1", authCodeTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to claim auth code", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 	if !claimed {
 		slog.WarnContext(ctx, "auth code already used",
 			slog.String("code_fp", util.Fingerprint(code)))
-		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "invalid or expired code")
 		return
 	}
 	h.delSecretKeyed(ctx, authCodeKeyPrefix, code)
@@ -1116,7 +1151,7 @@ func (h *AuthHandler) TokenEndpoint(
 	encryptedToken, err := h.store.Get(ctx, authCodeData.UpstreamTokenKey)
 	if err != nil {
 		slog.ErrorContext(ctx, "upstream token not found in redis", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 	// コードは 1 回しか使えないので、上流のトークンもここで不要になる
@@ -1124,13 +1159,13 @@ func (h *AuthHandler) TokenEndpoint(
 	tokenJSON, err := h.decryptToken(encryptedToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to decrypt upstream token", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 	var upstreamToken oauth2.Token
 	if err = json.Unmarshal(tokenJSON, &upstreamToken); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal upstream token", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 
@@ -1156,6 +1191,7 @@ func writeTokenResponse(w http.ResponseWriter, token *oauth2.Token) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -1684,7 +1720,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 
 	refreshToken := r.FormValue("refresh_token")
 	if refreshToken == "" {
-		http.Error(w, "missing refresh_token", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidRequest, "missing refresh_token")
 		return
 	}
 
@@ -1693,23 +1729,23 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		err = sanitizeStoreErr("refresh session not found", err)
 		slog.WarnContext(
 			ctx,
-			"refresh session not found",
+			"failed to look up refresh session",
 			slog.String("refresh_token_fp", util.Fingerprint(refreshToken)),
 			slog.Any("error", err),
 		)
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		writeGrantLookupError(w, err, "")
 		return
 	}
 	rtSessionJSON, err := h.decryptToken(encryptedRTSession)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to decrypt refresh session", slog.Any("error", err))
-		http.Error(w, "invalid_grant", http.StatusUnauthorized)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return
 	}
 	var rtSession RefreshTokenSession
 	if err = json.Unmarshal(rtSessionJSON, &rtSession); err != nil {
 		slog.ErrorContext(ctx, "failed to unmarshal refresh session", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		writeTokenError(w, http.StatusInternalServerError, oauthErrServerError, "")
 		return
 	}
 
@@ -1721,7 +1757,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 			slog.String("mcp_server", util.SanitizeLog(rtSession.MCPServerName)),
 		)
 		h.delSecretKeyed(r.Context(), refreshSessionKeyPrefix, refreshToken)
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return
 	}
 
@@ -1729,7 +1765,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		slog.WarnContext(ctx, "refresh rejected: issued for another server",
 			slog.String("mcp_server", util.SanitizeLog(srv.Name)),
 			slog.String("issued_for", util.SanitizeLog(rtSession.MCPServerName)))
-		http.Error(w, "invalid_grant", http.StatusBadRequest)
+		writeTokenError(w, http.StatusBadRequest, oauthErrInvalidGrant, "")
 		return
 	}
 
@@ -1737,7 +1773,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 		slog.WarnContext(ctx, "client_id mismatch in refresh request",
 			slog.String("expected", rtSession.ClientID),
 			slog.String("got", util.SanitizeLog(clientID)))
-		http.Error(w, "invalid_client", http.StatusUnauthorized)
+		writeTokenError(w, http.StatusUnauthorized, oauthErrInvalidClient, "")
 		return
 	}
 
@@ -1755,7 +1791,7 @@ func (h *AuthHandler) handleRefreshTokenGrant(
 	newToken, err := ts.Token()
 	if err != nil {
 		slog.ErrorContext(ctx, "upstream refresh failed", slog.Any("error", err))
-		http.Error(w, "invalid_grant", http.StatusUnauthorized)
+		writeRefreshError(w, err)
 		return
 	}
 
@@ -1795,16 +1831,7 @@ func (h *AuthHandler) decodeAuthSession(stored string) (AuthSession, error) {
 // redirectURI のクエリは変えずに残す（RFC 6749 3.1.2）。state はクライアントが送った値なので、
 // 別のパラメータを足せないようにエスケープする。
 func authCodeRedirectURL(redirectURI, code, state string) (string, error) {
-	u, err := url.Parse(redirectURI)
-	if err != nil {
-		return "", errors.New("parse redirect_uri")
-	}
-	query := url.Values{"code": {code}, "state": {state}}.Encode()
-	if u.RawQuery != "" {
-		query = u.RawQuery + "&" + query
-	}
-	u.RawQuery = query
-	return u.String(), nil
+	return addRedirectParams(redirectURI, url.Values{"code": {code}, "state": {state}})
 }
 
 // encryptToken は平文バイト列を AES-256-GCM で暗号化し、base64 エンコードした文字列を返す。
@@ -1926,8 +1953,7 @@ func validateRedirectURI(rawURI string) error {
 		return nil
 	}
 	if u.Scheme == "http" {
-		host := u.Hostname()
-		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		if isLoopbackRedirectHost(u.Hostname()) {
 			return nil
 		}
 	}
