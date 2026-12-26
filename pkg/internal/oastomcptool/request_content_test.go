@@ -1,9 +1,12 @@
 package oastomcptool
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi2"
@@ -296,6 +299,29 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &openapi2.T{BasePath: "/v2", Schemes: tt.schemes}
 			require.Equal(t, tt.want, GetBaseUrlFromSwagger(t.Context(), spec, tt.specPath))
+		})
+	}
+}
+
+// basePath が spec のディレクトリと合わないときだけ警告する。
+func TestGetBaseUrlFromSwagger_NoHost_WarnsOnlyWhenBasePathDiffers(t *testing.T) {
+	for _, tt := range []struct {
+		name, basePath, specPath string
+		want                     bool
+	}{
+		{"same", "/v1/", "http://a.example:8080/v1/swagger.json", false},
+		{"root", "/", "https://a.example/swagger.json", false},
+		{"no base path", "", "https://a.example/docs/swagger.json", false},
+		{"different", "/v1", "http://a.example:8080/docs/swagger.json", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			spec := &openapi2.T{BasePath: tt.basePath, Schemes: []string{"https"}}
+			GetBaseUrlFromSwagger(t.Context(), spec, tt.specPath)
+			require.Equal(t, tt.want, strings.Contains(logs.String(), "level=WARN"))
 		})
 	}
 }
