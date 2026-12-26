@@ -691,6 +691,65 @@ func TestGeneratedToolsFile_GeneratedWithoutPathLevelParameters_StillLoads(t *te
 	})
 }
 
+// 1.32.x までの "openapi generate" は、"+json" などのリクエストボディを読まなかった。その tools.file でも
+// 起動を止めず、ボディのあるツールを配信する。
+func TestGeneratedToolsFile_GeneratedWithoutJSONSuffixBody_StillLoads(t *testing.T) {
+	const spec = `{
+  "openapi": "3.0.3",
+  "info": {"title": "t", "version": "1"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {"/users": {"post": {
+    "operationId": "createUser",
+    "requestBody": {"content": {"application/vnd.api+json": {"schema": {
+      "type": "object", "properties": {"name": {"type": "string"}}
+    }}}},
+    "responses": {"200": {"description": "ok"}}
+  }}}
+}`
+	genPath := writeToolsFileForSpec(t, spec, func(tools []oastomcptool.GeneratedTool) {
+		require.Empty(t, tools[0].InputSchema["properties"])
+	}, withLegacyParameters())
+	loaded, err := RegisterOpenAPI(
+		t.Context(), "", "https://api.example.com", nil, WithGeneratedToolsFile(genPath),
+	)
+	require.NoError(t, err)
+	tool := findTool(t, loaded, "createuser")
+	require.NotNil(t, tool)
+	schema, ok := tool.tool.InputSchema.(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, schema["properties"], "body")
+}
+
+// "body" という名前のパラメータがあれば、1.32.x までと同じく、ツールの引数 body はパラメータだけを指す。
+func TestRegisterOpenAPI_BodyParameter_IsNotShadowedByRequestBody(t *testing.T) {
+	const spec = `{
+  "openapi": "3.0.3",
+  "info": {"title": "t", "version": "1"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {"/users": {
+    "parameters": [{"name": "body", "in": "query", "schema": {"type": "string"}}],
+    "post": {
+      "operationId": "createUser",
+      "requestBody": {"content": {"application/vnd.api+json": {"schema": {
+        "type": "object", "properties": {"name": {"type": "string"}}
+      }}}},
+      "responses": {"200": {"description": "ok"}}
+    }
+  }}
+}`
+	specPath := filepath.Join(t.TempDir(), "openapi.json")
+	require.NoError(t, os.WriteFile(specPath, []byte(spec), 0o600))
+	loaded, err := RegisterOpenAPI(t.Context(), specPath, "https://api.example.com", nil)
+	require.NoError(t, err)
+	tool := findTool(t, loaded, "createuser")
+	require.NotNil(t, tool)
+	schema, ok := tool.tool.InputSchema.(map[string]any)
+	require.True(t, ok)
+	properties, ok := schema["properties"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "string", properties["body"].(map[string]any)["type"])
+}
+
 const unsentHeadersOpenAPISpec = `{
   "openapi": "3.0.3",
   "info": {"title": "t", "version": "1"},

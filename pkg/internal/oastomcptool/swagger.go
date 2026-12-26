@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -99,19 +100,55 @@ func removeBoolRequiredFromSchemas(v any) {
 
 // GetBaseUrlFromSwagger extracts base URL from a Swagger 2.x typed spec.
 func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath string) string {
+	basePath := spec.BasePath
+	if basePath != "" && !strings.HasPrefix(basePath, "/") {
+		// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
+		basePath = "/" + basePath
+	}
 	if spec.Host != "" {
 		scheme := "https"
 		if len(spec.Schemes) > 0 {
 			scheme = spec.Schemes[0]
 		}
-		basePath := spec.BasePath
-		if basePath != "" && !strings.HasPrefix(basePath, "/") {
-			// そのまま連結すると、"api.example.comv1" のような別のホスト名になる。
-			basePath = "/" + basePath
-		}
 		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
 	}
-	return deriveBaseUrlFromSpecPath(ctx, specPath)
+	derived := deriveBaseUrlFromSpecPath(ctx, specPath)
+	if derived != "" {
+		// 1.32.x までと同じ URL を使い続ける。basePath を使うと、アップグレードしただけで送り先が変わる。
+		u, err := url.Parse(derived)
+		if basePath != "" && err == nil &&
+			strings.TrimRight(u.Path, "/") != strings.TrimRight(basePath, "/") {
+			slog.WarnContext(ctx, "the Swagger spec has a basePath but no host; the API URL is "+
+				"derived from the directory of the spec and ignores basePath. "+
+				"Set baseURL if the API is served elsewhere")
+		}
+		return derived
+	}
+	return hostlessBaseURL(spec, basePath, specPath)
+}
+
+// hostlessBaseURL は、host の無い spec の API の URL を、spec を取得した URL と basePath から
+// 組み立てる。組み立てられなければ空。
+func hostlessBaseURL(spec *openapi2.T, basePath, specPath string) string {
+	// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
+	// （Swagger 2.0 の host と basePath の定義）。
+	u, err := url.Parse(specPath)
+	if basePath == "" || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	scheme := u.Scheme
+	if scheme == "http" && !slices.Contains(spec.Schemes, "http") &&
+		slices.Contains(spec.Schemes, "https") {
+		// API が https だけなら、spec を平文で取得していても、資格情報を平文で送らない。
+		// ポートの指定があるときは、平文で応答したそのポートに https ではつなげず、API のポートが
+		// 分からないので、baseURL を設定してもらう。
+		// 逆に、https で取得した spec の schemes が http だけでも、平文には落とさない。
+		if u.Port() != "" {
+			return ""
+		}
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
 }
 
 // resolveSwaggerParamRef resolves a $ref parameter to the concrete *openapi2.Parameter.
@@ -610,6 +647,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	}
 
 	extractParameter := extractParametersSwagger(operation, pathItemParams, spec)
+	jsonBodyType := jsonRequestContentTypeSwagger(operation, spec)
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
@@ -618,7 +656,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 			return nil, "", err
 		}
 
-		_url := base_url + path
+		_url := strings.TrimRight(base_url, "/") + path
 
 		for _, param_name := range extractParameter.pathParams {
 			param_value := input[param_name]
@@ -703,7 +741,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
 					bodyReader = strings.NewReader(formValues.Encode())
-					bodyContentType = "application/x-www-form-urlencoded"
+					bodyContentType = urlencodedContentType
 				}
 			}
 		} else if len(extractParameter.bodyParams) > 0 {
@@ -766,7 +804,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 					return nil, "", fmt.Errorf("error marshaling request body: %w", err)
 				}
 				bodyReader = bytes.NewReader(bodyBytes)
-				bodyContentType = "application/json"
+				bodyContentType = jsonBodyType
 			}
 		}
 

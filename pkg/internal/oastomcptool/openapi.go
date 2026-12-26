@@ -1356,21 +1356,24 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 
 	if operation.RequestBody != nil && operation.RequestBody.Value != nil {
 		content := operation.RequestBody.Value.Content
+		_, jsonBody := requestContent(content, jsonContentType)
+		_, urlencodedBody := requestContent(content, urlencodedContentType)
+		_, multipartBody := requestContent(content, multipartContentType)
 		switch {
-		case content["application/json"] != nil:
+		case jsonBody != nil:
 			bodyParams = append(bodyParams, "body")
-			mt := content["application/json"]
+			mt := jsonBody
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				bodyFormParam = newFormParameter(mt.Schema.Value)
 			}
-		case content["application/x-www-form-urlencoded"] != nil:
-			mt := content["application/x-www-form-urlencoded"]
+		case urlencodedBody != nil:
+			mt := urlencodedBody
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				formParams = newFormParameter(mt.Schema.Value).parameters
 			}
-		case content["multipart/form-data"] != nil:
+		case multipartBody != nil:
 			isMultipart = true
-			mt := content["multipart/form-data"]
+			mt := multipartBody
 			if mt.Schema != nil && mt.Schema.Value != nil {
 				formParams = newFormParameter(mt.Schema.Value).parameters
 			}
@@ -1630,7 +1633,7 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		}
 		content := rb.Content
 
-		if mt := content["application/json"]; mt != nil && mt.Schema != nil &&
+		if _, mt := requestContent(content, jsonContentType); mt != nil && mt.Schema != nil &&
 			mt.Schema.Value != nil {
 			schema := mt.Schema.Value
 			if len(schema.AllOf) > 0 {
@@ -1666,12 +1669,12 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		} else {
 			// Form content types: each schema property becomes a top-level input field.
 			var formSchema *openapi3.Schema
-			if mt := content["application/x-www-form-urlencoded"]; mt != nil && mt.Schema != nil &&
-				mt.Schema.Value != nil {
-				formSchema = mt.Schema.Value
-			} else if mt := content["multipart/form-data"]; mt != nil && mt.Schema != nil &&
-				mt.Schema.Value != nil {
-				formSchema = mt.Schema.Value
+			for _, kind := range []string{urlencodedContentType, multipartContentType} {
+				_, mt := requestContent(content, kind)
+				if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
+					formSchema = mt.Schema.Value
+					break
+				}
 			}
 			if formSchema != nil {
 				if len(formSchema.AllOf) > 0 {
@@ -2590,6 +2593,7 @@ func CreateToolFunction( //nolint: gocyclo
 	}
 
 	extractParameter := extractParameters(operation)
+	jsonBodyType := jsonRequestContentType(operation)
 	original_method := strings.ToLower(method)
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
@@ -2598,7 +2602,7 @@ func CreateToolFunction( //nolint: gocyclo
 			return nil, "", err
 		}
 
-		_url := base_url + path
+		_url := strings.TrimRight(base_url, "/") + path
 
 		for _, param_name := range extractParameter.pathParams {
 			param_value := input[param_name]
@@ -2684,7 +2688,7 @@ func CreateToolFunction( //nolint: gocyclo
 				}
 				if len(formValues) > 0 || methodAlwaysSendsBody(original_method) {
 					bodyReader = strings.NewReader(formValues.Encode())
-					bodyContentType = "application/x-www-form-urlencoded"
+					bodyContentType = urlencodedContentType
 				}
 			}
 		} else if len(extractParameter.bodyParams) > 0 {
@@ -2748,7 +2752,7 @@ func CreateToolFunction( //nolint: gocyclo
 					return nil, "", fmt.Errorf("error marshaling request body: %w", err)
 				}
 				bodyReader = bytes.NewReader(bodyBytes)
-				bodyContentType = "application/json"
+				bodyContentType = jsonBodyType
 			}
 		}
 
