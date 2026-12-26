@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,6 +208,38 @@ func TestOPADecider_Allow_NonOKStatus_Error(t *testing.T) {
 		ToolRef{Server: "billing-svc", Name: "create_invoice"},
 	)
 	require.Error(t, err)
+}
+
+func TestOPADecider_Allow_ResponseTooLarge_Error(t *testing.T) {
+	s := newOPAStub(t)
+	s.response = `{"padding":"` + strings.Repeat("x", maxOPAResponseSize) + `","result":true}`
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+
+	allowed, err := d.Allow(
+		t.Context(),
+		testPrincipal(),
+		ToolRef{Server: "billing-svc", Name: "create_invoice"},
+	)
+	require.ErrorContains(t, err, "response body exceeds")
+	require.False(t, allowed)
+}
+
+// 判定が先に読めても、応答の全体が上限を超えていれば採用しない。
+func TestOPADecider_Allow_TrailingDataTooLarge_Error(t *testing.T) {
+	const decision = `{"result":true}`
+	s := newOPAStub(t)
+	d := NewOPADecider(testAuthzConfig(s.srv.URL), nil)
+	tool := ToolRef{Server: "billing-svc", Name: "create_invoice"}
+
+	s.response = decision + strings.Repeat(" ", maxOPAResponseSize-len(decision))
+	allowed, err := d.Allow(t.Context(), testPrincipal(), tool)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	s.response += " "
+	allowed, err = d.Allow(t.Context(), testPrincipal(), tool)
+	require.ErrorContains(t, err, "response body exceeds")
+	require.False(t, allowed)
 }
 
 func TestOPADecider_Allow_Timeout_Error(t *testing.T) {
@@ -707,4 +740,20 @@ func TestOPADecider_AllowCatalog_ConnectionFailure_Error(t *testing.T) {
 
 	_, err := d.AllowCatalog(t.Context(), testPrincipal(), CatalogScope{})
 	require.Error(t, err)
+}
+
+// 別のホストへのリダイレクトをたどると、そのホストの答えで認可が決まってしまう。
+func TestOPADecider_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	other := newOPAStub(t)
+	other.response = `{"result":true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.srv.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	allowed, err := NewOPADecider(testAuthzConfig(srv.URL), nil).
+		Allow(t.Context(), testPrincipal(), ToolRef{Server: "s", Name: "t"})
+	require.ErrorContains(t, err, "returned status 307")
+	require.False(t, allowed)
+	require.Zero(t, other.calls.Load())
 }

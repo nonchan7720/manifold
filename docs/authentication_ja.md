@@ -24,6 +24,8 @@ Manifold の認証は 2 つの区間に分かれ、それぞれ独立に設定�
 
 検出は `tools/list` や `tools/call` では始まりません。クライアントがゲートウェイ経由でログインしたとき（`/{server_name}/auth/login`）に実行し、結果はそのログインを処理したゲートウェイのプロセスがメモリに保持します。それまでの間と、そのプロセスを再起動した後は、`/mcp/<name>` に送った Bearer トークンをバックエンドへ転送しません。
 
+ログインで要求するスコープは、バックエンドが必要とするものです。`401` の `WWW-Authenticate` の `scope` と、Protected Resource Metadata の `scopes_supported` を合わせて使います。どちらも無いときだけ、認可サーバーの `scopes_supported` をすべて要求します。認可サーバーが `offline_access` に対応していれば、それも足します。別のスコープが必要なら、[`oauth2`](#oauth-20oauth2) に `scopes` を書いてください。
+
 `forwardCallerToken: true` を設定した場合は、MCP の `http` バックエンドへ、検出なしで毎回呼び出し元のトークンを送ります。OAuth を広告しない、単純な Bearer 認証のバックエンド向けです。
 
 `oauth2` を設定した場合は、MCP の `http` バックエンド（設定したエンドポイントを使い、自動検出はしません）と、トップレベルの `agents` のエージェント（`message/send` だけで、Agent Card の取得時には送りません）にも呼び出し元のトークンを渡します。

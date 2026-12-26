@@ -118,6 +118,7 @@ allow if {
 | `port`       | int    | Listening port (default: 8081)                                                                                   |
 | `key`        | string | TLS private key file path (optional)                                                                             |
 | `cert`       | string | TLS certificate file path (optional)                                                                             |
+| `publicURL` | string | URL of the gateway as clients see it (scheme and host, such as `https://gateway.example.com`). Used for the OAuth metadata and the callback URL given to the upstream. When unset, it is built from the request's `Host` and `X-Forwarded-Proto`. Set it if you use OAuth on a gateway that untrusted parties can reach (see [Public URL](oauth-clients.md#public-url-gatewaypublicurl)) |
 | `encryptKey` | string | Token encryption key. Base64-encoded 32-byte AES-256 key. Generate with `openssl rand -base64 32`. **Required with `redis` or `sqlite`**; with the in-memory store a random key is generated at startup when unset |
 | `specRefresh.interval` | duration | Interval for re-fetching OpenAPI mode specs (e.g. `5m`). Unset or `0` disables refreshing |
 | `specRefresh.rejectOn` | string | Reject a refreshed spec whose changes reach this level (`ERR`, `WARN` or `INFO`) and keep serving the current tools. Unset, `""` or `NONE` never rejects (default). See [Breaking changes during refresh](openapi.md#breaking-changes-during-refresh) |

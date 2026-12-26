@@ -180,8 +180,9 @@ var (
 	// opaqueUserinfo は、"mysql:user:pass@host/db" のような、"//" の無い URI の userinfo に一致する。
 	opaqueUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*:)[^/].*@`)
 	// nestedURL は、"https://proxy/https://token@host/" のように、パスの中で始まる URL の
-	// 「スキームと ":/"」に、エンコードしたものを含めて一致する。"/C:/" のようなドライブ名には一致しない。
-	nestedURL = regexp.MustCompile(`(?i)[a-z0-9+.-]{2}(?::|%(?:25)*3A)(?:/|%(?:25)*2F)`)
+	// 「スキームと ":/"」に、エンコードしたものと "/" の代わりに "\" を使うものを含めて一致する。
+	// "/C:/" のようなドライブ名には一致しない。
+	nestedURL = regexp.MustCompile(`(?i)[a-z0-9+.-]{2}(?::|%(?:25)*3A)(?:[/\\]|%(?:25)*(?:2F|5C))`)
 )
 
 // resourceURIForLog は、uri の userinfo と、クエリとフラグメント全体、パスの中の別の URL を伏せた

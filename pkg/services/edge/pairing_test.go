@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -383,6 +384,55 @@ func TestPairingService_RateLimitPairAttempt_IndependentPerIP(t *testing.T) {
 		s.RateLimitPairAttempt(t.Context(), "203.0.113.2"),
 		"rate limit must not leak across IPs",
 	)
+}
+
+// IPv6 は /64 の中のアドレスを変えても同じ相手として数え、/48 全体にも上限がある。
+func TestPairingService_RateLimitPairAttempt_IPv6CountsPrefixes(t *testing.T) {
+	s := newTestPairingService(t)
+	for i := range pairIPRateLimitMax {
+		require.NoError(
+			t,
+			s.RateLimitPairAttempt(t.Context(), fmt.Sprintf("2001:db8:1:1::%x", i+1)),
+		)
+	}
+	// 断られた試行は /48 の分には数えない。
+	for range pairIPv6SiteRateLimitMax {
+		require.ErrorIs(
+			t,
+			s.RateLimitPairAttempt(t.Context(), "2001:db8:1:1::ffff"),
+			ErrIPRateLimited,
+		)
+	}
+	for i := range pairIPv6SiteRateLimitMax - pairIPRateLimitMax {
+		require.NoError(
+			t,
+			s.RateLimitPairAttempt(t.Context(), fmt.Sprintf("2001:db8:1:%x::1", i+2)),
+		)
+	}
+	require.ErrorIs(t, s.RateLimitPairAttempt(t.Context(), "2001:db8:1:ffff::1"), ErrIPRateLimited)
+	require.NoError(t, s.RateLimitPairAttempt(t.Context(), "2001:db8:2:1::1"))
+}
+
+func TestIPRateLimits_Keys(t *testing.T) {
+	for _, tc := range []struct {
+		name, ip string
+		want     []string
+	}{
+		{"ipv4", "203.0.113.1", []string{"203.0.113.1"}},
+		{"ipv4-mapped", "::ffff:203.0.113.1", []string{"203.0.113.1"}},
+		{"nat64", "64:ff9b::203.0.113.1", []string{"203.0.113.1"}},
+		{"ipv6", "2001:db8:1:2:3:4:5:6", []string{"2001:db8:1:2::/64", "2001:db8:1::/48"}},
+		{"ipv6 with a zone", "fe80::1%eth0", []string{"fe80::/64", "fe80::/48"}},
+		{"not an address", "@", []string{"@"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var keys []string
+			for _, limit := range ipRateLimits(tc.ip) {
+				keys = append(keys, limit.key)
+			}
+			require.Equal(t, tc.want, keys)
+		})
+	}
 }
 
 func TestPairingService_RateLimitPairAttempt_UnexpectedStoreError_Propagates(t *testing.T) {

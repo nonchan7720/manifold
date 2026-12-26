@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -210,11 +212,8 @@ func parseFileFlags(args []string) (fileOptions, error) {
 	fs.StringVar(&opts.openapiMIMETypes, "openapi-mime-types", "application/pdf,image/*",
 		"openapi: comma-separated file types sent to the service")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseArgs(fs, args); err != nil {
 		return fileOptions{}, err
-	}
-	if fs.NArg() > 0 {
-		return fileOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if configPath != "" {
 		explicit := map[string]bool{}
@@ -224,6 +223,42 @@ func parseFileFlags(args []string) (fileOptions, error) {
 		}
 	}
 	return opts, opts.validate()
+}
+
+// invalidFlagValue は、flag が値の誤りを報告する文言（値がそのまま入る）に一致する。
+var invalidFlagValue = regexp.MustCompile(
+	`(?s)^invalid (?:boolean )?value ".*" for (?:flag )?-([a-z-]+): (.*)$`,
+)
+
+// parseArgs は args を fs で読む。フラグの値は秘匿値を含みうる（--downstream-header など）ので、
+// 値の入ったエラーは作り直し、flag パッケージが自分で標準エラーへ書く出力も使わない。
+func parseArgs(fs *flag.FlagSet, args []string) error {
+	fs.SetOutput(io.Discard)
+	err := fs.Parse(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		// 環境変数から取った既定値（認証用のクエリを含みうる URL など）は、使い方に出さない。
+		fs.VisitAll(func(f *flag.Flag) {
+			if strings.Contains(f.Usage, "(env ") {
+				f.DefValue = ""
+			}
+		})
+		fs.SetOutput(os.Stderr)
+		fs.Usage()
+		return err
+	case err != nil:
+		if m := invalidFlagValue.FindStringSubmatch(err.Error()); m != nil {
+			// m[2] は理由（"must be name=value" など）で、値は入らない。
+			return fmt.Errorf("--%s: invalid value: %s", m[1], m[2])
+		}
+		if strings.HasPrefix(err.Error(), "bad flag syntax") {
+			return errors.New("bad flag syntax")
+		}
+		return err
+	case fs.NArg() > 0:
+		return errors.New("unexpected argument after the flags")
+	}
+	return nil
 }
 
 // validateDownstreamURL は、下流の URL が http(s) の絶対 URL かを確かめる。
@@ -478,7 +513,12 @@ func runFile(ctx context.Context, args []string) error {
 		return err
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	// 処理中の検査を待つ上限は、1 リクエストの上限に合わせる。先に打ち切ると、検査の途中で切れた
+	// 呼び出しが失敗する。待つ時間は、Kubernetes なら terminationGracePeriodSeconds で決める。
+	// もう一度シグナルを受けたら、待たずに終了する（main を参照）。
+	slog.InfoContext(ctx, "shutting down; waiting for the checks in progress",
+		slog.Duration("max_wait", opts.writeTimeout()))
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.writeTimeout())
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)

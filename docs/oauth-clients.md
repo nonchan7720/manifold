@@ -21,6 +21,29 @@ flowchart LR
   U -->|unmapped and unknownClient is reject| E
 ```
 
+## Public URL (`gateway.publicURL`)
+
+```yaml
+gateway:
+  publicURL: https://gateway.example.com
+```
+
+The URL used in the OAuth metadata and in the callback URL given to the upstream authorization server (`<publicURL>/{server_name}/auth/callback`). When unset, it is built from the request's `Host` and `X-Forwarded-Proto`. Write the host name in ASCII (use Punycode for internationalized names).
+
+Set it if you use OAuth where untrusted parties can reach the gateway. A caller can send any `Host`. A server whose upstream OAuth is auto-discovered takes the callback URL from the `Host` of the first login, registers a client with the upstream using it, and uses that client for everyone's logins until the process exits. If that first request carried a forged `Host`, other users cannot log in, and an authorization code could reach the forged host. Manifold logs a warning when it registers a client with a non-loopback `Host` and this setting is unset.
+
+Once it is set, `resource` in the metadata is always this URL as well. Many clients check that `resource` matches the URL they connect to. Point clients that connect through an internal URL or an alias to `<publicURL>/mcp/{server_name}`.
+
+## Redirect URIs (`redirect_uri`)
+
+`redirect_uri` must match a registered value exactly. The exception is `http` with a loopback host (`localhost`, `127.0.0.1` or `[::1]`), where the port may differ (RFC 8252), because native apps listen on whatever port is free at each login. The host, path, and query must still match.
+
+When the upstream authorization server returns an error (for example, the user declined consent), the gateway redirects to `redirect_uri` with `error` and `state`. The upstream's error description is not passed on.
+
+## Dynamic client registration (DCR)
+
+`POST /{server_name}/auth/clients` and `POST /register` accept registrations without authentication and keep them for up to 90 days. With the in-memory store (the default), a restart also loses them; use SQLite or Redis to keep them (see [Session and token store](configuration.md#session-and-token-store)). The body is limited to 64 KiB. The number of registrations is not limited, so where untrusted parties can reach the gateway, rate-limit these two paths in the proxy in front of it.
+
 ## Client ID metadata documents
 
 ```yaml

@@ -102,9 +102,9 @@ func validateOrigins(value any) error {
 	if !ok {
 		return fmt.Errorf("type error: %T", value)
 	}
-	for _, origin := range origins {
+	for i, origin := range origins {
 		if _, err := NormalizeOrigin(origin); err != nil {
-			return err
+			return fmt.Errorf("entry %d: %w", i+1, err)
 		}
 	}
 	return nil

@@ -1192,3 +1192,50 @@ func TestGateway_AllowedOrigins(t *testing.T) {
 		),
 	)
 }
+
+func TestGateway_PublicURL(t *testing.T) {
+	for publicURL, ok := range map[string]bool{
+		"":                                true,
+		"https://gateway.example.com":     true,
+		"http://localhost:8081/":          true,
+		"gateway.example.com":             false,
+		"https://gateway.example.com/mcp": false,
+		"https://u:p@gateway.example.com": false,
+		"HTTPS://Gateway.Example.com:443": true,
+		"http://[::1]:8081":               true,
+		"https://:443":                    false,
+		"http://:8080":                    false,
+		"http://[fe80::1%25eth0]:8080":    false,
+		"https://例え.テスト":                  false,
+	} {
+		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
+		require.Equal(t, ok, err == nil, "%q: %v", publicURL, err)
+	}
+	for _, publicURL := range []string{
+		"https://admin:s3cret@gateway.example.com", // userinfo
+		"ftp://admin:s3cret@gateway.example.com",   // scheme
+		"https://admin:s3cret@gateway:bad",         // 解析できない
+		"https://admin:s3cret%40gateway.example.com",
+		"https://gateway.example.com/?token=s3cret",
+	} {
+		err := Gateway{PublicURL: publicURL}.ValidateWithContext(t.Context())
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "s3cret")
+	}
+}
+
+// URL に誤って書かれた資格情報を、検証エラーに出さない。
+func TestURLValidationErrors_DoNotContainCredentials(t *testing.T) {
+	for name, err := range map[string]error{
+		"unparsable url": validateHTTPURL("https://admin:s3cret@host:bad"),
+		"google service account over http": Server{
+			Transport: MCPTransportHTTP, URL: "http://admin:s3cret@api.example.com",
+			GoogleServiceAccount: &GoogleServiceAccount{},
+		}.validateGoogleServiceAccount(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "s3cret")
+		})
+	}
+}

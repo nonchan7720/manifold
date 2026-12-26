@@ -8,17 +8,28 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // normalizeCacheable は SEP-2549 のキャッシュ項目に既定値を入れる。cacheScope は
-// ワイヤ上必須の enum（"public" / "private"）で、SDK の tools/list ハンドラは空なら
-// "public" に正規化する。パススルーはそのハンドラを通らないため、同じ正規化を
-// ここで行う。空のまま送ると enum を厳密に検証するクライアント（スキーマ検証付きの MCP クライアント等）が
+// ワイヤ上必須の enum（"public" / "private"）で、SDK の tools/list ハンドラが空の値を
+// 埋めるが、パススルーはそのハンドラを通らないため、ここで行う。バックエンドの結果は
+// 呼び出し元ごとに違うことがあるので、利用者をまたいで共有させない "private" にする。空のまま送ると enum を厳密に検証するクライアント（スキーマ検証付きの MCP クライアント等）が
 // レスポンス全体を捨て、ツールが 1 つも表示されない。
 func normalizeCacheable(c *mcp.Cacheable) {
 	if c.CacheScope == "" {
-		c.CacheScope = "public"
+		c.CacheScope = "private"
 	}
+}
+
+// redactBackendError は、バックエンドへの接続で起きた err から、接続先の URL の秘匿値を伏せる。
+// バックエンド自身が返した JSON-RPC エラーは、code と data を変えずに中継する。SDK が包んで返したものは、
+// message に含まれる URL の秘匿値も伏せる。
+func redactBackendError(err error, urls ...string) error {
+	if _, ok := err.(*jsonrpc.Error); ok { //nolint:errorlint // 包まれていないものだけ
+		return err
+	}
+	return util.RedactError(err, urls...)
 }
 
 // protocolMetaPrefix は MCP が予約する _meta キーの接頭辞。

@@ -93,18 +93,10 @@ func unauthorized(w http.ResponseWriter, r *http.Request) {
 }
 
 // ProtectedResourceMetadataURL builds the RFC 9728 resource metadata URL for
-// r's host/scheme, used as the WWW-Authenticate challenge's
+// r (see BaseURL), used as the WWW-Authenticate challenge's
 // resource_metadata parameter (RFC 6750) on a 401.
 func ProtectedResourceMetadataURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	// リバプロがいる場合
-	if forwardedProto := r.Header.Get("X-Forwarded-Proto"); forwardedProto != "" {
-		scheme = forwardedProto
-	}
-	base := fmt.Sprintf("%s://%s/.well-known/oauth-protected-resource", scheme, r.Host)
+	base := BaseURL(r) + "/.well-known/oauth-protected-resource"
 	// 登録されているルートは /.well-known/oauth-protected-resource/mcp/{name} だけなので、
 	// /mcp/<name>[/...] のリクエストにはサーバー別の URL を案内する。
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/mcp/"); ok {
@@ -119,9 +111,10 @@ func ProtectedResourceMetadataURL(r *http.Request) string {
 // ExtractBearerToken は Authorization ヘッダーから Bearer トークンを取り出す。
 // 無ければ空文字を返す。
 func ExtractBearerToken(r *http.Request) string {
-	value := r.Header.Get("Authorization")
-	if token, ok := strings.CutPrefix(value, "Bearer "); ok {
-		return token
+	// 認証方式の名前は大文字小文字を区別しない（RFC 9110 11.1）。
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(token)
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/api"
 	"github.com/nonchan7720/manifold/pkg/internal/client"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 type ToolFunc func(ctx context.Context, input map[string]any) (body []byte, contentType string, _ error)
@@ -73,11 +74,11 @@ func FetchSpecBytes(ctx context.Context, specPath string) (_ []byte, rErr error)
 		specClient := client.HTTPClient()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, specPath, nil)
 		if err != nil {
-			return nil, err
+			return nil, util.RedactError(err)
 		}
 		r, err := specClient.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, util.RedactError(err)
 		}
 		defer r.Body.Close() //nolint: errcheck
 		if r.StatusCode >= 400 {
@@ -245,11 +246,9 @@ func GetBaseUrlFromOpenAPI3(ctx context.Context, spec *openapi3.T, specPath stri
 				if err == nil {
 					baseDomain := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
 					fullBaseURL := baseDomain + serverURL
-					slog.InfoContext(ctx, fmt.Sprintf(
-						"OpenAPI spec has relative server URL '%s'. Deriving base from spec_path: %s",
-						serverURL,
-						fullBaseURL,
-					))
+					// spec にだけ書かれたパスは、設定の URL と違って、ログの出口で伏せられない。
+					slog.InfoContext(ctx, "OpenAPI spec has relative server URL. "+
+						"Deriving base from the host of spec_path: "+baseDomain)
 					return fullBaseURL
 				}
 			}
@@ -405,6 +404,8 @@ type extractParameter struct {
 	// queryCollectionFormats は Swagger 2.x の in: query 配列の collectionFormat。formData 用の
 	// collectionFormats とキーが衝突しうるので別に持つ。
 	queryCollectionFormats map[string]string
+	// headerParams は in: header / in: cookie のパラメータ。
+	headerParams []headerParam
 }
 
 // sanitizeParamName converts an OpenAPI parameter/property name into one that is
@@ -1327,18 +1328,27 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart   = false
 		paramNameMap  = map[string]string{}
 		queryStyles   = map[string]openapi3.SerializationMethod{}
+		headerParams  []headerParam
 	)
 
 	for _, paramRef := range operation.Parameters {
 		p := paramRef.Value
 		name := sanitizeParamName(p.Name)
-		paramNameMap[name] = p.Name
 		switch p.In {
 		case "path":
 			pathParams = append(pathParams, name)
+			paramNameMap[name] = p.Name
 		case "query":
 			queryParams = append(queryParams, name)
+			paramNameMap[name] = p.Name
 			queryStyles[name] = queryParamSerialization(p)
+		case "header", "cookie":
+			headerParams = append(headerParams, headerParam{
+				input:   name,
+				name:    p.Name,
+				cookie:  p.In == "cookie",
+				explode: p.Explode != nil && *p.Explode,
+			})
 		case "body":
 			bodyParams = append(bodyParams, name)
 		}
@@ -1375,6 +1385,7 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 		isMultipart:   isMultipart,
 		paramNameMap:  paramNameMap,
 		queryStyles:   queryStyles,
+		headerParams:  headerParams,
 	}
 }
 
@@ -2583,6 +2594,9 @@ func CreateToolFunction( //nolint: gocyclo
 
 	tool_function := func(ctx context.Context, input map[string]any) ([]byte, string, error) {
 		effective_headers := buildEffectiveHeaders(ctx, headers)
+		if err := extractParameter.applyHeaderParams(ctx, effective_headers, input); err != nil {
+			return nil, "", err
+		}
 
 		_url := base_url + path
 

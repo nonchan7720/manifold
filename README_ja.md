@@ -177,6 +177,10 @@ make test
 
 `make runn` はゲートウェイをビルドし、OPA とスタブの Petstore API を起動して、[`tests/runn/`](tests/runn/) の [runn](https://github.com/k1LoW/runn) ランブックを実行します。ツールの絞り込み・ツール認可・プロトコルのエッジケース・監査ログをまとめて検証するもので、runn は `mise install` で入ります（[`mise.toml`](mise.toml) の `runn`）。CI では PR ごとに実行します。
 
+### アップグレードのテスト
+
+`make upgrade`・`make upgrade-kubernetes`・`make upgrade-webmcp` は、直前のリリースと手元のコードを並べて動かし、アップグレードした利用者が気付く違いのうち、意図した変更の一覧に無いものがあれば失敗します（[`tests/upgrade/`](tests/upgrade/README_ja.md) を参照）。CI ではリリース PR のたびに実行します。
+
 ### Lint
 
 ```bash

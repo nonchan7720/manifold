@@ -13,6 +13,9 @@ runn = "1.11.1"
 buf = "1.76.0"
 # go.mod の google.golang.org/protobuf と揃える
 protoc-gen-go = "1.36.12"
+# tests/upgrade/kubernetes.sh が使う。kubectl は、そこで動かす k3s と同じ版にする（renovate.json で揃えて上げる）。
+k3d = "5.9.0"
+kubectl = "1.37.4"
 # 依存グラフの解析（.depgraph.yml）。Claude Code のプラグイン（.claude/settings.json）と CI（depgraph:ci）が使う。
 "github:nonchan7720/depgraph" = "0.1.17"
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/internal/contexts"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // DoRequestWithBody sends body (when non-nil) regardless of httpMethod: some APIs take a
@@ -43,7 +44,7 @@ func DoRequestWithBody(
 		body,
 	)
 	if reqErr != nil {
-		return nil, reqErr
+		return nil, util.RedactError(reqErr)
 	}
 	if body != nil && bodyContentType != "" {
 		req.Header.Set("Content-Type", bodyContentType)
@@ -58,5 +59,10 @@ func DoRequestWithBody(
 		}
 	}
 
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		// エラーはツールの結果として呼び出し元に返る。URL には API キーが入り得る。
+		return nil, util.RedactError(err)
+	}
+	return resp, nil
 }

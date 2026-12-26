@@ -79,7 +79,7 @@ func newIntrospectionResolver(
 		credentialHeader: p.CredentialHeader,
 		url:              p.URL,
 		cacheTTL:         p.CacheTTLOrDefault(),
-		httpClient:       client.HTTPClient(),
+		httpClient:       client.WithSameHostRedirect(client.HTTPClient()),
 		cache:            make(map[string]introspectionCacheEntry),
 	}
 }
@@ -102,7 +102,9 @@ func (r *introspectionResolver) Resolve(
 	}
 
 	v, err, _ := r.group.Do(cacheKey, func() (any, error) {
-		return r.refresh(ctx, cacheKey, credential)
+		// 結果は同じ資格情報の要求で共有するので、最初の要求の切断で中断させない
+		// （待つ時間の上限は httpClient の Timeout）。
+		return r.refresh(context.WithoutCancel(ctx), cacheKey, credential)
 	})
 	if err != nil {
 		return "", err
@@ -180,7 +182,7 @@ func (r *introspectionResolver) introspect(
 
 	if resp.StatusCode != http.StatusOK {
 		return introspectionResponse{}, fmt.Errorf(
-			"introspection endpoint %q returned status %d", r.url, resp.StatusCode,
+			"introspection endpoint returned status %d", resp.StatusCode,
 		)
 	}
 	var out introspectionResponse

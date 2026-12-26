@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/compose-spec/compose-go/v2/template"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
@@ -49,7 +48,7 @@ func Load(ctx context.Context, configName string) (*Config, error) {
 }
 
 // expandEnvVars substitutes ${VAR} / ${VAR:-default} references in every
-// string value viper has loaded, using template.Substitute against the
+// string value viper has loaded, using expandEnv against the
 // process environment.
 //
 // viper.AllKeys does not descend into sequences, so a list-valued setting is
@@ -61,7 +60,7 @@ func Load(ctx context.Context, configName string) (*Config, error) {
 func expandEnvVars(v *viper.Viper) error {
 	for _, key := range v.AllKeys() {
 		if elems, ok := v.Get(key).([]any); ok {
-			expanded, changed, err := substituteEnvVars(elems)
+			expanded, changed, err := substituteEnvVars(key, elems)
 			if err != nil {
 				return err
 			}
@@ -74,7 +73,7 @@ func expandEnvVars(v *viper.Viper) error {
 		if !strings.Contains(val, "$") {
 			continue
 		}
-		expanded, err := template.Substitute(val, os.LookupEnv)
+		expanded, err := expandEnv(key, val)
 		if err != nil {
 			return err
 		}
@@ -84,14 +83,15 @@ func expandEnvVars(v *viper.Viper) error {
 }
 
 // substituteEnvVars walks value, substituting ${VAR} references in every
-// string it contains, and reports whether anything changed.
-func substituteEnvVars(value any) (any, bool, error) {
+// string it contains, and reports whether anything changed. key names the
+// setting in errors.
+func substituteEnvVars(key string, value any) (any, bool, error) {
 	switch typed := value.(type) {
 	case string:
 		if !strings.Contains(typed, "$") {
 			return value, false, nil
 		}
-		expanded, err := template.Substitute(typed, os.LookupEnv)
+		expanded, err := expandEnv(key, typed)
 		if err != nil {
 			return nil, false, err
 		}
@@ -100,7 +100,7 @@ func substituteEnvVars(value any) (any, bool, error) {
 		out := make([]any, len(typed))
 		changed := false
 		for i, elem := range typed {
-			expanded, elemChanged, err := substituteEnvVars(elem)
+			expanded, elemChanged, err := substituteEnvVars(key, elem)
 			if err != nil {
 				return nil, false, err
 			}
@@ -111,12 +111,12 @@ func substituteEnvVars(value any) (any, bool, error) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		changed := false
-		for key, elem := range typed {
-			expanded, elemChanged, err := substituteEnvVars(elem)
+		for name, elem := range typed {
+			expanded, elemChanged, err := substituteEnvVars(key+"."+name, elem)
 			if err != nil {
 				return nil, false, err
 			}
-			out[key] = expanded
+			out[name] = expanded
 			changed = changed || elemChanged
 		}
 		return out, changed, nil

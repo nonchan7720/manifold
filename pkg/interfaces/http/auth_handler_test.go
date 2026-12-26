@@ -69,30 +69,6 @@ func TestGenerateS256Challenge_Different(t *testing.T) {
 	require.NotEqual(t, c1, c2)
 }
 
-// --- getBaseURL ---
-
-func TestGetBaseURL_HTTP(t *testing.T) {
-	h := &AuthHandler{}
-	req := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodGet,
-		"http://example.com/path",
-		nil,
-	)
-	req.Host = "example.com"
-	got := h.getBaseURL(req)
-	require.Equal(t, "http://example.com", got)
-}
-
-func TestGetBaseURL_XForwardedProto(t *testing.T) {
-	h := &AuthHandler{}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/path", nil)
-	req.Host = "example.com"
-	req.Header.Set("X-Forwarded-Proto", "https")
-	got := h.getBaseURL(req)
-	require.Equal(t, "https://example.com", got)
-}
-
 // --- OauthProtectedResource ---
 
 func TestOauthProtectedResource(t *testing.T) {
@@ -148,8 +124,8 @@ func TestOauthProtectedResource_EscapesServerName(t *testing.T) {
 	}
 }
 
-func TestOauthProtectedResource_InvalidForwardedProto(t *testing.T) {
-	// X-Forwarded-Proto は外部から来る値。ベース URL として解析できない値でも panic せず 400 を返す。
+func TestOauthProtectedResource_InvalidHost(t *testing.T) {
+	// Host は外部から来る値。ベース URL として解析できない値でも panic せず 400 を返す。
 	h := &AuthHandler{}
 	srv := &config.Server{Name: "myserver"}
 
@@ -159,8 +135,7 @@ func TestOauthProtectedResource_InvalidForwardedProto(t *testing.T) {
 		"/.well-known/oauth-protected-resource/mcp/myserver",
 		nil,
 	)
-	req.Host = "gateway.example.com"
-	req.Header.Set("X-Forwarded-Proto", "1http")
+	req.Host = "gateway%zz.example.com"
 	rw := httptest.NewRecorder()
 
 	require.NotPanics(t, func() { h.OauthProtectedResource(rw, req, srv) })
@@ -415,6 +390,30 @@ func TestRegisterClientEndpoint_InvalidJSON(t *testing.T) {
 	require.Equal(t, "invalid_client_metadata", body["error"])
 }
 
+// 登録は未認証で受け付けて長く保存するので、大きな登録は保存しない。
+func TestRegisterClientEndpoint_OversizedBody_Rejected(t *testing.T) {
+	const valid = `{"redirect_uris":["https://client.example.com/cb"]}`
+	for name, body := range map[string]string{
+		"long value": `{"redirect_uris":["https://client.example.com/cb"],"client_name":"` +
+			strings.Repeat("x", maxDCRBodyBytes) + `"}`,
+		"trailing spaces": valid + strings.Repeat(" ", maxDCRBodyBytes),
+		"trailing value":  valid + valid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newMockStore(map[string]string{})
+			h := &AuthHandler{store: st}
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, "/myserver/auth/clients", strings.NewReader(body),
+			)
+			rw := httptest.NewRecorder()
+			h.RegisterClientEndpoint(rw, req, &config.Server{Name: "myserver"})
+			require.Equal(t, http.StatusBadRequest, rw.Code)
+			require.Contains(t, rw.Body.String(), "invalid_client_metadata")
+			require.Empty(t, st.data)
+		})
+	}
+}
+
 func TestRegisterClientEndpoint_NoRedirectURIs(t *testing.T) {
 	h := &AuthHandler{}
 	reqBody := `{"grant_types": ["authorization_code"]}`
@@ -658,9 +657,9 @@ func TestDiscoverOAuth2_CacheHit(t *testing.T) {
 	require.Equal(t, cachedOAuth2, result)
 }
 
-// --- getAuthorizationServers ---
+// --- getProtectedResourceMetadata ---
 
-func TestGetAuthorizationServers_Success(t *testing.T) {
+func TestGetProtectedResourceMetadata_Success(t *testing.T) {
 	// Protected Resource Metadata エンドポイントのモック
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -672,17 +671,17 @@ func TestGetAuthorizationServers_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	servers, err := getAuthorizationServers(
+	meta, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
 		http.DefaultClient,
 	)
 	require.NoError(t, err)
-	require.Contains(t, servers, "https://auth.example.com")
+	require.Contains(t, meta.AuthorizationServers, "https://auth.example.com")
 }
 
-func TestGetAuthorizationServers_Empty(t *testing.T) {
+func TestGetProtectedResourceMetadata_Empty(t *testing.T) {
 	// authorization_servers が空のレスポンス
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -694,7 +693,7 @@ func TestGetAuthorizationServers_Empty(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -1704,7 +1703,7 @@ func TestTokenEndpoint_RefreshToken_InvalidSessionData(t *testing.T) {
 
 	h.TokenEndpoint(rw, req, srv)
 
-	require.Equal(t, http.StatusUnauthorized, rw.Code)
+	require.Equal(t, http.StatusBadRequest, rw.Code)
 }
 
 func TestTokenEndpoint_RefreshToken_ClientIDMismatch(t *testing.T) {
@@ -1764,7 +1763,7 @@ func TestTokenEndpoint_RefreshToken_UpstreamFails(t *testing.T) {
 
 	h.TokenEndpoint(rw, req, &config.Server{Name: "testserver"})
 
-	require.Equal(t, http.StatusUnauthorized, rw.Code)
+	require.Equal(t, http.StatusBadRequest, rw.Code)
 }
 
 func TestTokenEndpoint_RefreshToken_Success(t *testing.T) {
@@ -2172,9 +2171,9 @@ func TestSendProbeRequest_Returns401_SpanNoError(t *testing.T) {
 	require.Equal(t, codes.Unset, span.Status.Code)
 }
 
-// --- getAuthorizationServers: スパンのエラー記録 ---
+// --- getProtectedResourceMetadata: スパンのエラー記録 ---
 
-func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
+func TestGetProtectedResourceMetadata_Empty_SpanRecordsError(t *testing.T) {
 	exporter := setupTracerProvider(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2186,7 +2185,7 @@ func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -2195,12 +2194,12 @@ func TestGetAuthorizationServers_Empty_SpanRecordsError(t *testing.T) {
 	require.Error(t, err)
 
 	spans := exporter.GetSpans()
-	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getAuthorizationServers")
+	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getProtectedResourceMetadata")
 	require.True(t, found, "span not found")
 	require.Equal(t, codes.Error, span.Status.Code)
 }
 
-func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
+func TestGetProtectedResourceMetadata_Success_SpanNoError(t *testing.T) {
 	exporter := setupTracerProvider(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2212,7 +2211,7 @@ func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := getAuthorizationServers(
+	_, err := getProtectedResourceMetadata(
 		context.Background(),
 		srv.URL,
 		"http://example.com/resource",
@@ -2221,7 +2220,7 @@ func TestGetAuthorizationServers_Success_SpanNoError(t *testing.T) {
 	require.NoError(t, err)
 
 	spans := exporter.GetSpans()
-	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getAuthorizationServers")
+	span, found := spanByNameSuffix(spans, "httphandler/AuthHandler/getProtectedResourceMetadata")
 	require.True(t, found, "span not found")
 	require.Equal(t, codes.Unset, span.Status.Code)
 }
@@ -3642,4 +3641,130 @@ func TestCallbackEndpoint_RejectedAfterSwitchToForwardCallerToken(t *testing.T) 
 	for k := range st.data {
 		require.False(t, strings.Contains(k, authCodeKeyPrefix), "no auth code should be issued")
 	}
+}
+
+// あるサーバーに発行した認可コードとリフレッシュトークンは、別のサーバーの /token では使えない。
+func TestTokenEndpoint_RejectsGrantOfAnotherServer(t *testing.T) {
+	refreshed := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refreshed = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new","token_type":"Bearer"}`))
+	}))
+	defer upstream.Close()
+	h := NewAuthHandler(
+		newMockStore(map[string]string{}),
+		config.Servers{},
+		WithEncryptKey(make([]byte, 32)),
+	)
+	h.httpClient = http.DefaultClient
+	put := func(key string, value any, encrypt bool) {
+		raw, err := json.Marshal(value)
+		require.NoError(t, err)
+		stored := string(raw)
+		if encrypt {
+			stored, err = h.encryptToken(raw)
+			require.NoError(t, err)
+		}
+		require.NoError(t, h.store.Set(t.Context(), key, stored, time.Hour))
+	}
+	verifier := strings.Repeat("v", 43)
+	put("upstream_token:k", map[string]string{"access_token": "at", "token_type": "Bearer"}, true)
+	put(secretStoreKey(authCodeKeyPrefix, "code"), AuthCodeData{
+		CodeChallenge: generateS256Challenge(verifier), UpstreamTokenKey: "upstream_token:k",
+		MCPServerName: "a",
+	}, false)
+	put(secretStoreKey(refreshSessionKeyPrefix, "rt"), RefreshTokenSession{
+		OAuth2ClientID: "c", OAuth2TokenURL: upstream.URL, MCPServerName: "a",
+	}, true)
+	oauth2For := func(clientID string) *config.OAuth2 {
+		return &config.OAuth2{ClientID: clientID, TokenURL: upstream.URL}
+	}
+	post := func(server, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+			"/"+server+"/auth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.TokenEndpoint(rec, req, &config.Server{Name: server, OAuth2: oauth2For(
+			map[string]string{"a": "c", "b": "other", "same-client": "c"}[server])})
+		return rec
+	}
+	for _, body := range []string{
+		"grant_type=authorization_code&code=code&code_verifier=" + verifier,
+		"grant_type=refresh_token&refresh_token=rt",
+	} {
+		rec := post("b", body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Contains(t, rec.Body.String(), "invalid_grant")
+		require.False(t, refreshed)
+
+		rec = post("a", body)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", body, rec.Body.String())
+	}
+}
+
+// 上流が同じリフレッシュトークンを使い回すと、保存データは最後にログインしたサーバーの名前になる。
+// 同じ上流のクライアントを使うサーバーなら、どちらでも更新できる。
+func TestTokenEndpoint_RefreshAcceptsServerWithSameUpstreamClient(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new","token_type":"Bearer"}`))
+	}))
+	defer upstream.Close()
+	for _, tt := range []struct {
+		name   string
+		oauth2 *config.OAuth2
+		status int
+	}{
+		{"same upstream client", &config.OAuth2{ClientID: "c", TokenURL: upstream.URL}, http.StatusOK},
+		{"no upstream oauth2", nil, http.StatusBadRequest},
+		{
+			"another client",
+			&config.OAuth2{ClientID: "d", TokenURL: upstream.URL}, http.StatusBadRequest,
+		},
+		{
+			"another authorization server",
+			&config.OAuth2{ClientID: "c", TokenURL: "https://idp.example.com/token"},
+			http.StatusBadRequest,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewAuthHandler(newMockStore(map[string]string{}), config.Servers{},
+				WithEncryptKey(make([]byte, 32)))
+			h.httpClient = http.DefaultClient
+			raw, err := json.Marshal(RefreshTokenSession{
+				OAuth2ClientID: "c", OAuth2TokenURL: upstream.URL, MCPServerName: "b",
+			})
+			require.NoError(t, err)
+			stored, err := h.encryptToken(raw)
+			require.NoError(t, err)
+			require.NoError(t, h.store.Set(
+				t.Context(), secretStoreKey(refreshSessionKeyPrefix, "rt"), stored, time.Hour))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/a/auth/token",
+				strings.NewReader("grant_type=refresh_token&refresh_token=rt"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.TokenEndpoint(rec, req, &config.Server{Name: "a", OAuth2: tt.oauth2})
+			require.Equal(t, tt.status, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+// 上流のトークンエンドポイントが別のホストへリダイレクトしても、client_secret などを送らない。
+func TestExchangeUpstreamToken_DoesNotFollowRedirectToAnotherHost(t *testing.T) {
+	leaked := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		leaked = true
+	}))
+	defer other.Close()
+	upstream := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer upstream.Close()
+	h := NewAuthHandler(newMockStore(map[string]string{}), config.Servers{})
+	h.httpClient = http.DefaultClient
+	_, err := h.exchangeUpstreamToken(t.Context(), AuthSession{
+		OAuth2ClientID: "c", OAuth2ClientSecret: "s", OAuth2TokenURL: upstream.URL,
+	}, "code", "https://gateway.example.com/cb")
+	require.Error(t, err)
+	require.False(t, leaked)
+	require.Nil(t, http.DefaultClient.CheckRedirect)
 }

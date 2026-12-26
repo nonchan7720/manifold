@@ -13,3 +13,14 @@ overrides:
   firefox-profile>adm-zip: ^0.6.1
   # GHSA-ph9p-34f9-6g65 (high)
   web-ext-run>tmp: ^0.2.6
+  # GHSA-w5hq-g745-h8pq (moderate)
+  node-notifier>uuid: ^11.1.1
+
+  # vite-plugin-web-extension → linkedom の推移的依存も同じ理由で上書きする。
+  # 開発サーバー（vite）がこの拡張の HTML を書き換える経路だけで使われ、ビルドした拡張には入らない。
+  # vite-plugin-web-extension が修正版に追随したら削除する。
+  # GHSA-42h4-gpjh-8xhf (high)
+  css-select>domutils: ^4.1.0
+  htmlparser2>domutils: ^4.1.0
+  # GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff (moderate)
+  css-select>css-what: ^8.1.0

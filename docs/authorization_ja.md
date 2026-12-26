@@ -355,7 +355,7 @@ curl -H "Authorization: Bearer $TOKEN_FOR_INTERNAL_TOOLS" \
 - `headers.userID` / `headers.userGroups` が欠落・空の場合は、OPA に問い合わせずに拒否します。
 - `input.fromHeaders` に設定した**必須**フィールドのヘッダーが欠落・空の場合も同様に、OPA に問い合わせずに拒否します。`required` の既定は `true` です。`required: false` のフィールドは、拒否ではなく input からの省略になります。
 - `input.fromHeaders` の値が、設定した `type` として解釈できない場合（`type: number` に数値でないヘッダーが来た場合など）も、`required` の真偽にかかわらず、OPA に問い合わせずに拒否します。
-- OPA からの非 200 応答、期待する `result` フィールドが無い応答、タイムアウト、接続失敗は、すべて拒否します。
+- OPA からの非 200 応答（別のホストへのリダイレクトを含みます。たどりません）、期待する `result` フィールドが無い応答、16 MiB を超える応答、タイムアウト、接続失敗は、すべて拒否します。
 - `tools/list` での絞り込みは補助的なものです。呼び出し元が使えないツールをクライアントのツール一覧から隠すためのもので、強制の本体ではありません。強制は `tools/call` で行うため、（古い一覧などから）ツール名を知っているクライアントでも、そこで拒否されます。
 - reverse（WebMCP）の `mcpServers` エントリは、常に `create_pairing_code` というツールを登録します（[WebMCP reverse gateway の設計ドキュメント](design/webmcp-reverse-gateway_ja.md)を参照）。`authz.enabled` は他のツールと同様にこれも対象にするため、そのサーバーとペアリングできるべきグループには、`<server>/create_pairing_code` をポリシーに含める必要があります。含めなければ、ペアリング自体が拒否されます。
 - OPA 自身の内部でも、同じ考え方が一段成り立ちます。bundle の取得に失敗しても、OPA は最後に activate 済みの bundle で判定を続けます。bundle サーバーの障害が止めるのはポリシーの更新であって、判定そのものではありません。ただし、起動後に一度も bundle を activate できていない場合（起動時に bundle サーバーへ到達できなかった場合など）は、`data` が空のままなので、すべての判定が `false` / `[]` になり、同じく fail-closed になります。それでも、bundle の取得失敗は監視・アラートの対象にする価値があります（[運用上の推奨事項](#運用上の推奨事項)を参照）。

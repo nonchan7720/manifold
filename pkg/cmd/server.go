@@ -35,8 +35,10 @@ import (
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
 	"github.com/nonchan7720/manifold/pkg/services/identity"
 	"github.com/nonchan7720/manifold/pkg/services/toolmetrics"
+	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/metric"
 )
 
 func newGatewayCmd() *cobra.Command {
@@ -44,7 +46,9 @@ func newGatewayCmd() *cobra.Command {
 		Use:   "gateway",
 		Short: "Start mcp gateway server",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runGatewayServer(cmd.Context())
+			redactor := util.NewURLRedactor(globalConfig.BackendURLs()...)
+			// 起動の失敗は標準エラーに出るので、ログと同じ規則で伏せる。
+			return redactor.Error(runGatewayServer(cmd.Context(), redactor))
 		},
 	}
 }
@@ -71,8 +75,11 @@ func storageHostURL(ctx context.Context, rawURL string) *url.URL {
 }
 
 // newHTTPHandler composes the shared middleware chain around mux.
-func newHTTPHandler(mux http.Handler) http.Handler {
-	return middleware.Logging(middleware.Recover(middleware.CorsMiddleware(mux)))
+// publicURL is gateway.publicURL ("" when unset).
+func newHTTPHandler(mux http.Handler, publicURL string) http.Handler {
+	return middleware.Logging(middleware.Recover(
+		middleware.CorsMiddleware(middleware.PublicURL(publicURL, mux)),
+	))
 }
 
 // resolveMCPServer resolves the *mcp.Server to serve pathValue: a reverse
@@ -363,7 +370,7 @@ func newMCPServer(
 	return mcpSrv, nil
 }
 
-func runGatewayServer(ctx context.Context) error {
+func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 
@@ -409,26 +416,11 @@ func runGatewayServer(ctx context.Context) error {
 	}
 	hostURL := storageHostURL(ctx, globalConfig.Storage.HostURL)
 	contentManagementService := storage.NewContentManagementService(hostURL, mediaService)
-	_, cleanup, err := telemetry.NewTracerProvider(ctx, &globalConfig.Telemetry)
+	meterProvider, metricsHandler, cleanupTelemetry, err := setupTelemetry(ctx, redactor)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-
-	meterProvider, metricsHandler, metricsCleanup, err := telemetry.NewMeterProvider(
-		ctx,
-		&globalConfig.Telemetry,
-	)
-	if err != nil {
-		return err
-	}
-	defer metricsCleanup()
-
-	_, logsCleanup, err := telemetry.NewLoggerProvider(ctx, &globalConfig.Telemetry)
-	if err != nil {
-		return err
-	}
-	defer logsCleanup()
+	defer cleanupTelemetry()
 
 	auditLogger, toolMetricsRecorder, closeToolCallRecorders, err := newToolCallRecorders(ctx)
 	if err != nil {
@@ -498,6 +490,13 @@ func runGatewayServer(ctx context.Context) error {
 		return err
 	}
 
+	var publicURL string
+	if globalConfig.Gateway.PublicURL != "" {
+		publicURL, err = config.NormalizeOrigin(globalConfig.Gateway.PublicURL)
+		if err != nil {
+			return fmt.Errorf("gateway.publicURL: %w", err)
+		}
+	}
 	mcpHTTPSrv := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return resolveMCPServer(r.Context(), mcpSrv, reverseGateway, r.PathValue(pathServerName))
 	}, &mcp.StreamableHTTPOptions{
@@ -548,13 +547,6 @@ func runGatewayServer(ctx context.Context) error {
 		)
 	}
 
-	slogHandler := slog.NewMultiHandler(
-		logging.NewOTEL(logging.NewJSONHandler()),
-		logging.NewOTELLogs(),
-	)
-	logger := slog.New(slogHandler)
-	slog.SetDefault(logger)
-
 	gateway := globalConfig.Gateway
 	servePort := gateway.Port
 	if servePort == 0 {
@@ -566,7 +558,7 @@ func runGatewayServer(ctx context.Context) error {
 		Handler: telemetry.ActiveRequests(meterProvider, func(r *http.Request) bool {
 			return middleware.IsProbePath(r.URL.Path) || r.URL.Path == "/metrics"
 		})(otelhttp.NewHandler(
-			newHTTPHandler(mux),
+			newHTTPHandler(mux, publicURL),
 			fmt.Sprintf("%s/%s", trace.OpenTelemetryTracerName, "gateway"),
 			otelhttp.WithFilter(func(r *http.Request) bool {
 				return !middleware.IsProbePath(r.URL.Path)
@@ -583,6 +575,56 @@ func runGatewayServer(ctx context.Context) error {
 		drainDelay: sd.DrainDelay,
 		timeout:    sd.Timeout,
 	})
+}
+
+// setupTelemetry は、トレース・メトリクス・ログの出力を設定する。cleanup は溜まっている分を送ってから
+// 止める。
+func setupTelemetry(ctx context.Context, redactor *util.URLRedactor) (
+	meterProvider metric.MeterProvider, metricsHandler http.Handler, cleanup func(), err error,
+) {
+	var cleanups []func()
+	stopAll := func() {
+		for _, stop := range slices.Backward(cleanups) {
+			stop()
+		}
+	}
+	defer func() {
+		if err != nil {
+			stopAll()
+		}
+	}()
+	_, stopTracer, err := telemetry.NewTracerProvider(
+		ctx, &globalConfig.Telemetry, globalConfig.BackendURLs()...,
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cleanups = append(cleanups, stopTracer)
+
+	meterProvider, metricsHandler, stopMeter, err := telemetry.NewMeterProvider(
+		ctx, &globalConfig.Telemetry,
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cleanups = append(cleanups, stopMeter)
+
+	_, stopLogger, err := telemetry.NewLoggerProvider(ctx, &globalConfig.Telemetry)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cleanups = append(cleanups, stopLogger)
+	// spec の取得などの起動中のログにも URL が載るので、サーバーを作る前に切り替える。
+	setDefaultLogger(redactor)
+	return meterProvider, metricsHandler, stopAll, nil
+}
+
+// setDefaultLogger は、JSON を標準出力へ、設定に応じて OTLP へも送るロガーを既定にする。
+func setDefaultLogger(redactor *util.URLRedactor) {
+	slog.SetDefault(slog.New(logging.NewRedacting(slog.NewMultiHandler(
+		logging.NewOTEL(logging.NewJSONHandler()),
+		logging.NewOTELLogs(),
+	), redactor)))
 }
 
 // newToolCallRecorders builds what records every tools/call: the audit logger

@@ -30,6 +30,10 @@ type registerOpenAPIOption struct {
 	// callTimeout は tools/call 1 回が上流へ送る HTTP リクエストの上限。0 以下なら
 	// config.DefaultOpenAPICallTimeout。
 	callTimeout time.Duration
+	// legacyParameters は、1.32.x までと同じ input schema を作る（OpenAPI 3.x のパスに書かれた
+	// parameters を読まず、送らないヘッダーも載せる）。1.32.x までの "manifold openapi generate" が
+	// 書いた tools.file との照合にだけ使う。
+	legacyParameters bool
 }
 
 type RegisterOpenAPIOption func(opt *registerOpenAPIOption)
@@ -64,6 +68,13 @@ func WithGoogleServiceAccount(cfg *config.GoogleServiceAccount) RegisterOpenAPIO
 func WithCallTimeout(d time.Duration) RegisterOpenAPIOption {
 	return func(opt *registerOpenAPIOption) {
 		opt.callTimeout = d
+	}
+}
+
+// withLegacyParameters は legacyParameters を有効にする。
+func withLegacyParameters() RegisterOpenAPIOption {
+	return func(opt *registerOpenAPIOption) {
+		opt.legacyParameters = true
 	}
 }
 

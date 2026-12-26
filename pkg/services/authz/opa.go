@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -23,6 +24,10 @@ type opaAllowedToolsResult struct {
 	Result *[]map[string]any `json:"result"`
 }
 
+// maxOPAResponseSize は OPA の応答の最大バイト数。応答は判定 1 つか、送ったツールの一覧の一部なので、
+// これより大きいのは異常な応答。超えたらエラーになり、判定は拒否になる。
+const maxOPAResponseSize = 16 << 20
+
 // OPADecider is a Decider backed by an OPA sidecar's REST data API.
 type OPADecider struct {
 	opaURL       string
@@ -34,14 +39,16 @@ type OPADecider struct {
 var _ Decider = (*OPADecider)(nil)
 
 // NewOPADecider builds an OPADecider for cfg. When httpClient is nil, one is
-// built from the shared internal transport with cfg.Timeout — callers that
+// built from the shared internal transport with cfg.Timeout that does not
+// follow redirects to another host — callers that
 // need a different transport (e.g. for tests) pass their own client.
 func NewOPADecider(cfg config.AuthzConfig, httpClient *http.Client) *OPADecider {
 	cfg = cfg.WithDefaults()
 	if httpClient == nil {
 		httpClient = &http.Client{
-			Transport: client.CustomTransport(),
-			Timeout:   cfg.Timeout,
+			Transport:     client.CustomTransport(),
+			Timeout:       cfg.Timeout,
+			CheckRedirect: client.SameHostRedirect,
 		}
 	}
 	return &OPADecider{
@@ -79,12 +86,17 @@ func (d *OPADecider) post(ctx context.Context, path string, input, out any) (rEr
 		return fmt.Errorf("authz: call OPA: %w", err)
 	}
 	defer resp.Body.Close() //nolint: errcheck
+	client.LimitResponseBody(resp, maxOPAResponseSize)
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("authz: OPA %s returned status %d", path, resp.StatusCode)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("authz: decode OPA response: %w", err)
+	}
+	// Decode は最初の値までしか読まない。応答の全体が上限に収まることを、判定を使う前に確かめる。
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("authz: read OPA response: %w", err)
 	}
 	return nil
 }

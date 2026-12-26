@@ -42,16 +42,18 @@ type DroppedBinding struct {
 type Registry interface {
 	// Bind records binding as the current generation for
 	// (binding.IdentityKey, binding.Origin), replacing (last-writer-wins) any
-	// previous generation. The previously bound handle, if any, is returned so
-	// the caller can tear it down.
+	// previous generation. The previously bound handle is returned for the
+	// caller to tear down, but only once no binding refers to it any more: one
+	// tab can be bound under several identityKeys.
 	Bind(ctx context.Context, binding Binding, handle any) (previous any, hadPrevious bool)
 
-	// Unbind removes the binding if appSession still matches the currently
-	// bound generation, returning its handle.
+	// Unbind removes the binding if appSession and connID still match the
+	// currently bound generation, returning its handle. The same tab
+	// (appSession) can be bound again through a newer connection.
 	Unbind(
 		ctx context.Context,
 		identityKey IdentityKey,
-		origin, appSession string,
+		origin, appSession, connID string,
 	) (handle any, ok bool)
 
 	// Resolve returns the handle bound to (identityKey, origin), if a tab is

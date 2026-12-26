@@ -77,6 +77,14 @@ type MCPToolRegistry struct {
 	// unmatchedOperationOverrides は、spec のどの operation にも当たらなかった
 	// tools.operationOverrides のエントリ。
 	unmatchedOperationOverrides []UnmatchedOperationOverride
+	// toolNameCollisions は、ツール名が別の operation と重なってツールにしなかった operation。
+	toolNameCollisions []toolNameCollision
+}
+
+// toolNameCollision は、ツール名 tool が operation kept と重なり、ツールにしなかった operation
+// dropped。どちらも "GET /pets" の形。
+type toolNameCollision struct {
+	tool, operationID, kept, dropped string
 }
 
 func NewMCPToolRegistry() *MCPToolRegistry {
@@ -379,6 +387,42 @@ func WithRegisterToolTruncated(inputSchema, binaryFields bool) RegisterToolOptio
 	return func(tool *Tool) {
 		tool.inputSchemaTruncated = inputSchema
 		tool.binaryFieldsTruncated = binaryFields
+	}
+}
+
+// recordToolNameCollision は、op のツール名 toolName が登録済みのツールと重なるかを返す。
+// 重なるなら、警告（warnToolNameCollisions）のために記録する。
+func (r *MCPToolRegistry) recordToolNameCollision(toolName string, op specOperation) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept, exists := r.tools[toolName]
+	if !exists {
+		return false
+	}
+	r.toolNameCollisions = append(r.toolNameCollisions, toolNameCollision{
+		tool:        toolName,
+		operationID: op.docs.operationID,
+		kept:        strings.ToUpper(kept.method) + " " + kept.path,
+		dropped:     strings.ToUpper(op.method) + " " + op.path,
+	})
+	return true
+}
+
+// warnToolNameCollisions は、ツール名が重なってツールにしなかった operation を Warn ログに出す。
+// warnTruncatedTools と同じく、ツールを採用したときに呼ぶ。
+func (r *MCPToolRegistry) warnToolNameCollisions(ctx context.Context, server string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, c := range r.toolNameCollisions {
+		slog.WarnContext(ctx,
+			"two operations of the spec have the same tool name; only the first is served "+
+				"(give them different operationIds in the spec)",
+			slog.String("server", server),
+			slog.String("tool", c.tool),
+			slog.String("served", c.kept),
+			slog.String("dropped", c.dropped),
+			slog.String("droppedOperationId", c.operationID),
+		)
 	}
 }
 

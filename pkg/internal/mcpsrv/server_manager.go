@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +21,6 @@ import (
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/internal/skills"
 	"github.com/nonchan7720/manifold/pkg/services/guardrail"
-	"github.com/nonchan7720/manifold/pkg/util"
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -148,6 +148,7 @@ func (s *MCPServer) registerOpenAPIServer(
 		warnUnpinnedCredentialDestination(ctx, name, server, register.BaseURL())
 		state.adopt(ctx, register, toolInfos)
 		register.warnTruncatedTools(ctx, name)
+		register.warnToolNameCollisions(ctx, name)
 		s.metrics.recordUnmatchedOperationOverrides(ctx, name, server, register)
 		if fetchErr := register.SkillsFetchError(); fetchErr != nil {
 			// $ref のリモート取得の失敗は一時的だが、再試行の仕組みは specRefresh だけ。
@@ -179,7 +180,17 @@ func warnUnpinnedCredentialDestination(
 	}
 	slog.WarnContext(ctx, "baseURL is not set: the spec, fetched from another host, decides "+
 		"where the configured credentials are sent; set mcpServers.<name>.baseURL to pin it",
-		slog.String("server", name), slog.String("base-url", util.RedactURL(baseURL)))
+		slog.String("server", name), slog.String("base-url", originOf(baseURL)))
+}
+
+// originOf は、rawURL のスキームとホストだけを返す。spec から導いた URL のパスは、設定の URL と違って
+// ログの出口で伏せられない。
+func originOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // errBaseURLUnresolved reports a catalog whose tools have no absolute base
@@ -202,7 +213,8 @@ func CheckCatalogBaseURL(register *MCPToolRegistry) error {
 	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		return nil
 	}
-	return fmt.Errorf("%w (derived %q)", errBaseURLUnresolved, baseURL)
+	// URL には資格情報が書かれうるので、値は出さない。
+	return errBaseURLUnresolved
 }
 
 func (s *MCPServer) Init(ctx context.Context) (rErr error) {
@@ -697,7 +709,8 @@ func generateContent(
 		return data
 	}
 	// textContent は、テキストで返す content。base64 のテキストは中身を検査できないので、ファイルとして
-	// 記録する。読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
+	// 記録する。base64 でなくても、中の文章を符号化できるもの（A2A エージェントが返す PDF など）は記録する。
+	// 読めるテキストのまま返すもの（application/x-ndjson など）は、テキストとして検査する。
 	textContent := func() []mcp.Content {
 		text := string(data)
 		if encoded && text != "" {
@@ -708,6 +721,10 @@ func generateContent(
 			}
 			recordEncodedFile(ctx, text, func() guardrail.File {
 				return guardrail.File{MIMEType: fileType, Data: raw()}
+			})
+		} else if text != "" && !isPlainText(baseType, data) {
+			recordUploadedFile(ctx, func() guardrail.File {
+				return guardrail.File{MIMEType: contentType, Data: data}
 			})
 		}
 		return []mcp.Content{&mcp.TextContent{Text: text}}
@@ -743,4 +760,29 @@ func generateContent(
 		}
 		return []mcp.Content{content}, nil
 	}
+}
+
+// lineTextTypes は、IsTextContentType には含まれないが、中身がそのまま読めるテキストの種類。
+var lineTextTypes = []string{
+	"application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonl",
+	"application/jsonlines", "application/x-jsonlines", "application/csv",
+	"application/toml", "application/sql", "application/graphql",
+	"application/javascript", "application/x-javascript", "application/x-sh",
+}
+
+// isPlainText は、data をテキストとして検査すれば、中の文章が分かるかを返す。baseType は、パラメータを
+// 除いた種類。
+//
+// ASCII だけの PDF や RTF は、テキストとして読めても、中の文章を符号化できる。RTF は text/rtf とも
+// 申告されるので、種類だけでは決めない。フォーム（application/x-www-form-urlencoded）や JWT も
+// 中の文章を符号化できるので、テキストには含めない。JSON は、profile の URI が種類になっていることがある
+// （wrapsJSONArray を参照）ので、中身でも判定する。
+func isPlainText(baseType string, data []byte) bool {
+	if guardrail.IsRTF(data) || guardrail.IsPDF(data) {
+		return false
+	}
+	baseType = strings.ToLower(baseType)
+	return oastomcptool.IsTextContentType(baseType) ||
+		strings.HasSuffix(baseType, "+yaml") ||
+		slices.Contains(lineTextTypes, baseType) || json.Valid(data)
 }
