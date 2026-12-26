@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/nonchan7720/manifold/pkg/config"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 	"github.com/nonchan7720/manifold/pkg/internal/resultshape"
+	"github.com/nonchan7720/manifold/pkg/internal/skills"
 )
 
 // RegisterOpenAPI fetches and loads specPath, then builds an MCPToolRegistry
@@ -100,6 +102,19 @@ func RegisterOpenAPI(
 		); err != nil {
 			return nil, fmt.Errorf(`%w (run "manifold openapi generate")`, err)
 		}
+	}
+	// x-mcp.skills（Skills over MCP）。宣言が無い spec では何もしない。
+	bundles, err := BuildSkills(ctx, registry, source, opt.toolsCfg, catalog)
+	var fetchErr *skills.FetchError
+	switch {
+	case errors.As(err, &fetchErr):
+		// $ref のリモート取得の失敗は一時的。registry に記録して返す。起動時は呼び出し側が
+		// ツールだけ登録して警告を出し、リフレッシュは前回の状態を保って次回に持ち越す。
+		registry.setSkillsFetchError(err)
+	case err != nil:
+		return nil, err
+	default:
+		registry.setSkills(bundles)
 	}
 	return registry, nil
 }
@@ -444,7 +459,7 @@ func (b operationBuilder) register(
 	ctx context.Context, register *MCPToolRegistry, op specOperation,
 ) {
 	operationId := operationIDOrDerived(op.docs.operationID, op.method, op.path)
-	baseToolName := strings.ToLower(strings.ReplaceAll(operationId, " ", "_"))
+	baseToolName := toolNameForOperation(operationId)
 	// 除外の判定より先に当てる。除外した operation に当たった上書きも「当たった」として
 	// 記録し、書き間違いの警告を出さないため。
 	summary, description := b.docs.apply(operationId, op.docs.summary, op.docs.description)
@@ -607,4 +622,11 @@ func parseAnnotationsExtensionOrWarn(
 		return AnnotationsExtension{}
 	}
 	return ext
+}
+
+// toolNameForOperation returns the tool name derived from an operation's
+// operationId (or the derived id for operations without one), before any
+// tools.overrides rename.
+func toolNameForOperation(operationID string) string {
+	return strings.ToLower(strings.ReplaceAll(operationID, " ", "_"))
 }

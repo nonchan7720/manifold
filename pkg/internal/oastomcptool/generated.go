@@ -15,6 +15,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/goccy/go-yaml"
 	"github.com/n-creativesystem/go-packages/lib/trace"
+	"github.com/nonchan7720/manifold/pkg/internal/skills"
 )
 
 // GeneratedVersion is the format version of the generated tools file this package writes and reads.
@@ -44,7 +45,10 @@ type GeneratedCatalog struct {
 	Source      GeneratedSource `yaml:"source"`
 	Format      SpecFormat      `yaml:"format"`
 	Tools       []GeneratedTool `yaml:"tools"`
-	Spec        map[string]any  `yaml:"spec"`
+	// Skills は x-mcp.skills で宣言したスキル（Skills over MCP）。宣言が無ければ省く。
+	// 旧バージョンは未知のキーとして読み飛ばすので、version は上げない。
+	Skills []skills.Generated `yaml:"skills,omitempty"`
+	Spec   map[string]any     `yaml:"spec"`
 }
 
 // NewGeneratedCatalog builds a GeneratedCatalog from an already-loaded

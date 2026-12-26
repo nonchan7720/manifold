@@ -8,6 +8,14 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
 ## Upgrading from 1.32.x or earlier
 
+From 1.33.0 Manifold can serve Agent Skills with the MCP Skills extension (SEP-2640; see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills)). A spec without `x-mcp.skills` behaves exactly as before.
+
+If you use [`authz`](authorization.md), add a rule for `skill://` (such as `<server name>/resource:skill://**`) before using skills: `skills/list`, `skills/get` and `resources/*` are decided under `resource:skill://...`.
+
+- **`tools.file`**: the `skills` section is new, and `version` stays `1`. Older gateways ignore unknown keys when they read the file (they do not use strict decoding), so a file that has a `skills` section still starts on 1.32.x and earlier and serves its tools; it just does not serve the skills. Rolling updates and rollbacks therefore need no special order. If you add `x-mcp.skills` to a spec that already has a `tools.file`, regenerate the file (`manifold openapi generate`) before deploying 1.33.0. With `tools.file` the gateway never reads the live spec, so it cannot notice a skill that was added only there; it keeps serving what the file has (no skills). A forgotten regeneration is caught by `manifold openapi generate --check` in CI. The startup check (`generated skills are stale`) compares the file with itself and with the current config: it fails when the `x-mcp.skills` declarations in the spec embedded in the file do not match the file's `skills` section, or when the rendered files no longer match the recorded digests (for example after `tools.overrides`, `tools.include` or `tools.exclude` changed, or the file was edited by hand).
+- **After changing tool names**: with skills, `tools.overrides`, `tools.include` and `tools.exclude` also change the rendered `SKILL.md`, so regenerate `tools.file` after editing them (as already required for `tools.exclude`).
+- **MCP backends**: the gateway now always declares the `io.modelcontextprotocol/skills` extension for an MCP backend server and answers `skills/list` (an empty list when the upstream has no skills) and `skills/get`. A `skill://` resource of the upstream, which used to be forwarded as-is, is now exposed under `skill://<server name>/...`. A client that read an upstream skill through the gateway by its original URI has to use the new one.
+
 **OpenAPI / Swagger servers now follow the spec for path-level, header, and cookie parameters.**
 
 - **Path-level parameters (OpenAPI 3.x)**: 1.32.x and earlier did not read `parameters` written on a path, so `/users/{id}` with `id` defined only on the path was sent with `{id}` as is. These parameters are now part of the input schema and are sent.

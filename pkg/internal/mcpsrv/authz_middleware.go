@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,6 +39,13 @@ const (
 	authzMethodResourcesList          = "resources/list"
 	authzMethodResourcesTemplatesList = "resources/templates/list"
 	authzMethodResourcesRead          = "resources/read"
+
+	// skills/*（SEP-2640）は、スキルの中身の名前と digest を返すので、resources/* と
+	// 同じ名前で判定する。skills/list は resources/list と同じく decisionPath.list、
+	// skills/get は resources/read と同じく decisionPath.call へ問い合わせる
+	// （authz_skills.go）。
+	authzMethodSkillsList = skillsMethodList
+	authzMethodSkillsGet  = skillsMethodGet
 
 	// authzResourcePrefix は authz の判定に渡すリソースの URI（テンプレートでは
 	// URI テンプレート）の接頭辞。authzPromptPrefix と同じく、ツール名と区別する。
@@ -94,17 +102,34 @@ func authzHandleToolCall(
 	// alternateNames は、name と表記だけが違い、同じリソースを指し得る名前。name とすべてが
 	// 許可された場合だけ通す。
 	var alternateNames []string
+	// resourceURI は、URI で判定するメソッド（resources/read と skills/get）の URI。
+	var resourceURI *string
 	switch params := req.GetParams().(type) {
 	case *mcp.CallToolParamsRaw:
 		name = params.Name
 	case *mcp.GetPromptParams:
 		name = authzPromptPrefix + params.Name
 	case *mcp.ReadResourceParams:
-		name = authzResourcePrefix + params.URI
+		resourceURI = &params.URI
+	case *skillsGetParams:
+		// params を省いた要求は型付きの nil になる。判定する URI が無いので拒否する。
+		if params == nil {
+			slog.WarnContext(ctx, "authz: missing params on "+method,
+				slog.String("server", serverName), slog.String("reason", "unexpected_params"))
+			return nil, errToolNotAllowedByPolicy
+		}
+		resourceURI = &params.URI
+	default:
+		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
+			slog.String("server", serverName), slog.String("reason", "unexpected_params"))
+		return nil, errToolNotAllowedByPolicy
+	}
+	if resourceURI != nil {
+		name = authzResourcePrefix + *resourceURI
 		// リソースの URI は userinfo やクエリに秘匿値を含み得るので、ログでは伏せる
 		// （判定には元の値を渡す）。
-		logName = authzResourcePrefix + resourceURIForLog(params.URI)
-		forms, ok := resourceURIForms(params.URI)
+		logName = authzResourcePrefix + resourceURIForLog(*resourceURI)
+		forms, ok := resourceURIForms(*resourceURI)
 		if !ok {
 			slog.WarnContext(ctx, "authz: ambiguous resource URI",
 				slog.String("server", serverName), slog.String("tool", logName),
@@ -114,10 +139,6 @@ func authzHandleToolCall(
 		for _, form := range forms[1:] {
 			alternateNames = append(alternateNames, authzResourcePrefix+form)
 		}
-	default:
-		slog.ErrorContext(ctx, "authz: unexpected params type on "+method,
-			slog.String("server", serverName), slog.String("reason", "unexpected_params"))
-		return nil, errToolNotAllowedByPolicy
 	}
 	if logName == "" {
 		logName = name
@@ -201,6 +222,19 @@ func privateCacheScope(res mcp.Result) mcp.Result {
 		)
 	case *mcp.ReadResourceResult:
 		return withCacheScope(r, func(r *mcp.ReadResourceResult) { r.CacheScope = private })
+	case *skillsListResult:
+		// cacheScope を付けていない結果（旧プロトコル向け）には足さない。
+		if r != nil && r.CacheScope != "" {
+			return withCacheScope(r, func(r *skillsListResult) { r.CacheScope = private })
+		}
+	case *skillsRawResult:
+		// 上流が付けた cacheScope は、skills/get の結果でも書き換える。
+		if r != nil && r.Body["cacheScope"] != nil {
+			return withCacheScope(r, func(r *skillsRawResult) {
+				r.Body = maps.Clone(r.Body)
+				r.Body["cacheScope"] = private
+			})
+		}
 	}
 	return res
 }
@@ -354,36 +388,23 @@ func authzHandleList[R mcp.Result, T any](
 		return res, nil
 	}
 
-	refs := make([]authz.ToolRef, 0, len(items))
+	var names []string
 	for _, item := range items {
-		for _, name := range spec.refNames(item) {
-			refs = append(refs, authz.ToolRef{
-				Server: serverName, Service: serviceCode, Name: name,
-			})
-		}
+		names = append(names, spec.refNames(item)...)
 	}
-	if len(refs) == 0 {
+	if len(names) == 0 {
 		return spec.withItems(result, []T{}), nil
 	}
-	allowed, err := d.AllowedTools(ctx, p, refs)
+	permitted, err := authzAllowedNames(
+		ctx, serverName, serviceCode, d, p, spec.method, names,
+	)
 	if err != nil {
-		slog.ErrorContext(ctx, "authz: decider error on "+spec.method,
-			slog.String("server", serverName), slog.Any("error", err))
-		return nil, errToolNotAllowedByPolicy
+		return nil, err
 	}
 
-	allowedSet := make(map[string]struct{}, len(allowed))
-	for _, t := range allowed {
-		allowedSet[t.Name] = struct{}{}
-	}
-	denied := func(name string) bool {
-		_, ok := allowedSet[name]
-		return !ok
-	}
 	filtered := make([]T, 0, len(items))
 	for _, item := range items {
-		names := spec.refNames(item)
-		if len(names) > 0 && !slices.ContainsFunc(names, denied) {
+		if permitted(spec.refNames(item)) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -394,6 +415,43 @@ func authzHandleList[R mcp.Result, T any](
 		slog.String("method", spec.method),
 		slog.Int("allowed", len(filtered)), slog.Int("total", len(items)))
 	return spec.withItems(result, filtered), nil
+}
+
+// authzAllowedNames は names を d.AllowedTools に 1 回で問い合わせ、要素を一覧に残して
+// よいかを返す関数を作る。その関数は、要素の名前がすべて許可された場合だけ true を返し、
+// 名前が 1 つも無い要素には false を返す。names が空なら Decider を呼ばない。Decider の
+// エラーは固定の JSON-RPC エラーにする。
+func authzAllowedNames(
+	ctx context.Context,
+	serverName, serviceCode string,
+	d authz.Decider,
+	p authz.Principal,
+	method string,
+	names []string,
+) (func([]string) bool, error) {
+	allowedSet := map[string]struct{}{}
+	if len(names) > 0 {
+		refs := make([]authz.ToolRef, len(names))
+		for i, name := range names {
+			refs[i] = authz.ToolRef{Server: serverName, Service: serviceCode, Name: name}
+		}
+		allowed, err := d.AllowedTools(ctx, p, refs)
+		if err != nil {
+			slog.ErrorContext(ctx, "authz: decider error on "+method,
+				slog.String("server", serverName), slog.Any("error", err))
+			return nil, errToolNotAllowedByPolicy
+		}
+		for _, t := range allowed {
+			allowedSet[t.Name] = struct{}{}
+		}
+	}
+	denied := func(name string) bool {
+		_, ok := allowedSet[name]
+		return !ok
+	}
+	return func(names []string) bool {
+		return len(names) > 0 && !slices.ContainsFunc(names, denied)
+	}, nil
 }
 
 // authzHandleToolsList calls next to obtain the full tool list, then narrows
@@ -443,10 +501,11 @@ func authzHandlePromptsList(
 // server serverName, which belongs to service serviceCode
 // (config.Server.ServiceCode). It fails closed: a missing/unresolvable
 // identity denies without querying d, and any tools/call, tools/list,
-// prompts/get, prompts/list, resources/read, resources/list or
-// resources/templates/list Decider error also denies rather than falling
-// through to next. Prompts and resources are decided with the same tool
-// decisions (see authzMethodPromptsList and authzMethodResourcesList).
+// prompts/get, prompts/list, resources/read, resources/list,
+// resources/templates/list, skills/list or skills/get Decider error also
+// denies rather than falling through to next. Prompts, resources and skills
+// are decided with the same tool decisions (see authzMethodPromptsList,
+// authzMethodResourcesList and authzMethodSkillsList).
 func NewAuthzMiddleware(
 	serverName, serviceCode string,
 	d authz.Decider,
@@ -466,7 +525,8 @@ func NewAuthzMiddleware(
 			case authzMethodToolsCall, authzMethodToolsList,
 				authzMethodPromptsGet, authzMethodPromptsList,
 				authzMethodResourcesRead, authzMethodResourcesList,
-				authzMethodResourcesTemplatesList:
+				authzMethodResourcesTemplatesList,
+				authzMethodSkillsList, authzMethodSkillsGet:
 			default:
 				return next(ctx, method, req)
 			}
@@ -490,6 +550,20 @@ func NewAuthzMiddleware(
 			switch method {
 			case authzMethodToolsCall, authzMethodPromptsGet, authzMethodResourcesRead:
 				return authzHandleToolCall(ctx, serverName, serviceCode, d, p, next, method, req)
+			case authzMethodSkillsList:
+				return authzHandleSkills(ctx, serverName, serviceCode, d, p, next, method, req)
+			case authzMethodSkillsGet:
+				// 要求されたスキルを call の判定に通してから、結果の resources を絞る。
+				filtered := func(
+					ctx context.Context, method string, req mcp.Request,
+				) (mcp.Result, error) {
+					return authzHandleSkills(
+						ctx, serverName, serviceCode, d, p, next, method, req,
+					)
+				}
+				return authzHandleToolCall(
+					ctx, serverName, serviceCode, d, p, filtered, method, req,
+				)
 			case authzMethodPromptsList:
 				return authzHandlePromptsList(ctx, serverName, serviceCode, d, p, next, method, req)
 			case authzMethodResourcesList:
