@@ -68,7 +68,12 @@ done
 # Docker keeps the index of a multi-platform image but only one of the platforms, and the import fails on
 # the missing ones.
 docker save --platform "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
-  --output "$WORK/images.tar" "${names[@]}"
+  --output "$WORK/images.tar" "${names[@]}" || {
+  # Which parts of the images docker has, to tell a download that was skipped from a missing platform.
+  docker version
+  docker image ls --tree
+  exit 1
+}
 k3d image import --cluster "$CLUSTER" "$WORK/images.tar"
 # Given their real names only inside the cluster, so that the tags in docker stay as they were.
 for i in "${!IMAGES[@]}"; do
