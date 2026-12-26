@@ -11,7 +11,7 @@
 **OpenAPI / Swagger サーバーで、パス・ヘッダー・Cookie のパラメータの扱いが spec どおりになります。**
 
 - **パスに書かれたパラメータ（OpenAPI 3.x）**: 1.32.x 以前は、パスに書いた `parameters` を読んでいませんでした。`id` をパスにだけ定義した `/users/{id}` は、`{id}` のまま送られていました。今後は input schema に載り、値も送ります。
-- **ヘッダーと Cookie のパラメータ**: これまでは input schema に載るだけで、送っていませんでした。今後は送ります。設定した `headers` やゲートウェイが付ける資格情報は上書きしません。`Authorization` や `Accept` のように送らないヘッダーは、input schema から外します（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
+- **ヘッダーと Cookie のパラメータ**: これまでは input schema に載るだけで、送っていませんでした。今後は送ります。設定した `headers` やゲートウェイが付ける資格情報は上書きしません。これまで無視していた値も送るので、Cookie に使えない文字（`;` など）を含む Cookie の値や、改行を含むヘッダーの値を渡すと、エラーになります。`Authorization` や `Accept` のように送らないヘッダーは、input schema から外します（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 - **リクエストボディ（OpenAPI 3.x）**: `application/vnd.api+json` や `application/json; charset=utf-8` だけで定義されたボディを、ツールの引数に載せて送ります。これまでは無視していました（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 - **リクエストボディの `Content-Type`（Swagger 2.x）**: `consumes` に `application/json` が無く、`application/vnd.api+json` のような `+json` のものがあれば、`in: body` をその `Content-Type` で送ります。これまでは常に `application/json` でした。
 - **末尾が `/` のベース URL**: `baseURL`、OpenAPI 3.x の `servers`、Swagger 2.x の `basePath` が `/` で終わるとき、`//items` ではなく `/items` へ送ります（Swagger 2.x の `basePath: /` も含みます）。`//` を含むパスを前提に、上流の手前でルーティングや認可をしている場合は、直してください。
@@ -74,7 +74,7 @@
 
 - `storage` を設定していないとき、A2A エージェントが返す画像と音声以外のファイルは、UTF-8 として読めないと壊れた `text` になっていました。今後は base64（URL セーフ）で返します。中身を検査するには `guardrail.files.enabled: true` が必要です。
 - `storage` に保存するファイルは、中身が偶然 base64 として読める場合にデコードして保存していました。今後は、受け取ったまま保存します。
-- OpenAPI / Swagger のツールが返すバイナリの形は変わりません。
+- OpenAPI / Swagger のツールでは、spec がバイナリの応答を宣言していれば、返す形は変わりません。宣言が無いのに上流がバイナリを返したときは、A2A エージェントのファイルと同じく、壊れた `text` ではなく base64（URL セーフ）で返します。
 - 永続データの形式は変わりません。**ローリングアップデート中**は、1.32.x のままの Pod が従来どおり応答します。**ロールバック**すると従来の挙動に戻ります。
 
 **`null` の要素がある spec で、ゲートウェイが落ちなくなります。** 1.32.x 以前は、Swagger 2.0 の spec の path item やパラメータが `null` のとき、または OpenAPI 3.x の spec の先頭の server が `null` のときに、ゲートウェイの起動時と `openapi generate` で異常終了していました。今後は、その要素を読み飛ばします。
