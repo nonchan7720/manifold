@@ -58,12 +58,15 @@ func TestCredentialGuardRoundTripper(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer token")
 			req.Header.Set("X-API-Key", "key")
 			req.Header.Set("X-Tenant-Secret", "tenant")
+			req.Header.Set("Referer", "https://api.example.com/s/key/pets?api_key=key")
 			req.Header.Set("Accept", "application/json")
 			resp, err := rt.RoundTrip(req)
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 
-			for _, name := range []string{"Authorization", "X-API-Key", "X-Tenant-Secret"} {
+			for _, name := range []string{
+				"Authorization", "X-API-Key", "X-Tenant-Secret", "Referer",
+			} {
 				if tt.wantKept {
 					require.NotEmpty(t, rec.got.Get(name), name)
 				} else {
@@ -147,6 +150,31 @@ func TestHostAllowlist_UpgradeToHTTPS(t *testing.T) {
 		require.Equal(t, tt.want, newHostAllowlist([]string{tt.configured}).allows(u),
 			"%s -> %s", tt.configured, tt.target)
 	}
+}
+
+// net/http は、リダイレクト先へ元の URL を Referer で伝える。URL に鍵を置く構成で、それを別ホストへ
+// 渡さない。
+func TestCredentialGuardRoundTripper_RedirectToOtherHost_DropsReferer(t *testing.T) {
+	t.Setenv("TEST", "true")
+	got := make(chan http.Header, 1)
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+	}))
+	defer other.Close()
+	upstream := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer upstream.Close()
+
+	httpClient := &http.Client{
+		Transport: NewCredentialGuardRoundTripper(nil, []string{upstream.URL}),
+	}
+	req, err := http.NewRequestWithContext(
+		t.Context(), http.MethodGet, upstream.URL+"/s/path-key/items?api_key=query-key", nil,
+	)
+	require.NoError(t, err)
+	resp, err := httpClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Empty(t, (<-got).Get("Referer"))
 }
 
 func TestRequestHeaderGuardRoundTripper_OtherHost_KeepsOnlyContentHeaders(t *testing.T) {

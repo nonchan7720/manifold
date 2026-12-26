@@ -26,13 +26,14 @@ var contentHeaders = map[string]bool{
 }
 
 // NewCredentialGuardRoundTripper は、allowedURLs のホスト以外へ向かうリクエストから
-// 資格情報のヘッダー（Authorization と headerNames）を取り除く。
+// 資格情報のヘッダー（Authorization と headerNames）と Referer を取り除く。
 //
 // http.Client はリダイレクトの各ホップを RoundTripper に通す。認証用の RoundTripper
 // （authValue、tokenExchange、headers）はホップごとにヘッダーを付け直し、net/http 自身も
 // リクエストに付けた独自ヘッダー（X-API-Key など）をリダイレクト先へ引き継ぐ。そのため
 // 送信先を固定しないと、上流が別ホストへリダイレクトしたとき、運用者の固定の API キーが
-// そのホストへ渡る。
+// そのホストへ渡る。Referer は net/http がリダイレクト元の URL から付けるので、URL のパスや
+// クエリに置いた鍵が渡る。
 //
 // この RoundTripper は、ヘッダーを付ける RoundTripper よりも内側（実際のトランスポートの
 // 直前）に置く。外側に置くと、内側が付け直したヘッダーを取り除けない。
@@ -77,8 +78,8 @@ func newCredentialGuard(
 	if allowed.empty() {
 		return nil
 	}
-	headers := make([]string, 0, len(headerNames)+1)
-	headers = append(headers, "Authorization")
+	headers := make([]string, 0, len(headerNames)+2)
+	headers = append(headers, "Authorization", "Referer")
 	for _, name := range headerNames {
 		if name != "" {
 			headers = append(headers, name)
