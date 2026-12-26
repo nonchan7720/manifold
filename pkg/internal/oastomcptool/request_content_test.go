@@ -137,6 +137,33 @@ func TestBuildInputSchema_ArrayBodyWithJSONSuffix_IsIgnored(t *testing.T) {
 	require.Empty(t, schema["properties"])
 }
 
+// "body" という名前のパラメータがあれば、1.32.x までが読まなかったボディは読まない。読んでいたボディは、
+// これまでどおり残す。
+func TestWithoutShadowingRequestBody(t *testing.T) {
+	param := func(name string) openapi3.Parameters {
+		return openapi3.Parameters{{Value: openapi3.NewQueryParameter(name)}}
+	}
+	for _, tt := range []struct {
+		name, mediaType string
+		parameters      openapi3.Parameters
+		wantBody        bool
+	}{
+		{"new media type", "application/vnd.api+json", param("body"), false},
+		{"sanitized name", "*/*", param("body]"), false},
+		{"another parameter", "application/vnd.api+json", param("q"), true},
+		{"plain json", "application/json", param("body"), true},
+		{"form", "multipart/form-data; charset=utf-8", param("body"), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			op := requestBodyOperation(tt.mediaType)
+			op.Parameters = tt.parameters
+			got := WithoutShadowingRequestBody(op)
+			require.Equal(t, tt.wantBody, got.RequestBody != nil)
+			require.NotNil(t, op.RequestBody)
+		})
+	}
+}
+
 func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 	for _, tt := range []struct {
 		name            string
@@ -156,6 +183,11 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 		},
 		{"only a wildcard", []string{"application/*+json"}, nil, "application/json"},
 		{"no json", []string{"application/xml"}, nil, "application/json"},
+		{"with a parameter", []string{"application/json; charset=utf-8"}, nil, "application/json"},
+		{
+			"empty list overrides spec", []string{}, []string{"application/vnd.api+json"},
+			"application/json",
+		},
 		{"only json patch", []string{"application/json-patch+json"}, nil, "application/json"},
 		{
 			"json patch skipped",

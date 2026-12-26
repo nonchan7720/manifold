@@ -12,7 +12,7 @@
 
 - **パスに書かれたパラメータ（OpenAPI 3.x）**: 1.32.x 以前は、パスに書いた `parameters` を読んでいませんでした。`id` をパスにだけ定義した `/users/{id}` は、`{id}` のまま送られていました。今後は input schema に載り、値も送ります。
 - **ヘッダーと Cookie のパラメータ**: これまでは input schema に載るだけで、送っていませんでした。今後は送ります。設定した `headers` やゲートウェイが付ける資格情報は上書きしません。これまで無視していた値も送るので、Cookie に使えない文字（`;` など）を含む Cookie の値や、改行を含むヘッダーの値を渡すと、エラーになります。`Authorization` や `Accept` のように送らないヘッダーは、input schema から外します（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
-- **リクエストボディ（OpenAPI 3.x）**: `application/vnd.api+json` や `application/json; charset=utf-8` だけで定義されたボディを、ツールの引数に載せて送ります。これまでは無視していました（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
+- **リクエストボディ（OpenAPI 3.x）**: `application/vnd.api+json` や `application/json; charset=utf-8` だけで定義されたボディを、ツールの引数に載せて送ります。パラメータ付きのフォーム（`multipart/form-data; charset=utf-8` など）と、`*/*`・`application/*`（JSON で送ります）も同じです。これまでは無視して、ボディ無しで送っていました（[パラメータ名とリクエストボディ](openapi_ja.md#パラメータ名とリクエストボディ)を参照）。
 - **リクエストボディの `Content-Type`（Swagger 2.x）**: `consumes` に `application/json` が無く、`application/vnd.api+json` のような `+json` のものがあれば、`in: body` をその `Content-Type` で送ります。これまでは常に `application/json` でした。
 - **末尾が `/` のベース URL**: `baseURL`、OpenAPI 3.x の `servers`、Swagger 2.x の `basePath` が `/` で終わるとき、`//items` ではなく `/items` へ送ります（Swagger 2.x の `basePath: /` も含みます）。`//` を含むパスを前提に、上流の手前でルーティングや認可をしている場合は、直してください。
 - **`host` の無い Swagger 2.x**: `baseURL` を設定していない場合、API の URL はこれまでどおり、spec を置いたディレクトリです。`basePath` と合わないときは、警告を出すようになります。警告が出て API が別の場所にある場合は、`baseURL` を設定してください。spec の URL が `.json`・`.yaml`・`.yml` で終わらず、これまで `baseURL` が無いとエラーになっていた spec は、取得したホストと `basePath` から組み立てます。

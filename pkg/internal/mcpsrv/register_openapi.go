@@ -365,8 +365,10 @@ func openAPIOperations(
 			for _, method := range slices.Sorted(maps.Keys(operations)) {
 				operation := operations[method]
 				if !legacyParameters {
-					operation = oastomcptool.WithoutUnsentHeaders(
-						oastomcptool.WithPathLevelParameters(operation, pathItem.Parameters),
+					operation = oastomcptool.WithoutShadowingRequestBody(
+						oastomcptool.WithoutUnsentHeaders(
+							oastomcptool.WithPathLevelParameters(operation, pathItem.Parameters),
+						),
 					)
 				} else {
 					operation = oastomcptool.WithPlainRequestContent(operation)
