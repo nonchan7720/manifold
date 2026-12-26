@@ -186,10 +186,10 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 		name, specPath, want string
 		schemes              []string
 	}{
-		{"https only", "http://a.example/s.json", "https://a.example/v2", []string{"https"}},
-		{"both", "http://a.example/s.json", "http://a.example/v2", []string{"https", "http"}},
-		{"explicit port", "http://a.example:8080/s.json", "http://a.example:8080/v2", []string{"https"}},
-		{"no downgrade", "https://a.example/s.json", "https://a.example/v2", []string{"http"}},
+		{"https only", "http://a.example/spec", "https://a.example/v2", []string{"https"}},
+		{"both", "http://a.example/spec", "http://a.example/v2", []string{"https", "http"}},
+		{"explicit port", "http://a.example:8080/spec", "http://a.example:8080/v2", []string{"https"}},
+		{"no downgrade", "https://a.example/spec", "https://a.example/v2", []string{"http"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &openapi2.T{BasePath: "/v2", Schemes: tt.schemes}
@@ -198,13 +198,17 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 	}
 }
 
-func TestGetBaseUrlFromSwagger_NoHost_UsesBasePath(t *testing.T) {
+// 1.32.x までが URL を決められた spec では、同じ URL を使い続ける。決められず、baseURL が無いと
+// エラーになっていた spec では、spec を取得したホストと basePath を使う。
+func TestGetBaseUrlFromSwagger_NoHost_UsesBasePathOnlyWithoutSpecDirectory(t *testing.T) {
 	for _, tt := range []struct{ name, basePath, specPath, want string }{
-		{"base path", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/v1"},
-		{"root", "/", "https://example.com/docs/swagger.json", "https://example.com/"},
-		{"no leading slash", "v1", "https://example.com/swagger.json", "https://example.com/v1"},
+		{"spec directory", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/docs"},
+		{"base path", "/v1", "https://example.com:8443/docs/spec", "https://example.com:8443/v1"},
+		{"root", "/", "https://example.com/docs/spec", "https://example.com/"},
+		{"no leading slash", "v1", "https://example.com/spec", "https://example.com/v1"},
 		{"no base path", "", "https://example.com/docs/swagger.json", "https://example.com/docs"},
 		{"spec file", "/v1", "./swagger.json", ""},
+		{"nothing to use", "", "https://example.com/spec", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &openapi2.T{BasePath: tt.basePath}

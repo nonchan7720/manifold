@@ -18,7 +18,7 @@ mcpServers:
     baseURL: https://example.com
 ```
 
-`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。Swagger 2.x では `host` と `basePath` から決め、`host` が無ければ spec を取得したホストに `basePath` を付けます（`schemes` が `https` だけで、spec の URL にポートの指定が無ければ、`http://` で取得した spec でも `https://` にします）。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
+`spec` には、ファイルパス、URL、または [`configmap://` 形式の参照](#configmap-から-spec-を読む)を指定します。`baseURL` の既定は、spec の最初の `servers` です。Swagger 2.x では `host` と `basePath` から決め、`host` が無ければ spec を置いたディレクトリの URL を使います（`https://example.com/docs/swagger.json` なら `https://example.com/docs`）。このとき `basePath` は使わず、結果が変わる場合は警告を出します。spec の URL が `.json`・`.yaml`・`.yml` で終わらないときは、spec を取得したホストに `basePath` を付けます（`schemes` が `https` だけで、spec の URL にポートの指定が無ければ、`http://` で取得した spec でも `https://` にします）。フィールドの一覧は [`mcpServers.<name>`](configuration_ja.md#mcpserversname) を参照してください。
 
 OpenAPI 3 の spec が別の文書を `$ref` で参照している場合、Manifold はその文書も取得します。何を取得できるかは、`spec` の取得元で決まります。
 
