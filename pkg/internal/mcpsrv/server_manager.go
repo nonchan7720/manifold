@@ -515,7 +515,8 @@ func attachTools(
 					return resp, nil
 				}
 				var result mcp.CallToolResult
-				resp, contentType, err := tool.handler(ctx, input)
+				toolCtx, isBinary := oastomcptool.WithBinaryReport(ctx)
+				resp, contentType, err := tool.handler(toolCtx, input)
 				if err != nil {
 					if upstreamErr, ok := errors.AsType[*oastomcptool.UpstreamHTTPError](err); ok {
 						return upstreamErrorResult(upstreamErr), nil
@@ -534,7 +535,7 @@ func attachTools(
 						return &result, nil
 					}
 				}
-				content, err := generateContent(ctx, contentType, resp, mediaUploader)
+				content, err := generateContent(ctx, contentType, resp, isBinary(), mediaUploader)
 				content = append(content, extraLinks...)
 				if err != nil {
 					result.SetError(err)
@@ -658,10 +659,14 @@ func newResourceLink(
 
 // generateContent は、バイナリを含む応答のボディ data を content にする。画像・音声の Data は、JSON に
 // するときに base64 になるので、生のバイト列のまま渡す。
+//
+// alwaysEncode なら、text で返すものを、UTF-8 として読めるときも base64 にする。バイナリを返す
+// OpenAPI / Swagger のツールは以前からそうしていて、クライアントは必ずデコードすればよい。
 func generateContent(
 	ctx context.Context,
 	contentType string,
 	data []byte,
+	alwaysEncode bool,
 	mediaService storage.MediaService,
 ) ([]mcp.Content, error) {
 	// 上流が octet-stream しか返さない場合に備え、実体から型を判定し直す。
@@ -679,7 +684,7 @@ func generateContent(
 	switch {
 	case oastomcptool.IsTextContentType(baseType):
 		if contentType != declaredType {
-			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
+			return []mcp.Content{binaryTextContent(ctx, fileType, data, alwaysEncode)}, nil
 		}
 		return []mcp.Content{plainTextContent(ctx, fileType, data)}, nil
 	case strings.HasPrefix(baseType, "image/"):
@@ -702,7 +707,7 @@ func generateContent(
 		return []mcp.Content{content}, nil
 	default:
 		if !isEnabled {
-			return []mcp.Content{binaryTextContent(ctx, fileType, data)}, nil
+			return []mcp.Content{binaryTextContent(ctx, fileType, data, alwaysEncode)}, nil
 		}
 		content, err := newResourceLink(ctx, data, contentType, mediaService)
 		if err != nil {
@@ -715,8 +720,10 @@ func generateContent(
 // binaryTextContent は、申告がテキスト・画像・音声のどれでもないボディを text の content にする。
 // UTF-8 として読めないものは、そのままでは JSON にするときに壊れるので base64（URL セーフ）にする。
 // base64 のテキストは中身を検査できないので、ファイルとして記録する。
-func binaryTextContent(ctx context.Context, fileType string, data []byte) mcp.Content {
-	if utf8.Valid(data) {
+func binaryTextContent(
+	ctx context.Context, fileType string, data []byte, alwaysEncode bool,
+) mcp.Content {
+	if len(data) == 0 || (!alwaysEncode && utf8.Valid(data)) {
 		return plainTextContent(ctx, fileType, data)
 	}
 	text := base64.URLEncoding.EncodeToString(data)

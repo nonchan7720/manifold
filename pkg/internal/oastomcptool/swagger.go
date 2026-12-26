@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -111,6 +112,23 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 		}
 		return fmt.Sprintf("%s://%s%s", scheme, spec.Host, basePath)
 	}
+	derived := deriveBaseUrlFromSpecPath(ctx, specPath)
+	if derived != "" {
+		// 1.32.x までと同じ URL を使い続ける。basePath を使うと、アップグレードしただけで送り先が変わる。
+		if basePath != "" && strings.TrimRight(derived, "/") !=
+			strings.TrimRight(hostlessBaseURL(spec, basePath, specPath), "/") {
+			slog.WarnContext(ctx, "the Swagger spec has a basePath but no host; the API URL is "+
+				"derived from the directory of the spec and ignores basePath. "+
+				"Set baseURL if the API is served elsewhere")
+		}
+		return derived
+	}
+	return hostlessBaseURL(spec, basePath, specPath)
+}
+
+// hostlessBaseURL は、host の無い spec の API の URL を、spec を取得した URL と basePath から
+// 組み立てる。組み立てられなければ空。
+func hostlessBaseURL(spec *openapi2.T, basePath, specPath string) string {
 	if basePath != "" {
 		// host が無ければ、API は spec を配っているホストにあり、basePath はそのホストの直下から数える
 		// （Swagger 2.0 の host と basePath の定義）。
@@ -127,7 +145,7 @@ func GetBaseUrlFromSwagger(ctx context.Context, spec *openapi2.T, specPath strin
 			return fmt.Sprintf("%s://%s%s", scheme, u.Host, basePath)
 		}
 	}
-	return deriveBaseUrlFromSpecPath(ctx, specPath)
+	return ""
 }
 
 // resolveSwaggerParamRef resolves a $ref parameter to the concrete *openapi2.Parameter.
@@ -619,6 +637,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 	spec *openapi2.T,
 	base_url string,
 	headers map[string]string,
+	isBinaryResponse bool,
 ) ToolFunc {
 	if headers == nil {
 		headers = map[string]string{}
@@ -813,6 +832,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		if response.StatusCode >= 400 {
 			return nil, "", newUpstreamHTTPError(response.StatusCode, respBody, contentType)
 		}
+		reportBinary(ctx, isBinaryResponse, response.StatusCode, contentType)
 		return respBody, contentType, nil
 	}
 

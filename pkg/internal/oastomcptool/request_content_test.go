@@ -91,8 +91,17 @@ func TestCreateToolFunction_RequestBody_MediaTypes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newRecordingAPI(t)
 			op := requestBodyOperation(tt.mediaTypes...)
-			_, _, err := CreateToolFunction(http.DefaultClient, "/x", "post", op, api.URL, nil)(
-				t.Context(), tt.input,
+			_, _, err := CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				"post",
+				op,
+				api.URL,
+				nil,
+				false,
+			)(
+				t.Context(),
+				tt.input,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantType, api.contentType)
@@ -156,7 +165,7 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 			}
 			_, _, err := CreateToolFunctionSwagger(
 				http.DefaultClient, "/x", "post", op, nil, &openapi2.T{Consumes: tt.spec},
-				api.URL, nil,
+				api.URL, nil, false,
 			)(t.Context(), map[string]any{"body": map[string]any{"a": "b"}})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, api.contentType)
@@ -168,14 +177,14 @@ func TestCreateToolFunctionSwagger_RequestBody_UsesConsumes(t *testing.T) {
 func TestCreateToolFunction_BaseURLWithTrailingSlash(t *testing.T) {
 	api := newRecordingAPI(t)
 	_, _, err := CreateToolFunction(
-		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, api.URL+"/v1/", nil,
+		http.DefaultClient, "/pets", "get", &openapi3.Operation{}, api.URL+"/v1/", nil, false,
 	)(t.Context(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "/v1/pets", api.path)
 
 	_, _, err = CreateToolFunctionSwagger(
 		http.DefaultClient, "/pets", "get", &openapi2.Operation{}, nil, &openapi2.T{},
-		api.URL+"/", nil,
+		api.URL+"/", nil, false,
 	)(t.Context(), map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "/pets", api.path)
@@ -186,10 +195,10 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 		name, specPath, want string
 		schemes              []string
 	}{
-		{"https only", "http://a.example/s.json", "https://a.example/v2", []string{"https"}},
-		{"both", "http://a.example/s.json", "http://a.example/v2", []string{"https", "http"}},
-		{"explicit port", "http://a.example:8080/s.json", "http://a.example:8080/v2", []string{"https"}},
-		{"no downgrade", "https://a.example/s.json", "https://a.example/v2", []string{"http"}},
+		{"https only", "http://a.example/spec", "https://a.example/v2", []string{"https"}},
+		{"both", "http://a.example/spec", "http://a.example/v2", []string{"https", "http"}},
+		{"explicit port", "http://a.example:8080/spec", "http://a.example:8080/v2", []string{"https"}},
+		{"no downgrade", "https://a.example/spec", "https://a.example/v2", []string{"http"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &openapi2.T{BasePath: "/v2", Schemes: tt.schemes}
@@ -198,13 +207,17 @@ func TestGetBaseUrlFromSwagger_NoHost_HonorsHTTPSOnlySchemes(t *testing.T) {
 	}
 }
 
-func TestGetBaseUrlFromSwagger_NoHost_UsesBasePath(t *testing.T) {
+// 1.32.x までが URL を決められた spec では、同じ URL を使い続ける。決められず、baseURL が無いと
+// エラーになっていた spec では、spec を取得したホストと basePath を使う。
+func TestGetBaseUrlFromSwagger_NoHost_UsesBasePathOnlyWithoutSpecDirectory(t *testing.T) {
 	for _, tt := range []struct{ name, basePath, specPath, want string }{
-		{"base path", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/v1"},
-		{"root", "/", "https://example.com/docs/swagger.json", "https://example.com/"},
-		{"no leading slash", "v1", "https://example.com/swagger.json", "https://example.com/v1"},
+		{"spec directory", "/v1", "https://example.com:8443/docs/swagger.json", "https://example.com:8443/docs"},
+		{"base path", "/v1", "https://example.com:8443/docs/spec", "https://example.com:8443/v1"},
+		{"root", "/", "https://example.com/docs/spec", "https://example.com/"},
+		{"no leading slash", "v1", "https://example.com/spec", "https://example.com/v1"},
 		{"no base path", "", "https://example.com/docs/swagger.json", "https://example.com/docs"},
 		{"spec file", "/v1", "./swagger.json", ""},
+		{"nothing to use", "", "https://example.com/spec", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &openapi2.T{BasePath: tt.basePath}

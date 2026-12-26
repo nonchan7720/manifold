@@ -18,7 +18,7 @@ mcpServers:
     baseURL: https://example.com
 ```
 
-`spec` is a file path, a URL, or a [`configmap://` reference](#spec-from-a-configmap). `baseURL` defaults to the first `servers` entry of the spec. In Swagger 2.x it is built from `host` and `basePath`; without `host`, it is the host the spec was fetched from plus `basePath` (with `https://`, even for a spec fetched over `http://`, when `schemes` lists only `https` and the spec URL has no port). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
+`spec` is a file path, a URL, or a [`configmap://` reference](#spec-from-a-configmap). `baseURL` defaults to the first `servers` entry of the spec. In Swagger 2.x it is built from `host` and `basePath`. Without `host`, it is the directory the spec is in (`https://example.com/docs` for `https://example.com/docs/swagger.json`); `basePath` is not used then, and a warning is logged if it would give a different URL. When the spec URL does not end in `.json`, `.yaml` or `.yml`, it is the host the spec was fetched from plus `basePath` (with `https://`, even for a spec fetched over `http://`, when `schemes` lists only `https` and the spec URL has no port). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
 
 When an OpenAPI 3 spec references another document through `$ref`, Manifold fetches that document too. What it may fetch depends on where `spec` comes from:
 
