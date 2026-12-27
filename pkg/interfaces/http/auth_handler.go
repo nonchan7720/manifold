@@ -952,6 +952,26 @@ func (h *AuthHandler) CallbackEndpoint(
 		return
 	}
 
+	mcpCode, err := h.issueAuthCode(ctx, session, srv, upstreamToken)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	redirectURI, err := authCodeRedirectURL(session.RedirectURI, mcpCode, session.State)
+	if err != nil {
+		slog.ErrorContext(ctx, "invalid redirect_uri in auth session", slog.Any("error", err))
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, redirectURI, http.StatusFound)
+}
+
+// issueAuthCode は、上流から受け取ったトークンを保存し、下流のクライアントがそれと引き換える
+// 認可コードを発行する。失敗はログに出してから返す。
+func (h *AuthHandler) issueAuthCode(
+	ctx context.Context, session AuthSession, srv *config.Server, upstreamToken *oauth2.Token,
+) (string, error) {
 	tokenTTL := time.Hour
 	if !upstreamToken.Expiry.IsZero() {
 		if ttl := time.Until(upstreamToken.Expiry); ttl > 0 {
@@ -963,20 +983,17 @@ func (h *AuthHandler) CallbackEndpoint(
 	tokenJSON, err := json.Marshal(upstreamToken) //nolint: gosec
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to marshal upstream token", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+		return "", err
 	}
 	// AES-256-GCM でトークンを暗号化して保存（平文保存を防ぐ）
 	encryptedToken, err := h.encryptToken(tokenJSON)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to encrypt upstream token", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+		return "", err
 	}
 	if err = h.store.Set(ctx, tokenKey, encryptedToken, tokenTTL); err != nil {
 		slog.ErrorContext(ctx, "failed to store upstream token", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+		return "", err
 	}
 
 	if upstreamToken.RefreshToken != "" {
@@ -1015,17 +1032,9 @@ func (h *AuthHandler) CallbackEndpoint(
 		authCodeTTL,
 	); err != nil {
 		slog.ErrorContext(ctx, "failed to store auth code", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+		return "", err
 	}
-
-	redirectURI, err := authCodeRedirectURL(session.RedirectURI, mcpCode, session.State)
-	if err != nil {
-		slog.ErrorContext(ctx, "invalid redirect_uri in auth session", slog.Any("error", err))
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, redirectURI, http.StatusFound)
+	return mcpCode, nil
 }
 
 func (h *AuthHandler) TokenEndpoint(
