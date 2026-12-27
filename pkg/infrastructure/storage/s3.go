@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 const defaultURLExpiration = 1 * time.Hour
@@ -71,14 +72,14 @@ func (u *s3Service) SaveContent(
 		ContentType: aws.String(contentType),
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("failed to s3 upload: %w", err)
+		return "", "", fmt.Errorf("failed to s3 upload: %w", redactID(err, id))
 	}
 	url, err := u.api.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: bucket,
 		Key:    key,
 	}, defaultURLExpiration)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to generate pre-sign url: %w", err)
+		return "", "", fmt.Errorf("failed to generate pre-sign url: %w", redactID(err, id))
 	}
 	return id, url, nil
 }
@@ -98,9 +99,17 @@ func (u *s3Service) DownloadContent(
 		Key:    key,
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get file content: %w", err)
+		return nil, "", fmt.Errorf("failed to get file content: %w", redactID(err, id))
 	}
 	return resp.Body, aws.ToString(resp.ContentType), nil
+}
+
+// redactID は、SDK のエラーの文言からファイルの ID を取り除く。接続の失敗では URL、権限の不足では
+// ARN の形で、オブジェクトキーが文言に含まれる。
+func redactID(err error, id string) error {
+	// 直前の区切りも含めて探す。ダウンロードの ID はリクエストの値なので、短い文字列だと無関係な部分に
+	// 一致する。
+	return util.RedactError(err, "/"+id)
 }
 
 func (u *s3Service) AccessCheck(ctx context.Context) error {

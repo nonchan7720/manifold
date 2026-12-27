@@ -53,9 +53,6 @@ func newGatewayCmd() *cobra.Command {
 	}
 }
 
-// mediaDownloadPath は、保存したメディアを配信するパス。
-const mediaDownloadPath = "/media/download"
-
 // storageHostURL は、設定されたホスト URL を解析し、メディアの配信パスを付けて返す。
 // 空文字や不正な値は起動を止めず、警告ログを出した上で nil(ストレージ提供の URL を
 // そのまま使う)を返す。
@@ -71,7 +68,7 @@ func storageHostURL(ctx context.Context, rawURL string) *url.URL {
 		)
 		return nil
 	}
-	return parsedURL.JoinPath(mediaDownloadPath)
+	return parsedURL.JoinPath(util.MediaDownloadPath)
 }
 
 // newHTTPHandler composes the shared middleware chain around mux.
@@ -542,7 +539,7 @@ func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 			ContentManager: contentManagementService,
 		}
 		mux.Handle(
-			fmt.Sprintf("%s/{id}", mediaDownloadPath),
+			fmt.Sprintf("%s/{id}", util.MediaDownloadPath),
 			http.HandlerFunc(mediaHandler.DownloadContent),
 		)
 	}

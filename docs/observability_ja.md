@@ -62,6 +62,8 @@ URL の userinfo（`user:password@`）は、ユーザー名も含めて置き換
 
 パスに API キーを含むバックエンドもあるので、設定に書いた URL（`mcpServers` の `url`・`baseURL`・`spec`・`prompts.url`・`tokenExchange.url` 、`agents` の `url`・`tokenExchange.url`、`guardrail.url`、`authz.opaURL`、`identities` の `url`）は、パスの要素のうち 5 文字以上のものと、クエリの引数の値も置き換えます。`https://host.example.com/s/<キー>/mcp` は `https://host.example.com/s/REDACTED/mcp` になります。同じホストの別の URL（ゲートウェイが組み立てる `/.well-known/...` など）に同じ要素があれば、それも置き換えます。設定した URL が別の URL のクエリやパスに入っている場合（OAuth の `resource` など）や、設定したクエリにほかの引数が加わった場合も同じです。OpenAPI の operation のように、設定した URL に無い部分は、そのまま記録します。OAuth の `authURL`・`tokenURL` と `jwksURL` のパスも、そのまま記録します。
 
+[`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存したファイルのダウンロード URL は、ファイルの ID を置き換えて `/media/download/REDACTED` と記録します。ID を知っていれば、認証なしでファイルを取得できるためです。アクセスログの `path`・`request-uri`、スパンの `url.path`、ほかの URL の引数に入っている場合も同じです。S3 の操作が失敗したときのエラー文からも、ID を取り除きます。どのホストの URL でも置き換えるので、同じ形のパス（`/media/download/...`）を持つバックエンドへのリクエストも対象になります。
+
 これ以外の名前のクエリパラメータ（OpenAPI ツールの引数など）は、そのまま記録します。資格情報をクエリに載せる API では、上の名前を使うか、ヘッダーで送る設定（[`authValue`](authentication_ja.md#静的ヘッダーauthvalue)）にしてください。
 
 ## オートスケール用のメトリクス

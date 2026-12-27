@@ -73,7 +73,7 @@ func Logging(next http.Handler) http.Handler {
 		ip, _ := clientIP.IP(r)
 		log := slog.With(
 			slog.String("method", r.Method),
-			slog.String("path", util.SanitizeLog(r.URL.Path)),
+			slog.String("path", util.SanitizeLog(util.RedactMediaID(r.URL.Path))),
 			slog.String("ip", util.SanitizeLog(ip)),
 			slog.String("user_agent", util.SanitizeLog(r.UserAgent())),
 			slog.String("request_id", r.Header.Get("X-Request-Id")),
