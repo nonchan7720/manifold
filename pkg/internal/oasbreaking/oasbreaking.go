@@ -85,7 +85,7 @@ type Change struct {
 // or above, most severe first (oasdiff's ordering within a level). Both
 // documents must already have their $refs resolved, as openapi3.Loader does.
 func Check(base, revision *openapi3.T) ([]Change, error) {
-	d, sources, err := diff.GetWithOperationsSourcesMap(
+	d, err := diff.GetFromSpecInfo(
 		diff.NewConfig(),
 		&load.SpecInfo{Source: load.NewFileSource("base"), Spec: base},
 		&load.SpecInfo{Source: load.NewFileSource("revision"), Spec: revision},
@@ -95,7 +95,7 @@ func Check(base, revision *openapi3.T) ([]Change, error) {
 	}
 
 	found := checker.CheckBackwardCompatibilityUntilLevel(
-		checker.NewConfig(checker.GetAllChecks()), d, sources, checker.INFO,
+		checker.NewConfig(checker.GetAllChecks()), d, checker.INFO,
 	)
 
 	l := checker.NewDefaultLocalizer()
