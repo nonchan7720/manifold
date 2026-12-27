@@ -33,6 +33,7 @@
     }
   ],
   "separate-pull-requests": true,
+  "always-update": true,
   "packages": {
     ".": {
       "release-type": "go",
