@@ -27,6 +27,8 @@ const maxPlainSegmentLen = 4
 // URL は、別の URL のクエリやパスの中に、エスケープされて入ることもある（OAuth の resource など）。
 // その場合は、ほどいてから同じ規則を当てる。
 //
+// 保存したファイルのダウンロード URL は、どのホストのものでも、ファイルの ID を伏せる（RedactMediaID）。
+//
 // nil でも使える（設定の URL を扱わないだけになる）。
 type URLRedactor struct {
 	// hosts は、設定された URL のホスト（hostKey）。
@@ -250,14 +252,18 @@ func unescapeQuery(s string) string {
 }
 
 // Text は、文章に含まれる URL の秘匿値を伏せる（RedactText）。
-func (r *URLRedactor) Text(text string) string { return RedactText(r.hideConfigured(text)) }
+func (r *URLRedactor) Text(text string) string {
+	return RedactText(r.hideConfigured(RedactMediaID(text)))
+}
 
 // URL は、URL の秘匿値を伏せる（RedactURL）。
-func (r *URLRedactor) URL(rawURL string) string { return RedactURL(r.hideConfigured(rawURL)) }
+func (r *URLRedactor) URL(rawURL string) string {
+	return RedactURL(r.hideConfigured(RedactMediaID(rawURL)))
+}
 
 // Query は、クエリ文字列（先頭の "?" なし）の秘匿値を伏せる（RedactQuery）。
 func (r *URLRedactor) Query(rawQuery string) string {
-	return RedactQuery(r.hideConfigured(rawQuery))
+	return RedactQuery(r.hideConfigured(RedactMediaID(rawQuery)))
 }
 
 // Error は、文言に含まれる URL の秘匿値を伏せたエラーを返す。errors.Is / errors.As は err に届く。

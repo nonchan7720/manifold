@@ -6,6 +6,14 @@ What to check when upgrading across versions, newest first. Every section betwee
 
 The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 
+## Upgrading from 1.33.x or earlier
+
+**Logs and traces no longer record the ID of saved files.** Anyone who knows the ID of a file saved to `storage` can download it from `/media/download/{id}` without authenticating. 1.33.x and earlier left that ID in the access log (`path` and `request-uri`), in `url.path` on spans, and in the error message when an S3 operation failed. It is now recorded as `/media/download/REDACTED` (see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs)).
+
+- If you count downloads per file from logs or traces, that no longer works. Use S3 server access logs or CloudTrail data events instead.
+- Logs and traces written by 1.33.x and earlier still contain the IDs. If the bucket still holds files that readers of those logs should not see, delete the files or the logs.
+- No configuration change is needed, and neither stored data nor the download URLs in tool results change. **During a rolling update**, Pods still on 1.33.x keep recording the ID. **Rolling back** restores the previous behavior.
+
 ## Upgrading from 1.32.x or earlier
 
 **OpenAPI / Swagger servers now follow the spec for path-level, header, and cookie parameters.**

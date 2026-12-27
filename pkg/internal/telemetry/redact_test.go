@@ -76,6 +76,24 @@ func TestURLRedactingExporter_ServerSpan_RedactsCodeAndState(t *testing.T) {
 	require.Contains(t, spanAttr(t, spans[0], "url.query"), "code=REDACTED")
 }
 
+// 保存したファイルは、ID を知っていれば認証なしで取得できるので、サーバースパンに ID を残さない。
+func TestURLRedactingExporter_ServerSpan_RedactsMediaID(t *testing.T) {
+	tp, exporter := newRedactingTracerProvider(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/media/download/{id}", func(http.ResponseWriter, *http.Request) {})
+	handler := otelhttp.NewHandler(mux, "gateway", otelhttp.WithTracerProvider(tp))
+
+	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/media/download/"+id, nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	require.NotContains(t, spans[0].Name, id)
+	requireNoSecret(t, spans[0], id)
+	require.Equal(t, "/media/download/REDACTED", spanAttr(t, spans[0], "url.path"))
+}
+
 // 外向きのリクエスト（上流の認可サーバーなど）の URL の秘匿値も、クライアントスパンに
 // 記録されない。
 func TestURLRedactingExporter_ClientSpan_RedactsURLFull(t *testing.T) {

@@ -56,14 +56,16 @@ func isSensitiveQueryParam(name string) bool {
 }
 
 // RedactRequestURI は RequestURI のクエリ文字列のうち機密パラメータの値を
-// マスクした文字列を返す。パスやその他のパラメータはそのまま残す（値が絶対 URL なら、
-// その中の機密値もマスクする）。クエリが解析できない場合はクエリ全体をマスクする。
+// マスクした文字列を返す。パスとその他のパラメータは、保存したファイルの ID（RedactMediaID）を除いて
+// そのまま残す（値が絶対 URL なら、その中の機密値もマスクする）。クエリが解析できない場合はクエリ全体を
+// マスクする。
 func RedactRequestURI(requestURI string) string {
 	path, rawQuery, found := strings.Cut(requestURI, "?")
-	if !found || rawQuery == "" {
-		return SanitizeLog(requestURI)
+	path = redactMediaPath(path)
+	if !found {
+		return SanitizeLog(path)
 	}
-	redacted, _ := redactQuery(rawQuery, 0)
+	redacted, _ := redactQuery(RedactMediaID(rawQuery), 0)
 	return SanitizeLog(path + "?" + redacted)
 }
 

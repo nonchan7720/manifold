@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,6 +56,27 @@ func TestLogging_WithUserAgent(t *testing.T) {
 	handler.ServeHTTP(rw, req)
 
 	require.Equal(t, http.StatusOK, rw.Code)
+}
+
+// 保存したファイルは、ID を知っていれば認証なしで取得できるので、アクセスログに ID を残さない。
+func TestLogging_RedactsMediaID(t *testing.T) {
+	var out bytes.Buffer
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(original) })
+	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	var gotPath string
+	handler := Logging(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+	}))
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/media/download/"+id, nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	require.Equal(t, "/media/download/"+id, gotPath)
+	require.NotContains(t, out.String(), id)
+	require.Contains(t, out.String(), `"path":"/media/download/REDACTED"`)
+	require.Contains(t, out.String(), `"request-uri":"/media/download/REDACTED"`)
 }
 
 func TestResponseWriter_WriteHeader(t *testing.T) {
