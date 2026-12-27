@@ -19,7 +19,7 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.17
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-ozzo/ozzo-validation/v4 v4.7.0
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
