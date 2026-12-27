@@ -60,6 +60,7 @@
       "component": "guardrails",
       "package-name": "manifold-guardrail",
       "initial-version": "0.1.0",
+      "make-latest": false,
       "include-component-in-tag": true,
       "tag-separator": "/",
       "include-v-in-tag": true,
