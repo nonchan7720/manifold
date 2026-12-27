@@ -49,35 +49,79 @@ func (f *fakeMediaService) DownloadContent(
 	return nil, "", nil
 }
 
-// go-sdk は Data を base64 にして送る。ツールの結果（すでに base64）をそのまま入れると二重になる。
-func TestGenerateContent_BinaryMedia_NoopUploader(t *testing.T) {
-	raw := []byte("\x89PNG\r\n\x1a\n\xff\xfe")
-	encoded := []byte(base64.URLEncoding.EncodeToString(raw))
-	for _, contentType := range []string{"image/png", "audio/mpeg"} {
-		contents, err := generateContent(
-			t.Context(), contentType, encoded, true, storage.NewNoopUploader(),
-		)
-		require.NoError(t, err)
-		require.Len(t, contents, 1)
+func TestGenerateContent_BinaryImage_NoopUploader(t *testing.T) {
+	raw := []byte("raw-image-bytes")
 
-		sent, err := json.Marshal(contents[0])
-		require.NoError(t, err)
-		var got struct{ Data, MIMEType string }
-		require.NoError(t, json.Unmarshal(sent, &got))
-		require.Equal(t, base64.StdEncoding.EncodeToString(raw), got.Data)
-		require.Equal(t, contentType, got.MIMEType)
+	// ImageContent.Data は JSON にするときに base64 になるので、生のバイト列を入れる。
+	contents, err := generateContent(
+		context.Background(),
+		"image/png",
+		raw,
+		false, storage.NewNoopUploader(),
+	)
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+
+	img, ok := contents[0].(*mcp.ImageContent)
+	require.True(t, ok)
+	require.Equal(t, raw, img.Data)
+}
+
+// 画像でも音声でもないバイナリは、storage が無ければ base64 の text にする。
+func TestGenerateContent_OtherBinary_NoopUploader_IsText(t *testing.T) {
+	for _, tt := range []struct{ name, data, want string }{
+		{"binary", "\xff\xfe\x00", "__4A"},
+		{"readable text", "hello", "hello"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			contents, err := generateContent(
+				context.Background(), "application/x-custom", []byte(tt.data),
+				false, storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: tt.want}}, contents)
+		})
 	}
 }
 
-// base64 にしていない中身は、base64 として読めてもそのまま渡す。
-func TestGenerateContent_UnencodedMedia_NoopUploader(t *testing.T) {
+// バイナリを返す OpenAPI / Swagger のツールは、1.32.x までと同じく、UTF-8 として読めるものも base64 で
+// 返す。クライアントは、必ずデコードすればよい。
+func TestGenerateContent_AlwaysEncode_EncodesReadableBody(t *testing.T) {
+	for _, tt := range []struct{ name, contentType, data, wantType string }{
+		{"custom type", "application/x-custom", "hello", "application/x-custom"},
+		{"detected text", "application/octet-stream", "hello, world", "text/plain"},
+		{"undeclared", "", "hello, world", "text/plain"},
+		{"ascii pdf", "application/pdf", "%PDF-1.7\n", "application/pdf"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := withUploadedFiles(t.Context(), true)
+			contents, err := generateContent(
+				ctx, tt.contentType, []byte(tt.data), true, storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			want := base64.URLEncoding.EncodeToString([]byte(tt.data))
+			require.Equal(t, []mcp.Content{&mcp.TextContent{Text: want}}, contents)
+			_, ok := takeEncodedText(ctx, want)
+			require.True(t, ok)
+			require.Equal(t, []guardrail.File{{MIMEType: tt.wantType, Data: []byte(tt.data)}},
+				uploadedFilesFrom(ctx))
+		})
+	}
+	contents, err := generateContent(
+		t.Context(), "application/pdf", nil, true, storage.NewNoopUploader(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, []mcp.Content{&mcp.TextContent{}}, contents)
+}
+
+// base64 として読める中身も、そのまま渡す。型も、返す中身から判定する。
+func TestGenerateContent_Base64LookingBody_NoopUploader(t *testing.T) {
 	contents, err := generateContent(
 		t.Context(), "audio/L16;rate=8000", []byte("QUJD"), false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Equal(t, []byte("QUJD"), contents[0].(*mcp.AudioContent).Data)
 
-	// 型も、デコードした中身ではなく、返す中身から判定する。
 	png := base64.URLEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n...."))
 	contents, err = generateContent(
 		t.Context(), "application/octet-stream", []byte(png), false, storage.NewNoopUploader(),
@@ -86,81 +130,81 @@ func TestGenerateContent_UnencodedMedia_NoopUploader(t *testing.T) {
 	require.Equal(t, png, contents[0].(*mcp.TextContent).Text)
 }
 
-// 画像と音声以外は base64 のテキストで返すので、中身を検査できるように別に記録する。
-func TestGenerateContent_BinaryDocument_RecordsFile(t *testing.T) {
-	for contentType, tc := range map[string]struct {
-		raw, wantType string
-	}{
-		"application/pdf": {raw: "%PDF-1.7\n\xff", wantType: "application/pdf"},
-		// 中身から型を判定し直すと、テキストになるもの。
-		"application/octet-stream": {raw: "hello, world", wantType: "text/plain"},
-	} {
-		ctx := withUploadedFiles(t.Context())
-		encoded := base64.URLEncoding.EncodeToString([]byte(tc.raw))
-		contents, err := generateContent(
-			ctx, contentType, []byte(encoded), true, storage.NewNoopUploader(),
-		)
-		require.NoError(t, err)
-		require.Equal(t, encoded, contents[0].(*mcp.TextContent).Text)
-		require.Equal(t,
-			[]guardrail.File{{MIMEType: tc.wantType, Data: []byte(tc.raw)}}, uploadedFilesFrom(ctx))
-		require.True(t, isEncodedFile(ctx, encoded))
-	}
-
-	// base64 にしていなくても、中の文章を符号化できるものは記録する。
-	for _, tc := range []struct{ contentType, body string }{
-		{"application/pdf", "%PDF-1.7\n"},
-		{"application/rtf", `{\rtf1 \'68\'69}`},
-		{"text/rtf", `{\rtf1 \'68\'69}`},
-		{"text/plain", `{\rtf1 \'68\'69}`},
-		{"text/plain", "%PDF-1.7\n<6869>"},
-		{"text/plain", "\n%PDF-1.7\n<6869>"},
-		{"application/json", "\ufeff %PDF-1.7\n<6869>"},
-		{"application/x-www-form-urlencoded", "a=%68%69"},
-		{"application/zip", "PK\x03\x04\xff"},
-	} {
-		contentType, body := tc.contentType, tc.body
-		ctx := withUploadedFiles(t.Context())
-		contents, err := generateContent(
-			ctx, contentType, []byte(body), false, storage.NewNoopUploader(),
-		)
-		require.NoError(t, err)
-		require.Equal(t, body, contents[0].(*mcp.TextContent).Text)
-		require.Equal(t, []guardrail.File{{MIMEType: contentType, Data: []byte(body)}},
-			uploadedFilesFrom(ctx))
-		require.False(t, isEncodedFile(ctx, body), "the text is checked as well")
-	}
-
-	// 読めるテキストのまま返すもの（base64 として読めるものを含む）と、空の応答は記録しない。
+// テキストで返すもののうち、テキストとして検査しても中身が分からないものは、ファイルとして記録する。
+// base64 にしたときだけ、そのテキストを検査から外す。
+func TestGenerateContent_TextForm_RecordsFile(t *testing.T) {
+	utf16 := "\xff\xfeh\x00i\x00"
 	for _, tc := range []struct {
-		contentType, body string
-		encoded           bool
+		name, contentType, body string
+		encoded                 bool
+		wantType                string // 空なら記録しない
 	}{
-		{contentType: "application/x-ndjson", body: "{}\n{}\n"},
-		{contentType: "application/x-ndjson", body: "null\n"},
-		{contentType: "application/x-ndjson", body: "{\"a\":\"caf\xe9\"}\n{\"a\":\"b\"}\n"},
-		{contentType: "application/csv", body: "name,mail\ncaf\xe9,a@example.com\n"},
-		{contentType: "application/x-jsonlines", body: "{}\n{}\n"},
-		{contentType: "application/toml", body: "a = 1\n"},
-		{contentType: "application/javascript", body: "f(1)\n"},
-		{contentType: "application/vnd.oai.openapi+yaml", body: "a: 1\n"},
-		{contentType: "text/markdown", body: "A PDF starts with %PDF-1.7 and has endobj.\n"},
-		{contentType: "application/pdf", encoded: true},
+		{name: "pdf", contentType: "application/pdf", body: "%PDF-1.7\n\xff",
+			encoded: true, wantType: "application/pdf"},
+		{name: "ascii pdf", contentType: "application/pdf", body: "%PDF-1.7\n",
+			wantType: "application/pdf"},
+		{name: "detected rtf", contentType: "application/octet-stream",
+			body: `{\rtf1 \'68\'69}`, wantType: "text/rtf"},
+		{name: "undeclared rtf", body: `{\rtf1 \'68\'69}`, wantType: "text/rtf"},
+		{name: "declared text/rtf", contentType: "text/rtf",
+			body: `{\rtf1 \'68\'69}`, wantType: "text/rtf"},
+		{name: "rtf declared as plain text", contentType: "text/plain",
+			body: `{\rtf1 \'68\'69}`, wantType: "text/plain"},
+		{name: "pdf declared as plain text", contentType: "text/plain",
+			body: "%PDF-1.7\n", wantType: "text/plain"},
+		{name: "detected text that is not utf-8", contentType: "application/octet-stream",
+			body: utf16, encoded: true, wantType: "text/plain"},
+		{name: "detected text", contentType: "application/octet-stream", body: "hello, world"},
+		{name: "declared application/rtf", contentType: "application/rtf",
+			body: `{\rtf1 \'68\'69}`, wantType: "application/rtf"},
+		{name: "pdf after a newline declared as plain text", contentType: "text/plain",
+			body: "\n%PDF-1.7\n<6869>", wantType: "text/plain"},
+		{name: "pdf after a bom declared as json", contentType: "application/json",
+			body: "\ufeff %PDF-1.7\n<6869>", wantType: "application/json"},
+		{name: "form", contentType: "application/x-www-form-urlencoded",
+			body: "a=%68%69", wantType: "application/x-www-form-urlencoded"},
+		{name: "zip", contentType: "application/zip", body: "PK\x03\x04\xff",
+			encoded: true, wantType: "application/zip"},
+		{name: "csv that is not utf-8", contentType: "application/csv",
+			body: "name,mail\ncaf\xe9,a@example.com\n", encoded: true, wantType: "application/csv"},
+		{name: "declared text that is not utf-8", contentType: "text/csv", body: "caf\xe9\n"},
+		{name: "jsonlines", contentType: "application/x-jsonlines", body: "{}\n{}\n"},
+		{name: "toml", contentType: "application/toml", body: "a = 1\n"},
+		{name: "javascript", contentType: "application/javascript", body: "f(1)\n"},
+		{name: "yaml", contentType: "application/vnd.oai.openapi+yaml", body: "a: 1\n"},
+		{name: "text about pdf", contentType: "text/markdown",
+			body: "A PDF starts with %PDF-1.7 and has endobj.\n"},
+		{name: "ndjson", contentType: "application/x-ndjson", body: "{}\n{}\n"},
+		{name: "base64-looking ndjson", contentType: "application/x-ndjson", body: "null\n"},
+		{name: "empty", contentType: "application/pdf"},
 	} {
-		ctx := withUploadedFiles(t.Context())
-		contents, err := generateContent(
-			ctx, tc.contentType, []byte(tc.body), tc.encoded, storage.NewNoopUploader(),
-		)
-		require.NoError(t, err)
-		require.Equal(t, tc.body, contents[0].(*mcp.TextContent).Text)
-		require.Empty(t, uploadedFilesFrom(ctx))
-		require.False(t, isEncodedFile(ctx, tc.body))
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withUploadedFiles(t.Context(), true)
+			contents, err := generateContent(
+				ctx, tc.contentType, []byte(tc.body), false, storage.NewNoopUploader(),
+			)
+			require.NoError(t, err)
+			want := tc.body
+			if tc.encoded {
+				want = base64.URLEncoding.EncodeToString([]byte(tc.body))
+			}
+			require.Equal(t, want, contents[0].(*mcp.TextContent).Text)
+			encoded, ok := takeEncodedText(ctx, want)
+			require.Equal(t, tc.encoded, ok)
+			if tc.encoded {
+				require.Equal(t, tc.body, string(encoded.readable))
+			}
+			var files []guardrail.File
+			if tc.wantType != "" {
+				files = []guardrail.File{{MIMEType: tc.wantType, Data: []byte(tc.body)}}
+			}
+			require.Equal(t, files, uploadedFilesFrom(ctx))
+		})
 	}
 }
 
 func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 	raw := []byte("raw-image-bytes")
-	encoded := []byte(base64.URLEncoding.EncodeToString(raw))
 
 	var gotData []byte
 	mediaService := &fakeMediaService{
@@ -171,16 +215,14 @@ func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 		},
 	}
 
-	// generateContent 自体はデコードを行わず、そのまま MediaUploadService.Do に渡す。
-	// デコード（と失敗時のフォールバック）は storage.MediaUpload.Do が担う。
-	contents, err := generateContent(context.Background(), "image/png", encoded, true, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, false, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
 	link, ok := contents[0].(*mcp.ResourceLink)
 	require.True(t, ok)
 	require.Equal(t, "media-id", link.Name)
-	require.Equal(t, encoded, gotData)
+	require.Equal(t, raw, gotData)
 }
 
 // 上流 API が application/octet-stream しか返さない場合でも、実体から型を判定して
@@ -188,7 +230,6 @@ func TestGenerateContent_BinaryImage_EnabledUploader(t *testing.T) {
 // 画像なのか文書なのかを判別できない。
 func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n0000000000000000")
-	encoded := []byte(base64.URLEncoding.EncodeToString(png))
 
 	var gotContentType string
 	mediaService := &fakeMediaService{
@@ -202,9 +243,8 @@ func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 	contents, err := generateContent(
 		context.Background(),
 		"application/octet-stream",
-		encoded,
-		true,
-		mediaService,
+		png,
+		false, mediaService,
 	)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
@@ -218,7 +258,7 @@ func TestGenerateContent_OctetStream_DetectsTypeFromBody(t *testing.T) {
 // mimeType フィールドは受け手がテキストへ変換する過程で落ちるため、説明文にも
 // Content-Type を書いておく。説明文は変換後も残る。
 func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T) {
-	encoded := []byte(base64.URLEncoding.EncodeToString([]byte("raw-image-bytes")))
+	raw := []byte("raw-image-bytes")
 
 	mediaService := &fakeMediaService{
 		enabled: true,
@@ -227,7 +267,7 @@ func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T)
 		},
 	}
 
-	contents, err := generateContent(context.Background(), "image/png", encoded, true, mediaService)
+	contents, err := generateContent(context.Background(), "image/png", raw, false, mediaService)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 
@@ -240,14 +280,12 @@ func TestGenerateContent_ResourceLinkDescriptionCarriesContentType(t *testing.T)
 // （octet-stream のままだと default 分岐に落ちて TextContent になってしまう）。
 func TestGenerateContent_OctetStream_NoopUploader_RoutesByDetectedType(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n0000000000000000")
-	encoded := []byte(base64.URLEncoding.EncodeToString(png))
 
 	contents, err := generateContent(
 		context.Background(),
 		"application/octet-stream",
-		encoded,
-		true,
-		storage.NewNoopUploader(),
+		png,
+		false, storage.NewNoopUploader(),
 	)
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
@@ -289,8 +327,7 @@ func TestGenerateContent_XMLSuffixRouting(t *testing.T) {
 			context.Background(),
 			"image/svg+xml",
 			data,
-			false,
-			mediaService,
+			false, mediaService,
 		)
 		require.NoError(t, err)
 		require.Len(t, contents, 1)

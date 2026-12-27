@@ -1,7 +1,12 @@
 .PHONY: test lint test-guardrails lint-guardrails serve runn upgrade upgrade-kubernetes upgrade-webmcp proto proto-lint proto-breaking
 
+# setup-envtest は、インストール済みなら通信しない。初回の取得は配布元の一時的な 503 で落ちることが
+# あるので、間を空けて 3 回までやり直す。
 test: ## Run all tests with coverage
-	setup-envtest use 1.36.2 -p path > /dev/null
+	@for wait in 5 15 30 0; do \
+		setup-envtest use 1.36.2 -p path > /dev/null && exit 0; \
+		[ $$wait = 0 ] || { echo "setup-envtest failed; retrying in $${wait}s"; sleep $$wait; }; \
+	done; exit 1
 	go test -coverprofile=coverage.out ./pkg/...
 	go tool cover -func=coverage.out | tail -1
 

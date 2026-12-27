@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
@@ -58,13 +57,7 @@ func NewTracerProvider(
 		sdktrace.WithResource(r),
 	)
 
-	cleanup := func() { //nolint: contextcheck
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := sdkTP.Shutdown(ctx); err != nil {
-			slog.Warn(err.Error())
-		}
-	}
+	cleanup := shutdownFunc(sdkTP.Shutdown) //nolint:contextcheck // ctx が終わったあとに呼ばれる
 
 	pp := newPropagator()
 	otel.SetTextMapPropagator(pp)

@@ -50,13 +50,7 @@ func newPullMeterProvider(
 		sdkmetric.WithReader(exporter),
 		sdkmetric.WithResource(newResource(opt.ServiceName, version.Version, opt.Environment)),
 	)
-	cleanup := func() { //nolint: contextcheck
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := meterProvider.Shutdown(ctx); err != nil {
-			slog.Warn(err.Error())
-		}
-	}
+	cleanup := shutdownFunc(meterProvider.Shutdown) //nolint:contextcheck // ctx が終わったあとに呼ばれる
 	otel.SetMeterProvider(meterProvider)
 	if err := runtime.Start(runtime.WithMinimumRefreshInterval(time.Second)); err != nil {
 		return meterProvider, nil, cleanup, err
@@ -92,13 +86,7 @@ func newPushMeterProvider(
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
 		sdkmetric.WithResource(newResource(opt.ServiceName, version.Version, opt.Environment)),
 	)
-	cleanup := func() { //nolint: contextcheck
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := meterProvider.Shutdown(ctx); err != nil {
-			slog.Warn(err.Error())
-		}
-	}
+	cleanup := shutdownFunc(meterProvider.Shutdown) //nolint:contextcheck // ctx が終わったあとに呼ばれる
 	otel.SetMeterProvider(meterProvider)
 	if err := runtime.Start(runtime.WithMinimumRefreshInterval(time.Second)); err != nil {
 		return meterProvider, nil, cleanup, err

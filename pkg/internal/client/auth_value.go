@@ -28,10 +28,6 @@ func (t *authValueRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		return t.base.RoundTrip(req)
 	}
 	req = req.Clone(req.Context())
-	value := t.authValue.Value
-	if t.authValue.Prefix != "" {
-		value = t.authValue.Prefix + " " + value
-	}
-	req.Header.Set(t.authValue.Header, value)
+	req.Header.Set(t.authValue.Header, t.authValue.HeaderValue())
 	return t.base.RoundTrip(req)
 }

@@ -102,8 +102,8 @@ func guardrailToolsCall(
 			return nil, err
 		}
 	}
-	if opts.PostCall && opts.Files {
-		ctx = withUploadedFiles(ctx)
+	if opts.PostCall {
+		ctx = withUploadedFiles(ctx, opts.Files)
 	}
 	res, err := next(ctx, authzMethodToolsCall, req)
 	if err != nil || !opts.PostCall {
@@ -308,6 +308,67 @@ func (in *guardrailResponseInput) check(
 	return false, nil
 }
 
+// addContent adds what is checked of c, one content of a result. set replaces c
+// in the result with the copy that has the text the guardrail rewrote.
+func (in *guardrailResponseInput) addContent(
+	ctx context.Context, c mcp.Content, opts GuardrailOptions, set func(mcp.Content),
+) {
+	switch v := c.(type) {
+	case *mcp.TextContent:
+		sent := v.Text
+		if encoded, ok := takeEncodedText(ctx, v.Text); ok {
+			if encoded.readable == nil {
+				return // the base64 of a file in uploadedFilesFrom
+			}
+			sent = readableText(encoded.readable)
+		}
+		in.addText(sent, func(text string) error {
+			if text == sent {
+				return nil // keeps the base64 when sent is its readable text
+			}
+			rewritten := *v
+			rewritten.Text = text
+			set(&rewritten)
+			return nil
+		})
+	case *mcp.EmbeddedResource:
+		if v.Resource == nil {
+			return
+		}
+		in.addResource(v.Resource, opts.Files, func(rc *mcp.ResourceContents) {
+			rewritten := *v
+			rewritten.Resource = rc
+			set(&rewritten)
+		})
+	case *mcp.ResourceLink:
+		if isUploadedFile(ctx, v.Name) {
+			return // made by the gateway for a file in uploadedFilesFrom
+		}
+		rewritten := *v
+		for _, field := range []*string{
+			&rewritten.Name, &rewritten.Title, &rewritten.Description,
+		} {
+			if *field == "" || *field == v.URI {
+				continue
+			}
+			sent, restore := hideLinkURI(*field, v.URI)
+			in.addText(sent, func(text string) error {
+				*field = restore(text)
+				set(&rewritten)
+				return nil
+			})
+		}
+	case *mcp.ImageContent:
+		if opts.Files && len(v.Data) > 0 {
+			in.files = append(in.files, guardrail.File{MIMEType: v.MIMEType, Data: v.Data})
+		}
+	case *mcp.AudioContent:
+		if opts.Files && len(v.Data) > 0 {
+			in.files = append(in.files, guardrail.File{MIMEType: v.MIMEType, Data: v.Data})
+		}
+	}
+}
+
 // guardrailPostCall checks result: the text of every TextContent and embedded
 // resource, then StructuredContent (as JSON) when present, and with
 // opts.Files the images, audio and embedded resource blobs, and the files the
@@ -329,53 +390,7 @@ func guardrailPostCall(
 	copied.Content = append([]mcp.Content(nil), result.Content...)
 	var in guardrailResponseInput
 	for i, c := range result.Content {
-		switch v := c.(type) {
-		case *mcp.TextContent:
-			if isEncodedFile(ctx, v.Text) {
-				continue // the base64 of a file in uploadedFilesFrom
-			}
-			in.addText(v.Text, func(text string) error {
-				rewritten := *v
-				rewritten.Text = text
-				copied.Content[i] = &rewritten
-				return nil
-			})
-		case *mcp.EmbeddedResource:
-			if v.Resource == nil {
-				continue
-			}
-			in.addResource(v.Resource, opts.Files, func(rc *mcp.ResourceContents) {
-				rewritten := *v
-				rewritten.Resource = rc
-				copied.Content[i] = &rewritten
-			})
-		case *mcp.ResourceLink:
-			if isUploadedFile(ctx, v.Name) {
-				continue // made by the gateway for a file in uploadedFilesFrom
-			}
-			rewritten := *v
-			for _, field := range []*string{
-				&rewritten.Name, &rewritten.Title, &rewritten.Description,
-			} {
-				if *field == "" || *field == v.URI {
-					continue
-				}
-				sent, restore := hideLinkURI(*field, v.URI)
-				in.addText(sent, func(text string) error {
-					*field = restore(text)
-					copied.Content[i] = &rewritten
-					return nil
-				})
-			}
-		case *mcp.ImageContent:
-			if opts.Files && len(v.Data) > 0 {
-				in.files = append(in.files, guardrail.File{MIMEType: v.MIMEType, Data: v.Data})
-			}
-		case *mcp.AudioContent:
-			if opts.Files && len(v.Data) > 0 {
-				in.files = append(in.files, guardrail.File{MIMEType: v.MIMEType, Data: v.Data})
-			}
-		}
+		in.addContent(ctx, c, opts, func(rewritten mcp.Content) { copied.Content[i] = rewritten })
 	}
 	for _, f := range uploadedFilesFrom(ctx) {
 		// 空のファイル（204 の応答など）には、検査する中身が無い。送ると URI だけのファイルに見えて、
@@ -390,11 +405,16 @@ func guardrailPostCall(
 			return nil, fmt.Errorf("encode structuredContent for the guardrail: %w", err)
 		}
 		in.addText(string(raw), func(text string) error {
+			// 読んだ値を返すと大きな整数が丸まるので、読めることだけを確かめて、受け取った JSON のまま
+			// 返す。読めない数値（1e999 など）を通すと、クライアントが結果全体を読めなくなる。
 			var structured any
 			if err := json.Unmarshal([]byte(text), &structured); err != nil {
 				return fmt.Errorf("structuredContent is not JSON: %w", err)
 			}
-			copied.StructuredContent = structured
+			copied.StructuredContent = nil // null なら項目ごと省く（MCP の仕様に合わない）
+			if structured != nil {
+				copied.StructuredContent = json.RawMessage(text)
+			}
 			return nil
 		})
 	}
@@ -406,6 +426,18 @@ func guardrailPostCall(
 		return result, nil
 	}
 	return &copied, nil
+}
+
+// readableText returns data as text, with U+FFFD for each byte that is not
+// UTF-8. This is what encoding data as a JSON string gives, so a text that the
+// guardrail left alone comes back equal to it.
+func readableText(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, r := range string(data) {
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // hideLinkURI returns text with the path and query of every occurrence of uri

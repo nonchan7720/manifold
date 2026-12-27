@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/nonchan7720/manifold/pkg/version"
 	"go.opentelemetry.io/otel"
@@ -41,13 +40,7 @@ func NewLoggerProvider(ctx context.Context, opt *Config) (log.LoggerProvider, fu
 		sdklog.WithProcessor(sdklog.NewBatchProcessor(exporter)),
 		sdklog.WithResource(newResource(opt.ServiceName, version.Version, opt.Environment)),
 	)
-	cleanup := func() { //nolint: contextcheck
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := loggerProvider.Shutdown(ctx); err != nil {
-			slog.Warn(err.Error())
-		}
-	}
+	cleanup := shutdownFunc(loggerProvider.Shutdown) //nolint:contextcheck // ctx が終わったあとに呼ばれる
 	otel.SetLoggerProvider(loggerProvider)
 	return loggerProvider, cleanup, nil
 }

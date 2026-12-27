@@ -89,13 +89,9 @@ func newRecordingMedia(enabled bool) *recordingMedia {
 	return m
 }
 
-// SaveContent は本番の ContentManagementService 同様、URL セーフ base64 をデコードしてから記録する。
 func (m *recordingMedia) SaveContent(
 	ctx context.Context, data []byte, contentType string,
 ) (string, string, error) {
-	if raw, err := base64.URLEncoding.DecodeString(string(data)); err == nil {
-		data = raw
-	}
 	return m.doFunc(ctx, data, contentType)
 }
 
@@ -414,5 +410,96 @@ func TestBinaryFields_MixedWithWholeBodyBinary(t *testing.T) {
 			require.Len(t, links, 1)
 			require.Equal(t, [][]byte{[]byte(png)}, media.saved)
 		})
+	}
+}
+
+// storage が無いとき、画像はそのままの中身でクライアントに届く。
+func TestBinaryResponse_WithoutStorage_ReturnsOriginalImage(t *testing.T) {
+	const responses = `
+      responses:
+        "200":
+          description: ok
+`
+	png := "\x89PNG\r\n\x1a\n\x00\xff\xfe"
+	for name, spec := range map[string]string{
+		"openapi3": `openapi: 3.0.0
+info: {title: t, version: "1"}
+paths:
+  /image:
+    get:
+      operationId: image` + responses +
+			`          content: {image/png: {schema: {type: string, format: binary}}}
+`,
+		"swagger2": `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /image:
+    get:
+      operationId: image
+      produces: [image/png]` + responses + `          schema: {type: file}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := callBinaryTool(t, spec, "image",
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "image/png")
+					_, _ = w.Write([]byte(png))
+				}, storage.NewNoopUploader())
+			require.Len(t, res.Content, 1)
+			img, ok := res.Content[0].(*mcp.ImageContent)
+			require.True(t, ok)
+			require.Equal(t, png, string(img.Data))
+		})
+	}
+}
+
+// バイナリと宣言した operation が Content-Type 無しで JSON を返しても、これまでどおり base64 の
+// テキストだけを返す。
+func TestBinaryResponse_WithoutContentType_IsOnlyBase64Text(t *testing.T) {
+	res := callBinaryTool(t, `openapi: 3.0.0
+info: {title: t, version: "1"}
+paths:
+  /file:
+    get:
+      operationId: file
+      responses:
+        "200":
+          description: ok
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+`, "file",
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header()["Content-Type"] = nil
+			_, _ = w.Write([]byte(`{"a":1}`))
+		}, storage.NewNoopUploader())
+	require.Len(t, res.Content, 1)
+	text, ok := res.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	require.Equal(t, base64.URLEncoding.EncodeToString([]byte(`{"a":1}`)), text.Text)
+	require.Nil(t, res.StructuredContent)
+}
+
+// profile が application/json のバイナリは、JSON の配列に見えても加工せず、元のボディを base64 で返す。
+func TestBinaryResponse_JSONProfile_IsNotWrapped(t *testing.T) {
+	for _, body := range []string{`[1,2,3]`, `[not json`} {
+		res := callBinaryTool(t, `openapi: 3.0.0
+info: {title: t, version: "1"}
+paths:
+  /file:
+    get:
+      operationId: file
+      responses:
+        "200":
+          description: ok
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+`, "file",
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().
+					Set("Content-Type", `application/octet-stream; profile="application/json"`)
+				_, _ = w.Write([]byte(body))
+			}, storage.NewNoopUploader())
+		require.Equal(t, []mcp.Content{&mcp.TextContent{
+			Text: base64.URLEncoding.EncodeToString([]byte(body)),
+		}}, res.Content)
+		require.Nil(t, res.StructuredContent)
 	}
 }

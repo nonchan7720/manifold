@@ -2,7 +2,6 @@ package oastomcptool
 
 import (
 	"context"
-	"encoding/base64"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -48,28 +47,30 @@ func IsTextContentType(contentType string) bool {
 		slices.Contains(textualApplicationTypes, baseType)
 }
 
-// shouldBase64EncodeResponse はバイナリ応答を base64 化すべきかを返す。
-// 成功（2xx）かつ実際の Content-Type がテキスト系でない場合のみ true。
-// ResponseIsBinary が 2xx の応答だけを binary と判定するのに合わせ、3xx（304 等）や
-// エラー応答、JSON/テキストの応答（202 のステータス等）は生のまま返す。
-func shouldBase64EncodeResponse(isBinaryResponse bool, statusCode int, contentType string) bool {
-	return isBinaryResponse && statusCode < 300 && !IsTextContentType(contentType)
-}
+type binaryReportKey struct{}
 
-type encodedReportKey struct{}
-
-// WithEncodedReport は、ToolFunc に渡す ctx と、ToolFunc が応答を base64 にして返したかどうかを
-// 返す関数を返す。Content-Type や中身からは、base64 にしたかどうかを正しく決められない
-// （3xx は base64 にしない、呼び出し側が Content-Type を書き換えることがある）。
-func WithEncodedReport(ctx context.Context) (_ context.Context, encoded func() bool) {
+// WithBinaryReport は、ToolFunc に渡す ctx と、ToolFunc が返したボディがバイナリの応答だったかどうかを
+// 返す関数を返す。ToolFunc の外からは正しく決められない（ステータスが分からず、呼び出し側が
+// Content-Type を書き換えることがある）。
+func WithBinaryReport(ctx context.Context) (_ context.Context, isBinary func() bool) {
 	var report atomic.Bool
-	return context.WithValue(ctx, encodedReportKey{}, &report), report.Load
+	return context.WithValue(ctx, binaryReportKey{}, &report), report.Load
 }
 
-// encodeResponse は body を base64 にし、そのことを WithEncodedReport の呼び出し側へ伝える。
-func encodeResponse(ctx context.Context, body []byte) []byte {
-	if report, ok := ctx.Value(encodedReportKey{}).(*atomic.Bool); ok {
+// IsBinaryReported は、ctx で呼んだ ToolFunc が、バイナリの応答を返したかどうかを返す。
+func IsBinaryReported(ctx context.Context) bool {
+	report, ok := ctx.Value(binaryReportKey{}).(*atomic.Bool)
+	return ok && report.Load()
+}
+
+// reportBinary は、バイナリの応答だったことを WithBinaryReport の呼び出し側へ伝える。
+// spec がバイナリとする operation（declared）の、成功（2xx）かつ実際の Content-Type がテキスト系でない
+// 応答だけを数える。ResponseIsBinary が 2xx の応答だけを見るのに合わせ、3xx（304 等）は数えない。
+func reportBinary(ctx context.Context, declared bool, statusCode int, contentType string) {
+	if !declared || statusCode >= 300 || IsTextContentType(contentType) {
+		return
+	}
+	if report, ok := ctx.Value(binaryReportKey{}).(*atomic.Bool); ok {
 		report.Store(true)
 	}
-	return []byte(base64.URLEncoding.EncodeToString(body))
 }

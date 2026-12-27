@@ -1901,7 +1901,7 @@ func TestResponseIsBinarySwagger(t *testing.T) {
 	}
 }
 
-func TestCreateToolFunctionSwagger_BinaryResponseIsBase64Encoded(t *testing.T) {
+func TestCreateToolFunctionSwagger_BinaryResponseIsRaw(t *testing.T) {
 	t.Setenv("TEST", "true")
 	payload := []byte{0x89, 'P', 'N', 'G', 0x00, 0xff}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1921,13 +1921,17 @@ func TestCreateToolFunctionSwagger_BinaryResponseIsBase64Encoded(t *testing.T) {
 		http.DefaultClient, "/image", "get", op, nil, &openapi2.T{}, srv.URL, nil, true,
 	)
 
-	body, contentType, err := fn(context.Background(), map[string]any{})
+	ctx, isBinary := WithBinaryReport(t.Context())
+	body, contentType, err := fn(ctx, map[string]any{})
 	require.NoError(t, err)
 	require.Equal(t, "image/png", contentType)
-	require.Equal(t, base64.URLEncoding.EncodeToString(payload), string(body))
+	require.Equal(t, payload, body)
+	require.True(t, isBinary())
 
-	// エラー応答は base64 化せず、生のまま返す。
-	_, _, err = fn(context.Background(), map[string]any{"fail": "1"})
+	// エラー応答も、生のまま返す。
+	ctx, isBinary = WithBinaryReport(t.Context())
+	_, _, err = fn(ctx, map[string]any{"fail": "1"})
+	require.False(t, isBinary())
 	upstreamErr, ok := errors.AsType[*UpstreamHTTPError](err)
 	require.True(t, ok)
 	require.Equal(t, http.StatusNotFound, upstreamErr.StatusCode)
