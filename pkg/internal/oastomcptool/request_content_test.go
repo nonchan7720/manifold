@@ -454,6 +454,7 @@ func TestCreateToolFunction_Multipart_NoValues(t *testing.T) {
 				call := build(method, api.URL)
 				for _, input := range []map[string]any{
 					{}, {"p0": nil}, {"p0": ""}, {"p0": []any{}}, {"p0": []any{"", nil}},
+					{"p0": map[string]any{}}, {"p0": map[string]any{"child": []any{}}},
 				} {
 					_, _, err := call(t.Context(), input)
 					require.NoError(t, err)
@@ -473,6 +474,39 @@ func TestCreateToolFunction_Multipart_NoValues(t *testing.T) {
 			_, _, err := build("post", api.URL)(t.Context(), map[string]any{})
 			require.NoError(t, err)
 			require.Contains(t, api.contentType, multiType)
+		})
+	}
+}
+
+// 空のファイルも 1 つのパートになるので、GET / DELETE でも送る。ファイルの指定が無い配列は送らない。
+func TestCreateToolFunction_Multipart_EmptyFileIsAPart(t *testing.T) {
+	file := openapi3.NewStringSchema().WithFormat("binary")
+	op := multipartOperation(openapi3.NewObjectSchema().
+		WithProperty("files", openapi3.NewArraySchema().WithItems(file)).
+		WithProperty("nested", openapi3.NewObjectSchema().
+			WithProperty("files", openapi3.NewArraySchema().WithItems(file))))
+	for _, method := range []string{"get", "delete", "post"} {
+		t.Run(method, func(t *testing.T) {
+			api := newRecordingAPI(t)
+			call := CreateToolFunction(http.DefaultClient, "/x", method, op, api.URL, nil, false)
+			for _, tt := range []struct {
+				input map[string]any
+				want  int
+			}{
+				{map[string]any{"files": []any{""}}, 1},
+				{map[string]any{"files": []any{map[string]any{"text": ""}}}, 1},
+				{map[string]any{"nested": map[string]any{"files": []any{"", ""}}}, 2},
+				{map[string]any{"files": []any{}}, 0},
+				{map[string]any{"nested": map[string]any{"files": []any{}}}, 0},
+			} {
+				_, _, err := call(t.Context(), tt.input)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, strings.Count(api.body, "filename="), "%v", tt.input)
+				if tt.want == 0 && method != "post" {
+					require.Empty(t, api.contentType, "%v", tt.input)
+					require.Empty(t, api.body, "%v", tt.input)
+				}
+			}
 		})
 	}
 }

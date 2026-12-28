@@ -305,6 +305,29 @@ func swaggerCollectionValues(value any, collectionFormat string) []any {
 	return []any{strings.Join(parts, sep)}
 }
 
+// visitMultipartSwagger は visitMultipart の Swagger 2.x 版。ファイル以外の配列は、collectionFormat に
+// 従った値にしてから渡す。
+func (p extractParameter) visitMultipartSwagger(
+	input map[string]any, visit multipartVisitor,
+) error {
+	for name, param := range p.formParams {
+		v := input[name]
+		if isEmptyFormValue(v) {
+			continue
+		}
+		values := []any{v}
+		if !param.isFile {
+			values = swaggerCollectionValues(v, p.collectionFormats[name])
+		}
+		for _, fv := range values {
+			if err := visitMultipartValue(param.originalName, fv, param, visit); err != nil {
+				return fmt.Errorf("error writing multipart field %s: %w", param.originalName, err)
+			}
+		}
+	}
+	return nil
+}
+
 // ResponseIsBinarySwagger は ResponseIsBinary の Swagger 2.x 版。2xx レスポンスのスキーマが
 // ボディ全体として binary（type: file、format: binary、またはその配列）かどうかを返す。
 func ResponseIsBinarySwagger(operation *openapi2.Operation, spec *openapi2.T) bool {
@@ -686,41 +709,16 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		var bodyContentType string
 
 		if len(extractParameter.formParams) > 0 { //nolint: nestif
+			walk := func(visit multipartVisitor) error {
+				return extractParameter.visitMultipartSwagger(input, visit)
+			}
 			switch {
 			case extractParameter.isMultipart && !methodAlwaysSendsBody(original_method) &&
-				!extractParameter.hasFormValue(input):
-				// GET / DELETE で値が無い。空の multipart も、Content-Type も送らない。
+				!hasMultipartPart(walk):
+				// GET / DELETE で送るパートが無い。空の multipart も、Content-Type も送らない。
 			case extractParameter.isMultipart:
-				formParams := extractParameter.formParams
 				pr, ct := newMultipartStreamBody(func(mw *multipart.Writer) error {
-					for param_name, param := range formParams {
-						v := input[param_name]
-						if v == nil {
-							continue
-						}
-						if s, ok := v.(string); ok && s == "" {
-							continue
-						}
-						field_name := param.originalName
-						values := []any{v}
-						if !param.isFile {
-							values = swaggerCollectionValues(
-								v, extractParameter.collectionFormats[param_name],
-							)
-						}
-						for _, fv := range values {
-							if err := writeMultipartValue(
-								ctx, mw, field_name, fv, param,
-							); err != nil {
-								return fmt.Errorf(
-									"error writing multipart field %s: %w",
-									field_name,
-									err,
-								)
-							}
-						}
-					}
-					return nil
+					return writeMultipartParts(ctx, mw, walk)
 				})
 				// See newMultipartStreamBody's doc comment: Close is always safe here,
 				// whether the goroutine already finished or is still writing.
