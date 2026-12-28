@@ -24,7 +24,7 @@ agents:
 
 ### Agent Card とスキル
 
-- Manifold は `url`（と `agentCardPath`。既定 `/.well-known/agent-card.json`）から **Agent Card**（v0.3・v1.0 の両形式）を取得し、メッセージは Card に書かれたエンドポイントへ送ります。`url` 自体をメッセージの送信先には使いません。Card は起動時に取得を試み（失敗しても警告ログのみ）、必要なら最初のリクエストで取り直し、以降はプロセスが終了するまでキャッシュします。
+- Manifold は `url`（と `agentCardPath`。既定 `/.well-known/agent-card.json`）から **Agent Card**（v0.3・v1.0 の両形式）を取得し、メッセージは Card に書かれたエンドポイントへ送ります。`url` 自体をメッセージの送信先には使いません。`url` にパスがあり（`https://example.com/agents/translator` など）、`agentCardPath` を設定していないときは、`url` を Card そのものの URL とみなし、`/.well-known/agent-card.json` を付けずに取得します。そのパスの下の Card を取得するには、`agentCardPath: /.well-known/agent-card.json` を明示してください。Card は起動時に取得を試み（失敗しても警告ログのみ）、必要なら最初のリクエストで取り直し、以降はプロセスが終了するまでキャッシュします。
 - `url` が `https://` で、Card に使える `https://` のエンドポイントが無い（`http://` だけか、`https://` のものが対応していない種類やバージョン）場合、メッセージは送りますが、`headers`・`authValue`・呼び出し元のトークンは付けず、警告ログを出します（資格情報を平文で流さないため）。使える `https://` のエンドポイントもあれば、そちらを使います。TLS を終端するプロキシの後ろのエージェントは、Card に外向きの `https://` の URL を書いてください。平文でよい場合は、`url` を `http://` にします。
 - 公開対象の **スキル**（`skills` を設定しない限り Card の全スキル）が 1 つずつ MCP ツールになり、ツール名はスキル ID です。ツールの description は `description`（呼び出し元エージェントへの指示文）の後に、Card のスキル名・説明・タグ・例が続きます。スキル名はツールの `title` にもなります。`/mcp/list?tools=true` はスキルの一覧を返し、各スキルの `summary` はスキルの `name`、`description` はスキルの `description` です（[カタログのツールの summary](mcp-backends_ja.md#カタログのツールの-summary) 参照）。
 - `skills` は、Agent Card のスキルのうちツールにするものを絞ります。列挙したスキル ID だけを列挙した順に公開し、Card にない ID は警告ログを出して読み飛ばします（起動には影響しません）。`skills` を省略すると Card の全スキルを公開します。公開していないスキルは呼び出せません。`tools/call` は、Card にないスキルと同じ `unknown skill` エラーを返します。
@@ -80,7 +80,7 @@ A2A エージェント（[A2A エージェントへの接続](#a2a-エージェ�
 | `service.code`  | string            | サービスコード。[`mcpServers.<name>`](configuration_ja.md#mcpserversname) と同じ（既定: エージェント名） |
 | `service.name`  | string            | サービスの表示名。[`mcpServers.<name>`](configuration_ja.md#mcpserversname) と同じ（既定: サービスコード） |
 | `url`           | string            | Agent Card を取得するベース URL（**必須**）。メッセージは Card に書かれたエンドポイントへ送られる |
-| `agentCardPath` | string            | `url` からの Agent Card のパス（既定 `/.well-known/agent-card.json`） |
+| `agentCardPath` | string            | `url` からの Agent Card のパス（既定 `/.well-known/agent-card.json`。`url` にパスがあるときは、既定では何も付けず、`url` をそのまま取得する） |
 | `headers`       | map[string]string | Agent Card 取得とメッセージ送信に追加するヘッダー          |
 | `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`）                |
 | `oauth2`        | object            | OAuth 2.0 設定（[`mcpServers.<name>.oauth2`](authentication_ja.md#oauth-20oauth2) と同じ）。呼び出し元のトークンを付けるのはメッセージ送信のみで、Agent Card は `headers` / `authValue` だけで取得する |
@@ -98,7 +98,7 @@ A2A エージェント（[A2A エージェントへの接続](#a2a-エージェ�
 | --------------- | ----------------- | ---------------------------------------------------------- |
 | `description`   | string            | 呼び出し元エージェントへの指示文（**必須**）。`tools/list` で各スキルのツール description の先頭に付く。`/mcp/list` では返されない（そこに載るのはサービスで、説明はサービス自身の `description`） |
 | `url`           | string            | Agent Card を取得するベース URL（**必須**）。メッセージは Card に書かれたエンドポイントへ送られる |
-| `agentCardPath` | string            | `url` からの Agent Card のパス（既定 `/.well-known/agent-card.json`） |
+| `agentCardPath` | string            | `url` からの Agent Card のパス（既定 `/.well-known/agent-card.json`。`url` にパスがあるときは、既定では何も付けず、`url` をそのまま取得する） |
 | `headers`       | map[string]string | Agent Card 取得とメッセージ送信に追加するヘッダー          |
 | `authValue`     | object            | 静的認証設定（`header`, `prefix`, `value`）                |
 | `tokenExchange` | object            | Token Exchange 設定（[`mcpServers.<name>.tokenExchange`](authentication_ja.md#api-キーの-token-exchangetokenexchange) と同じ） |

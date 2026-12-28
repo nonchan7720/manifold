@@ -46,7 +46,8 @@ type Agent struct {
 	// mcpServers.<name>.agents 配下では設定しても無視される。
 	Service *Service `mapstructure:"service"`
 
-	// URL は Agent Card を取得するベース URL。
+	// URL は Agent Card を取得するベース URL。パスがあり、AgentCardPath が未設定なら、Card そのものの
+	// URL として取得する（SDK の Resolver の動作）。
 	URL string `mapstructure:"url"`
 	// AgentCardPath は URL からの Agent Card のパスを上書きする。
 	AgentCardPath string `mapstructure:"agentCardPath"`

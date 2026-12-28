@@ -24,7 +24,7 @@ agents:
 
 ### Agent Card and skills
 
-- Manifold resolves the **Agent Card** (v0.3 and v1.0 formats) from `url` (plus `agentCardPath`, default `/.well-known/agent-card.json`) and sends messages to the endpoint the card declares — `url` is never used as the message endpoint. The card is fetched at startup (a failure only logs a warning) and again on the first request if needed, then cached for the lifetime of the process.
+- Manifold resolves the **Agent Card** (v0.3 and v1.0 formats) from `url` (plus `agentCardPath`, default `/.well-known/agent-card.json`) and sends messages to the endpoint the card declares — `url` is never used as the message endpoint. When `url` has a path (`https://example.com/agents/translator`, for example) and `agentCardPath` is not set, `url` is taken as the URL of the card itself and fetched without appending `/.well-known/agent-card.json`. To fetch the card below that path, set `agentCardPath: /.well-known/agent-card.json` explicitly. The card is fetched at startup (a failure only logs a warning) and again on the first request if needed, then cached for the lifetime of the process.
 - When `url` is `https://` and the card has no usable `https://` endpoint (only `http://` ones, or an `https://` one of an unsupported binding or version), messages are still sent, but without `headers`, `authValue`, or the caller's token, and a warning is logged, so that credentials never travel in cleartext. A usable `https://` endpoint is always preferred. For an agent behind a TLS-terminating proxy, declare the public `https://` URL in the card. If cleartext is acceptable, set `url` to `http://`.
 - Every exposed **skill** (all skills in the card unless `skills` is set) becomes one MCP tool named after the skill id. The tool description is `description` (the operator's instruction to the calling agent) followed by the skill's name, description, tags and examples from the card. The skill's name is also the tool's `title`. `/mcp/list?tools=true` lists the skills, each with the skill's `name` as `summary` and its `description` as `description` (see [Tool summary in the catalog](mcp-backends.md#tool-summary-in-the-catalog)).
 - `skills` limits which Agent Card skills become tools. Only the listed skill IDs are exposed, in the listed order; an ID that the card does not have is skipped with a warning log (startup is not affected). When `skills` is unset, every skill in the card is exposed. A skill that is not exposed cannot be called either: `tools/call` returns the same `unknown skill` error as for a skill the card does not have.
@@ -80,7 +80,7 @@ A2A agents (see [Connecting to an A2A agent](#connecting-to-an-a2a-agent)). Name
 | `service.code`  | string            | Service code, same as [`mcpServers.<name>`](configuration.md#mcpserversname) (default: the agent name) |
 | `service.name`  | string            | Service display name, same as [`mcpServers.<name>`](configuration.md#mcpserversname) (default: the service code) |
 | `url`           | string            | Base URL the Agent Card is resolved from (**required**). Messages go to the endpoint declared in the card |
-| `agentCardPath` | string            | Agent Card path relative to `url` (default `/.well-known/agent-card.json`) |
+| `agentCardPath` | string            | Agent Card path relative to `url` (default `/.well-known/agent-card.json`; when `url` has a path, nothing is appended by default and `url` is fetched as is) |
 | `headers`       | map[string]string | Extra headers added to Agent Card and message requests               |
 | `authValue`     | object            | Static authentication settings (`header`, `prefix`, `value`)         |
 | `oauth2`        | object            | OAuth 2.0 settings (same as [`mcpServers.<name>.oauth2`](authentication.md#oauth-20-oauth2)). Only message requests carry the caller's token; the Agent Card is fetched with `headers` / `authValue` only |
@@ -98,7 +98,7 @@ A2A agents attached to a service (see [Attaching agents to a service](#attaching
 | --------------- | ----------------- | -------------------------------------------------------------------- |
 | `description`   | string            | Instruction for the calling agent (**required**). Prepended to every skill's tool description in `tools/list`. `/mcp/list` does not return it: the entry there is the service, with the service's own `description` |
 | `url`           | string            | Base URL the Agent Card is resolved from (**required**). Messages go to the endpoint declared in the card |
-| `agentCardPath` | string            | Agent Card path relative to `url` (default `/.well-known/agent-card.json`) |
+| `agentCardPath` | string            | Agent Card path relative to `url` (default `/.well-known/agent-card.json`; when `url` has a path, nothing is appended by default and `url` is fetched as is) |
 | `headers`       | map[string]string | Extra headers added to Agent Card and message requests               |
 | `authValue`     | object            | Static authentication settings (`header`, `prefix`, `value`)         |
 | `tokenExchange` | object            | Token Exchange settings (same as [`mcpServers.<name>.tokenExchange`](authentication.md#api-key-token-exchange-tokenexchange)) |
