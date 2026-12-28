@@ -14,6 +14,11 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 - Logs and traces written by 1.33.x and earlier still contain the IDs. If the bucket still holds files that readers of those logs should not see, delete the files or the logs.
 - No configuration change is needed, and neither stored data nor the download URLs in tool results change. **During a rolling update**, Pods still on 1.33.x keep recording the ID. **Rolling back** restores the previous behavior.
 
+**With OpenAPI 3.x, form values are now sent when the request body also lists a media type without a schema.** When a `requestBody` had both a media type without a schema, such as `application/json: {}`, and a form with one (`application/x-www-form-urlencoded` or `multipart/form-data`), 1.33.x and earlier listed the form fields as tool arguments but did not send the values passed for them. They are now sent as that form.
+
+- For these operations, the request that reaches the upstream API changes. Check any setup that relied on the call having no body. Calls that passed a `body` argument, which the tool did not list, for the `application/json` without a schema are no longer sent with it.
+- The tool arguments (the input schema) do not change, so there is no need to regenerate `tools.file` or change the configuration, and stored data does not change either. **During a rolling update**, Pods still on 1.33.x keep dropping the values. **Rolling back** restores the previous behavior.
+
 ## Upgrading from 1.32.x or earlier
 
 **OpenAPI / Swagger servers now follow the spec for path-level, header, and cookie parameters.**

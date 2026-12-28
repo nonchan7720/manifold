@@ -344,3 +344,65 @@ func TestGetBaseUrlFromSwagger_NoHost_UsesBasePathOnlyWithoutSpecDirectory(t *te
 		})
 	}
 }
+
+// スキーマの無いメディアタイプは、ツールの引数に載せられない。スキーマのあるものが別にあれば、引数に
+// 載せるのも、送るのも、そちらにする。
+func TestRequestBody_SkipsMediaTypeWithoutSchema(t *testing.T) {
+	const (
+		jsonType  = "application/json"
+		urlType   = "application/x-www-form-urlencoded"
+		multiType = "multipart/form-data"
+	)
+	form := map[string]any{"p0": "v"}
+	for _, tt := range []struct {
+		name       string
+		withSchema string
+		noSchema   []string
+		input      map[string]any
+		wantProp   string
+		wantType   string
+		wantBody   string
+	}{
+		{"json without schema and urlencoded", urlType, []string{jsonType}, form, "p0", urlType, "p0=v"},
+		{"json without schema and multipart", multiType, []string{jsonType}, form, "p0", multiType, `name="p0"`},
+		{"urlencoded without schema and multipart", multiType, []string{urlType}, form, "p0", multiType, `name="p0"`},
+		{"only multipart has a schema", multiType, []string{jsonType, urlType}, form, "p0", multiType, `name="p0"`},
+		{
+			"forms without schema and json", jsonType, []string{urlType, multiType},
+			map[string]any{"body": form}, "body", jsonType, `{"p0":"v"}`,
+		},
+		{
+			// 引数の一覧には出ないが、渡された body は送る。
+			"only json without schema", "", []string{jsonType},
+			map[string]any{"body": form}, "", jsonType, `{"p0":"v"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var mediaTypes []string
+			if tt.withSchema != "" {
+				mediaTypes = append(mediaTypes, tt.withSchema)
+			}
+			op := requestBodyOperation(mediaTypes...)
+			for _, mediaType := range tt.noSchema {
+				op.RequestBody.Value.Content[mediaType] = &openapi3.MediaType{}
+			}
+
+			properties, _ := BuildInputSchema(op)["properties"].(map[string]any)
+			if tt.wantProp == "" {
+				require.Empty(t, properties)
+			} else {
+				require.Len(t, properties, 1)
+				require.Contains(t, properties, tt.wantProp)
+			}
+
+			api := newRecordingAPI(t)
+			_, _, err := CreateToolFunction(
+				http.DefaultClient, "/x", "post", op, api.URL, nil, false,
+			)(t.Context(), tt.input)
+			require.NoError(t, err)
+			gotType, _, _ := strings.Cut(api.contentType, ";")
+			require.Equal(t, tt.wantType, gotType)
+			require.Contains(t, api.body, tt.wantBody)
+		})
+	}
+}

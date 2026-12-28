@@ -1355,28 +1355,20 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 	}
 
 	if operation.RequestBody != nil && operation.RequestBody.Value != nil {
-		content := operation.RequestBody.Value.Content
-		_, jsonBody := requestContent(content, jsonContentType)
-		_, urlencodedBody := requestContent(content, urlencodedContentType)
-		_, multipartBody := requestContent(content, multipartContentType)
-		switch {
-		case jsonBody != nil:
+		kind, mt := selectRequestContent(operation.RequestBody.Value.Content)
+		var param formParameter
+		if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
+			param = newFormParameter(mt.Schema.Value)
+		}
+		switch kind {
+		case jsonContentType:
 			bodyParams = append(bodyParams, "body")
-			mt := jsonBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				bodyFormParam = newFormParameter(mt.Schema.Value)
-			}
-		case urlencodedBody != nil:
-			mt := urlencodedBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				formParams = newFormParameter(mt.Schema.Value).parameters
-			}
-		case multipartBody != nil:
+			bodyFormParam = param
+		case urlencodedContentType:
+			formParams = param.parameters
+		case multipartContentType:
 			isMultipart = true
-			mt := multipartBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				formParams = newFormParameter(mt.Schema.Value).parameters
-			}
+			formParams = param.parameters
 		}
 	}
 	return extractParameter{
@@ -1631,10 +1623,11 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		if baseDesc == "" {
 			baseDesc = "Request body"
 		}
-		content := rb.Content
-
-		if _, mt := requestContent(content, jsonContentType); mt != nil && mt.Schema != nil &&
-			mt.Schema.Value != nil {
+		kind, mt := selectRequestContent(rb.Content)
+		switch {
+		case mt == nil || mt.Schema == nil || mt.Schema.Value == nil:
+			// 引数に載せるものが無い。
+		case kind == jsonContentType:
 			schema := mt.Schema.Value
 			if len(schema.AllOf) > 0 {
 				schema = mergeAllOf(schema)
@@ -1666,39 +1659,30 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 			if rb.Required {
 				required = append(required, "body")
 			}
-		} else {
+		default:
 			// Form content types: each schema property becomes a top-level input field.
-			var formSchema *openapi3.Schema
-			for _, kind := range []string{urlencodedContentType, multipartContentType} {
-				_, mt := requestContent(content, kind)
-				if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
-					formSchema = mt.Schema.Value
-					break
+			formSchema := mt.Schema.Value
+			if len(formSchema.AllOf) > 0 {
+				formSchema = mergeAllOf(formSchema)
+			}
+			schemaRequired := map[string]bool{}
+			for _, r := range formSchema.Required {
+				schemaRequired[r] = true
+			}
+			formRequired := []string{}
+			for propName, propRef := range formSchema.Properties {
+				if propRef == nil || propRef.Value == nil {
+					continue
+				}
+				name := sanitizeParamName(propName)
+				properties[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
+				if schemaRequired[propName] {
+					formRequired = append(formRequired, name)
 				}
 			}
-			if formSchema != nil {
-				if len(formSchema.AllOf) > 0 {
-					formSchema = mergeAllOf(formSchema)
-				}
-				schemaRequired := map[string]bool{}
-				for _, r := range formSchema.Required {
-					schemaRequired[r] = true
-				}
-				formRequired := []string{}
-				for propName, propRef := range formSchema.Properties {
-					if propRef == nil || propRef.Value == nil {
-						continue
-					}
-					name := sanitizeParamName(propName)
-					properties[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
-					if schemaRequired[propName] {
-						formRequired = append(formRequired, name)
-					}
-				}
-				// map 走査由来の部分だけソートし、パラメータ由来の並び（spec の宣言順）は保つ
-				slices.Sort(formRequired)
-				required = append(required, formRequired...)
-			}
+			// map 走査由来の部分だけソートし、パラメータ由来の並び（spec の宣言順）は保つ
+			slices.Sort(formRequired)
+			required = append(required, formRequired...)
 		}
 	}
 
