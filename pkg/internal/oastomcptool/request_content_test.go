@@ -17,7 +17,7 @@ import (
 // recordingAPI は、届いたリクエストのパス・Content-Type・ボディを記録するサーバー。
 type recordingAPI struct {
 	*httptest.Server
-	path, contentType, body string
+	path, query, contentType, body string
 }
 
 func newRecordingAPI(t *testing.T) *recordingAPI {
@@ -26,7 +26,8 @@ func newRecordingAPI(t *testing.T) *recordingAPI {
 	rec := &recordingAPI{}
 	rec.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		rec.path, rec.contentType, rec.body = r.URL.Path, r.Header.Get("Content-Type"), string(body)
+		rec.path, rec.query = r.URL.Path, r.URL.RawQuery
+		rec.contentType, rec.body = r.Header.Get("Content-Type"), string(body)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(rec.Close)
@@ -404,5 +405,95 @@ func TestRequestBody_SkipsMediaTypeWithoutSchema(t *testing.T) {
 			require.Equal(t, tt.wantType, gotType)
 			require.Contains(t, api.body, tt.wantBody)
 		})
+	}
+}
+
+// GET / DELETE では、値を 1 つも渡さなければ、空の multipart も Content-Type も送らない。
+func TestCreateToolFunction_Multipart_NoValues(t *testing.T) {
+	const multiType = "multipart/form-data"
+	withJSON := requestBodyOperation(multiType)
+	withJSON.RequestBody.Value.Content["application/json"] = &openapi3.MediaType{}
+	// Swagger 2.x が multipart で送るのは、ファイルのパラメータがあるとき。
+	swagger := &openapi2.Operation{Parameters: []*openapi2.Parameter{
+		{Name: "p0", In: "formData", Type: &openapi3.Types{"string"}},
+		{Name: "f0", In: "formData", Type: &openapi3.Types{"file"}},
+	}}
+	builders := map[string]func(method, baseURL string) ToolFunc{
+		"openapi": func(method, baseURL string) ToolFunc {
+			return CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				method,
+				requestBodyOperation(multiType),
+				baseURL,
+				nil,
+				false,
+			)
+		},
+		"openapi with a schemaless json": func(method, baseURL string) ToolFunc {
+			return CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				method,
+				withJSON,
+				baseURL,
+				nil,
+				false,
+			)
+		},
+		"swagger": func(method, baseURL string) ToolFunc {
+			return CreateToolFunctionSwagger(
+				http.DefaultClient, "/x", method, swagger, nil, &openapi2.T{}, baseURL, nil, false,
+			)
+		},
+	}
+	for name, build := range builders {
+		for _, method := range []string{"get", "delete"} {
+			t.Run(name+" "+method, func(t *testing.T) {
+				api := newRecordingAPI(t)
+				call := build(method, api.URL)
+				for _, input := range []map[string]any{
+					{}, {"p0": nil}, {"p0": ""}, {"p0": []any{}}, {"p0": []any{"", nil}},
+				} {
+					_, _, err := call(t.Context(), input)
+					require.NoError(t, err)
+					require.Empty(t, api.contentType, "%v", input)
+					require.Empty(t, api.body, "%v", input)
+				}
+				for _, value := range []any{"v", false, 0} {
+					_, _, err := call(t.Context(), map[string]any{"p0": value})
+					require.NoError(t, err)
+					require.Contains(t, api.contentType, multiType)
+					require.Contains(t, api.body, `name="p0"`)
+				}
+			})
+		}
+		t.Run(name+" post", func(t *testing.T) {
+			api := newRecordingAPI(t)
+			_, _, err := build("post", api.URL)(t.Context(), map[string]any{})
+			require.NoError(t, err)
+			require.Contains(t, api.contentType, multiType)
+		})
+	}
+}
+
+// 同じ名前の query パラメータとフォームのフィールドは、ツールの引数が 1 つになり、値を両方に送る。
+// スキーマの無い application/json が併記されていても変わらない。
+func TestCreateToolFunction_FormFieldNamedLikeQueryParameter(t *testing.T) {
+	for _, schemalessJSON := range []bool{false, true} {
+		op := requestBodyOperation("application/x-www-form-urlencoded")
+		op.Parameters = openapi3.Parameters{{
+			Value: openapi3.NewQueryParameter("p0").WithSchema(openapi3.NewStringSchema()),
+		}}
+		if schemalessJSON {
+			op.RequestBody.Value.Content["application/json"] = &openapi3.MediaType{}
+		}
+		api := newRecordingAPI(t)
+		_, _, err := CreateToolFunction(http.DefaultClient, "/x", "post", op, api.URL, nil, false)(
+			t.Context(), map[string]any{"p0": "v"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, "p0=v", api.query)
+		require.Equal(t, "p0=v", api.body)
 	}
 }

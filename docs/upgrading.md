@@ -17,7 +17,10 @@ The full list of changes is in the [CHANGELOG](../CHANGELOG.md).
 **With OpenAPI 3.x, form values are now sent when the request body also lists a media type without a schema.** When a `requestBody` had both a media type without a schema, such as `application/json: {}`, and a form with one (`application/x-www-form-urlencoded` or `multipart/form-data`), 1.33.x and earlier listed the form fields as tool arguments but did not send the values passed for them. They are now sent as that form.
 
 - For these operations, the request that reaches the upstream API changes. Check any setup that relied on the call having no body. Calls that passed a `body` argument, which the tool did not list, for the `application/json` without a schema are no longer sent with it.
+- When a query or other parameter has the same name as a form field, the value passed goes to both. Until now it went to the parameter only. An operation that lists only the form already works this way.
 - The tool arguments (the input schema) do not change, so there is no need to regenerate `tools.file` or change the configuration, and stored data does not change either. **During a rolling update**, Pods still on 1.33.x keep dropping the values. **Rolling back** restores the previous behavior.
+
+**GET / DELETE tools with a `multipart/form-data` body no longer send a body when no field value is passed.** 1.33.x and earlier sent an empty multipart body and its `Content-Type`. JSON and urlencoded bodies were already left out in this case. The same goes for `in: formData` with a file (`type: file`) in Swagger 2.x. No configuration change is needed, and stored data does not change.
 
 ## Upgrading from 1.32.x or earlier
 

@@ -686,7 +686,11 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 		var bodyContentType string
 
 		if len(extractParameter.formParams) > 0 { //nolint: nestif
-			if extractParameter.isMultipart {
+			switch {
+			case extractParameter.isMultipart && !methodAlwaysSendsBody(original_method) &&
+				!extractParameter.hasFormValue(input):
+				// GET / DELETE で値が無い。空の multipart も、Content-Type も送らない。
+			case extractParameter.isMultipart:
 				formParams := extractParameter.formParams
 				pr, ct := newMultipartStreamBody(func(mw *multipart.Writer) error {
 					for param_name, param := range formParams {
@@ -723,7 +727,7 @@ func CreateToolFunctionSwagger( //nolint: gocyclo
 				defer pr.Close() //nolint: errcheck
 				bodyReader = pr
 				bodyContentType = ct
-			} else {
+			default:
 				formValues := url.Values{}
 				for param_name, param := range extractParameter.formParams {
 					v := input[param_name]

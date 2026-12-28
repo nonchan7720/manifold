@@ -2192,6 +2192,24 @@ func isEmptyFormValue(v any) bool {
 	return false
 }
 
+// hasFormValue は、input にフォームとして送る値があるかを返す。空の配列と、空の値だけの配列は、
+// フィールドを 1 つも書かないので、値が無いとみなす。
+func (p extractParameter) hasFormValue(input map[string]any) bool {
+	var empty func(v any) bool
+	empty = func(v any) bool {
+		if items, ok := v.([]any); ok {
+			return !slices.ContainsFunc(items, func(item any) bool { return !empty(item) })
+		}
+		return isEmptyFormValue(v)
+	}
+	for name := range p.formParams {
+		if !empty(input[name]) {
+			return true
+		}
+	}
+	return false
+}
+
 // discriminatorBranchParameters は、param が discriminator 情報を持ち、かつ値 v の中に判別子
 // プロパティが存在し、その値に対応するブランチが param.discriminatorBranches にあれば、その
 // ブランチの formParameters を返す。対応するブランチが見つからない場合（discriminator が無い、
@@ -2616,7 +2634,11 @@ func CreateToolFunction( //nolint: gocyclo
 		var bodyContentType string
 
 		if len(extractParameter.formParams) > 0 { //nolint: nestif
-			if extractParameter.isMultipart {
+			switch {
+			case extractParameter.isMultipart && !methodAlwaysSendsBody(original_method) &&
+				!extractParameter.hasFormValue(input):
+				// GET / DELETE で値が無い。空の multipart も、Content-Type も送らない。
+			case extractParameter.isMultipart:
 				formParams := extractParameter.formParams
 				pr, ct := newMultipartStreamBody(func(mw *multipart.Writer) error {
 					for param_name, param := range formParams {
@@ -2646,7 +2668,7 @@ func CreateToolFunction( //nolint: gocyclo
 				defer pr.Close() //nolint: errcheck
 				bodyReader = pr
 				bodyContentType = ct
-			} else {
+			default:
 				formValues := url.Values{}
 				for param_name, param := range extractParameter.formParams {
 					v := input[param_name]
