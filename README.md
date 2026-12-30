@@ -207,3 +207,7 @@ Just as LiteLLM's MCP Gateway provides a unified access point to multiple MCP se
 ## License
 
 MIT License
+
+## Support
+
+If this project is useful to you, you can support its development via [GitHub Sponsors](https://github.com/sponsors/nonchan7720).
