@@ -51,6 +51,7 @@ func TestRedactMediaID(t *testing.T) {
 // /media/download/{id} から取得できる。
 func TestRedactMediaID_PresignedURL(t *testing.T) {
 	const query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&x-id=GetObject"
+	const otherID = "01931b1e-7c4a-7000-8000-ffffffffffff.pdf"
 	for _, tt := range []struct{ name, in, want string }{
 		{
 			"path style", "http://s3.example/bkt/files/" + testMediaID + "?" + query,
@@ -79,6 +80,15 @@ func TestRedactMediaID_PresignedURL(t *testing.T) {
 		{
 			"escaped slashes in json", `"https:\/\/b.example\/files\/` + testMediaID + `?X-Amz-Date=1"`,
 			`"https:\/\/b.example\/files\/REDACTED?X-Amz-Date=1"`,
+		},
+		{
+			"same id elsewhere", "copy files/" + testMediaID + " to https://b.example/" + testMediaID + "/" +
+				testMediaID + "?" + query + ": " + testMediaID[:36] + " exists",
+			"copy files/REDACTED to https://b.example/REDACTED/REDACTED?" + query + ": REDACTED exists",
+		},
+		{
+			"id of another file", "https://b.example/files/" + testMediaID + "?X-Amz-Date=1 " + otherID,
+			"https://b.example/files/REDACTED?X-Amz-Date=1 " + otherID,
 		},
 		{
 			"unsigned url", "https://api.example/orders/" + testMediaID + "?v=1",

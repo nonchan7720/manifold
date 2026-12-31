@@ -175,6 +175,12 @@ func TestAuditMiddleware_ResourceURI_OmitsStoredFileID(t *testing.T) {
 		want      string
 	}{
 		{"pre-signed URL", "https://b.example/files/" + id + "?X-Amz-Date=1", nil, "https://b.example/files/REDACTED?REDACTED"},
+		{"ID twice in the path", "https://b.example/" + id + "/" + id + "?X-Amz-Date=1", nil, "https://b.example/REDACTED/REDACTED?REDACTED"},
+		{
+			"download URL and pre-signed URL",
+			"https://b.example/media/download/x/" + id + "?X-Amz-Date=1", nil,
+			"https://b.example/media/download/REDACTED/REDACTED?REDACTED",
+		},
 		{"download URL", "https://gw.example/media/download/" + id, nil, "https://gw.example/media/download/REDACTED"},
 		{
 			"pattern matching the ID", "https://b.example/files/" + id + "?X-Amz-Date=1",

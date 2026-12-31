@@ -71,18 +71,7 @@ func (r *auditRedactor) redactString(s string) string {
 // 一致する部分を伏せる。
 func (r *auditRedactor) redactResourceURI(uri string) string {
 	redacted := redactResourceURI(uri)
-	ids := util.MediaIDs(redacted)
-	if len(ids) == 0 {
-		// クエリを伏せたあとでは署名付き URL と分からないので、元の URI で見分けた ID を探す。
-		for _, id := range util.MediaIDs(uri) {
-			text := uri[id.Start:id.End]
-			if start := strings.Index(redacted, text); start >= 0 {
-				ids = append(ids, util.TextRange{Start: start, End: start + len(text)})
-				break
-			}
-		}
-	}
-	return r.redactWithIDs(redacted, ids)
+	return r.redactWithIDs(redacted, util.MediaIDs(redacted, uri))
 }
 
 // redactWithIDs は、s のうち、patterns に一致する部分と、ids の範囲を伏せる。

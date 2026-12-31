@@ -13,6 +13,12 @@ const MediaDownloadPath = "/media/download"
 // urlSeparator は、URL の "/" に一致する。エスケープされたもの（何重でも）と、JSON の "\/" も含む。
 const urlSeparator = `(?:\\?/|%(?:25)*2[Ff])+`
 
+// mediaUUID は、保存するファイルに付ける UUID に一致する。
+const mediaUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+
+// mediaUUIDName は、mediaUUID と、あれば拡張子に一致する。
+var mediaUUIDName = regexp.MustCompile(`(` + mediaUUID + `)(?:\.\w+)*`)
+
 // mediaID は、MediaDownloadPath に続くファイルの ID に一致する。
 var mediaID = func() *regexp.Regexp {
 	prefix := strings.ReplaceAll(regexp.QuoteMeta(MediaDownloadPath), "/", urlSeparator)
@@ -23,22 +29,54 @@ var mediaID = func() *regexp.Regexp {
 // バケットとキーのプレフィックスは設定によって変わるので、直後に署名の引数（"X-Amz-..."）が続くことで見分ける。
 // SDK は引数を名前の順に並べるので、署名の引数が先頭になる。
 var presignedMediaID = regexp.MustCompile(
-	urlSeparator + `([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[\w.-]*)` +
-		`(?:\?|%(?:25)*3[Ff])X-Amz-`,
+	urlSeparator + `(` + mediaUUID + `[\w.-]*)(?:\?|%(?:25)*3[Ff])X-Amz-`,
 )
 
 // TextRange は、文字列の Start から End の手前までの範囲（バイト）。
 type TextRange struct{ Start, End int }
 
 // MediaIDs は、text に含まれるファイルの ID の範囲を、重ならない形で、位置の順に返す。対象は、ダウンロード
-// URL と、storage.hostURL が未設定のときに返す S3 の署名付き URL。
-func MediaIDs(text string) []TextRange {
+// URL と、storage.hostURL が未設定のときに返す S3 の署名付き URL。それらの ID と同じ UUID が、text の
+// ほかの部分にあれば、それも含める。
+//
+// クエリを消すなどして、text だけでは署名付き URL と分からないときは、元の文字列を sources に渡す。
+func MediaIDs(text string, sources ...string) []TextRange {
+	ids := mediaURLIDs(text)
+	known := map[string]bool{}
+	addKnown := func(source string, ids []TextRange) {
+		for _, id := range ids {
+			for _, match := range mediaUUIDName.FindAllStringSubmatch(source[id.Start:id.End], -1) {
+				known[match[1]] = true
+			}
+		}
+	}
+	addKnown(text, ids)
+	for _, source := range sources {
+		addKnown(source, mediaURLIDs(source))
+	}
+	if len(known) > 0 {
+		for _, match := range mediaUUIDName.FindAllStringSubmatchIndex(text, -1) {
+			if known[text[match[2]:match[3]]] {
+				ids = append(ids, TextRange{Start: match[0], End: match[1]})
+			}
+		}
+	}
+	return mergeRanges(ids)
+}
+
+// mediaURLIDs は、text に含まれるダウンロード URL と署名付き URL の、ID の範囲を返す。
+func mediaURLIDs(text string) []TextRange {
 	var ids []TextRange
 	for _, re := range []*regexp.Regexp{mediaID, presignedMediaID} {
 		for _, match := range re.FindAllStringSubmatchIndex(text, -1) {
 			ids = append(ids, TextRange{Start: match[2], End: match[3]})
 		}
 	}
+	return ids
+}
+
+// mergeRanges は、ids を位置の順に並べ、重なるものをまとめる。
+func mergeRanges(ids []TextRange) []TextRange {
 	slices.SortFunc(ids, func(a, b TextRange) int { return a.Start - b.Start })
 	merged := ids[:0]
 	for _, id := range ids {
