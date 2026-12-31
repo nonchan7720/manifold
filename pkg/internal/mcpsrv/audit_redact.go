@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // auditRedactor は監査ログに書く引数とエラーメッセージから秘密情報を伏せる
@@ -61,8 +62,10 @@ func (r *auditRedactor) sensitiveKey(k string) bool {
 	return false
 }
 
-// redactString は s のうち patterns に一致する部分を伏せる。
+// redactString は s のうち、保存したファイルの ID（util.RedactMediaID）と、patterns に一致する部分を
+// 伏せる。
 func (r *auditRedactor) redactString(s string) string {
+	s = util.RedactMediaID(s)
 	for _, re := range r.patterns {
 		s = re.ReplaceAllLiteralString(s, config.AuditRedactReplacement)
 	}

@@ -28,6 +28,7 @@ audit:
 
 - **キー名**: キー名が `password`・`passwd`・`secret`・`token`・`apikey`・`authorization`・`cookie`・`privatekey`・`credential`・`credentials` のいずれかで終わる引数の値を、階層を問わず伏せます。大文字小文字と `-`・`_`・`.` は無視します（`githubToken`・`client_secret`・`X-Api-Key` は一致し、`max_tokens` は一致しません）。`redact.keys` でこの一覧に名前を足せます。
 - **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値・リソースの URI・エラーメッセージの中の一致した部分を伏せます。
+- **保存したファイルの URL**: [`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存したファイルのダウンロード URL と署名付き URL は、ファイルの ID を `REDACTED` に置き換えます。ID を知っていれば、認証なしでファイルを取得できるためです。設定では無効にできません。URL の形でない ID（ファイル名として渡されたものなど）は、置き換えません。
 
 ```yaml
 audit:

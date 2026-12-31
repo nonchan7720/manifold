@@ -9,21 +9,32 @@ import (
 // MediaDownloadPath は、保存したメディアを配信するパス。後ろにファイルの ID が続く。
 const MediaDownloadPath = "/media/download"
 
-// mediaID は、MediaDownloadPath に続くファイルの ID に一致する。"/" は、エスケープされたもの（何重でも）と、
-// JSON の "\/" も含む。
+// urlSeparator は、URL の "/" に一致する。エスケープされたもの（何重でも）と、JSON の "\/" も含む。
+const urlSeparator = `(?:\\?/|%(?:25)*2[Ff])+`
+
+// mediaID は、MediaDownloadPath に続くファイルの ID に一致する。
 var mediaID = func() *regexp.Regexp {
-	const separator = `(?:\\?/|%(?:25)*2[Ff])+`
-	prefix := strings.ReplaceAll(regexp.QuoteMeta(MediaDownloadPath), "/", separator)
-	return regexp.MustCompile(`(` + prefix + separator + `)[\w.~%-]+`)
+	prefix := strings.ReplaceAll(regexp.QuoteMeta(MediaDownloadPath), "/", urlSeparator)
+	return regexp.MustCompile(`(` + prefix + urlSeparator + `)[\w.~%-]+`)
 }()
 
-// RedactMediaID は、text に含まれるダウンロード URL のファイルの ID を伏せる。ID を知っていれば、認証なしで
+// presignedMediaID は、S3 の署名付き URL の末尾にあるファイルの ID（UUID と拡張子）に一致する。
+// バケットとキーのプレフィックスは設定によって変わるので、直後に署名の引数（"X-Amz-..."）が続くことで見分ける。
+// SDK は引数を名前の順に並べるので、署名の引数が先頭になる。
+var presignedMediaID = regexp.MustCompile(
+	`(` + urlSeparator + `)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[\w.-]*` +
+		`((?:\?|%(?:25)*3[Ff])X-Amz-)`,
+)
+
+// RedactMediaID は、text に含まれるファイルの ID を伏せる。対象は、ダウンロード URL と、storage.hostURL が
+// 未設定のときに返す S3 の署名付き URL。どちらの ID でも、知っていれば、認証なしで MediaDownloadPath から
 // ファイルを取得できるため。
 //
-// ログとトレースにだけ使う。ダウンロード URL は、ツールの結果として呼び出し元に渡すもので、応答の中では
+// ログとトレースにだけ使う。どちらの URL も、ツールの結果として呼び出し元に渡すもので、応答の中では
 // 伏せない。
 func RedactMediaID(text string) string {
-	return mediaID.ReplaceAllString(text, "${1}"+redactedValue)
+	text = mediaID.ReplaceAllString(text, "${1}"+redactedValue)
+	return presignedMediaID.ReplaceAllString(text, "${1}"+redactedValue+"${2}")
 }
 
 // redactMediaPath は、リクエストの URL のパス（エスケープされたまま）のファイルの ID を伏せる。

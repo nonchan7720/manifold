@@ -61,6 +61,32 @@ func TestAuditRedactor_Arguments(t *testing.T) {
 	)
 }
 
+// 保存したファイルは、ID を知っていれば認証なしで取得できるので、監査ログにも ID を残さない。
+func TestAuditRedactor_StoredFileID(t *testing.T) {
+	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	r, err := newAuditRedactor(config.AuditRedactConfig{})
+	require.NoError(t, err)
+
+	got := r.redactArguments(json.RawMessage(`{
+		"file": "https://gw.example/media/download/` + id + `",
+		"files": [{"url": "https://b.example/files/` + id + `?X-Amz-Algorithm=a&X-Amz-Expires=60"}],
+		"order": "https://api.example/orders/` + id + `"
+	}`))
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"file": "https://gw.example/media/download/REDACTED",
+		"files": [{"url": "https://b.example/files/REDACTED?X-Amz-Algorithm=a&X-Amz-Expires=60"}],
+		"order": "https://api.example/orders/`+id+`"
+	}`, string(raw))
+
+	require.Equal(
+		t,
+		"not json /media/download/REDACTED",
+		r.redactArguments(json.RawMessage("not json /media/download/"+id)),
+	)
+}
+
 func TestAuditRedactor_InvalidPattern(t *testing.T) {
 	_, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{"("}})
 	require.Error(t, err)

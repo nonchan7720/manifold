@@ -47,6 +47,56 @@ func TestRedactMediaID(t *testing.T) {
 	}
 }
 
+// storage.hostURL が未設定なら、ツールの結果に S3 の署名付き URL が載る。その ID でも
+// /media/download/{id} から取得できる。
+func TestRedactMediaID_PresignedURL(t *testing.T) {
+	const query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&x-id=GetObject"
+	for _, tt := range []struct{ name, in, want string }{
+		{
+			"path style", "http://s3.example/bkt/files/" + testMediaID + "?" + query,
+			"http://s3.example/bkt/files/REDACTED?" + query,
+		},
+		{
+			"virtual host in text", `Get "https://bkt.s3.amazonaws.com/a/b/` + testMediaID + "?" + query + `": EOF`,
+			`Get "https://bkt.s3.amazonaws.com/a/b/REDACTED?` + query + `": EOF`,
+		},
+		{
+			"no extension", "https://b.example/files/" + testMediaID[:36] + "?" + query,
+			"https://b.example/files/REDACTED?" + query,
+		},
+		{
+			"compound extension", "https://b.example/files/" + testMediaID[:36] + ".tar.gz?" + query,
+			"https://b.example/files/REDACTED?" + query,
+		},
+		{
+			"escaped url", "url=https%3A%2F%2Fb.example%2Ffiles%2F" + testMediaID + "%3FX-Amz-Algorithm%3Da",
+			"url=https%3A%2F%2Fb.example%2Ffiles%2FREDACTED%3FX-Amz-Algorithm%3Da",
+		},
+		{
+			"double escaped url", "%252Ffiles%252F" + testMediaID + "%253FX-Amz-Algorithm%253Da",
+			"%252Ffiles%252FREDACTED%253FX-Amz-Algorithm%253Da",
+		},
+		{
+			"escaped slashes in json", `"https:\/\/b.example\/files\/` + testMediaID + `?X-Amz-Date=1"`,
+			`"https:\/\/b.example\/files\/REDACTED?X-Amz-Date=1"`,
+		},
+		{
+			"unsigned url", "https://api.example/orders/" + testMediaID + "?v=1",
+			"https://api.example/orders/" + testMediaID + "?v=1",
+		},
+		{
+			"other object name", "https://b.example/reports/2026.csv?" + query,
+			"https://b.example/reports/2026.csv?" + query,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := RedactMediaID(tt.in)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, got, RedactMediaID(got))
+		})
+	}
+}
+
 func TestRedactRequestURI_MediaID(t *testing.T) {
 	for _, tt := range []struct{ name, in, want string }{
 		{"path", "/media/download/" + testMediaID, "/media/download/REDACTED"},
