@@ -8,7 +8,7 @@
 
 ## 1.33.x 以前からのアップグレード
 
-**ログ・トレース・監査ログに、保存したファイルの URL の ID を記録しなくなります。** `storage` に保存したファイルは、ID を知っていれば `/media/download/{id}` から認証なしで取得できます。1.33.x 以前は、その ID が、アクセスログ（`path`・`request-uri`）、スパンの `url.path`、S3 の操作が失敗したときのエラー文に残っていました。`storage.hostURL` が未設定のときに返す S3 の署名付き URL をツールの引数に渡した場合は、ゲートウェイが取得するときのスパンの `url.full` にも、監査ログで引数を記録している場合（`audit.includeArguments: true`）は `arguments` にも残っていました。今後は `/media/download/REDACTED` のように、ID を置き換えて記録します（[トレースとログに記録する URL](observability_ja.md#トレースとログに記録する-url)を参照）。
+**ログ・トレース・監査ログに、保存したファイルの URL の ID を記録しなくなります。** `storage` に保存したファイルは、ID を知っていれば `/media/download/{id}` から認証なしで取得できます。1.33.x 以前は、その ID が、アクセスログ（`path`・`request-uri`）、スパンの `url.path`、S3 の操作が失敗したときのエラー文に残っていました。`storage.hostURL` が未設定のときに返す S3 の署名付き URL をツールの引数に渡した場合は、ゲートウェイが取得するときのスパンの `url.full` にも、監査ログで引数を記録している場合（`audit.includeArguments: true`）は `arguments` にも残っていました。`resources/read` の URI として渡した場合の、監査ログの `resource`、スパンの `resource-uri`、`authz` の判定のログも同じです。今後は `/media/download/REDACTED` のように、ID を置き換えて記録します（[トレースとログに記録する URL](observability_ja.md#トレースとログに記録する-url)を参照）。
 
 - ログやトレースからファイルごとのダウンロードを集計している場合は、集計できなくなります。S3 のサーバーアクセスログか CloudTrail のデータイベントを使ってください。
 - 監査ログの `arguments` からも、どのファイルが渡されたかは分からなくなります。ファイル名として渡された ID など、URL の形でないものは、これまでどおり残ります。

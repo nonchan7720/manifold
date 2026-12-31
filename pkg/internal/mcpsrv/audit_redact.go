@@ -62,14 +62,67 @@ func (r *auditRedactor) sensitiveKey(k string) bool {
 	return false
 }
 
-// redactString は s のうち、保存したファイルの ID（util.RedactMediaID）と、patterns に一致する部分を
-// 伏せる。
+// redactString は s のうち、patterns に一致する部分と、保存したファイルの ID（util.MediaIDs）を伏せる。
 func (r *auditRedactor) redactString(s string) string {
-	s = util.RedactMediaID(s)
+	return r.redactWithIDs(s, util.MediaIDs(s))
+}
+
+// redactResourceURI は、resources/read の URI のうち、resourceURIForLog が伏せる部分と、patterns に
+// 一致する部分を伏せる。
+func (r *auditRedactor) redactResourceURI(uri string) string {
+	redacted := redactResourceURI(uri)
+	ids := util.MediaIDs(redacted)
+	if len(ids) == 0 {
+		// クエリを伏せたあとでは署名付き URL と分からないので、元の URI で見分けた ID を探す。
+		for _, id := range util.MediaIDs(uri) {
+			text := uri[id.Start:id.End]
+			if start := strings.Index(redacted, text); start >= 0 {
+				ids = append(ids, util.TextRange{Start: start, End: start + len(text)})
+				break
+			}
+		}
+	}
+	return r.redactWithIDs(redacted, ids)
+}
+
+// redactWithIDs は、s のうち、patterns に一致する部分と、ids の範囲を伏せる。
+//
+// ids は、patterns を当て終わってから伏せる。先に伏せると、ID を含む URL 全体に一致するパターンが効かなく
+// なる。逆に、ID の範囲を先に調べておかないと、クエリに一致するパターンのあとで署名付き URL と分からない。
+func (r *auditRedactor) redactWithIDs(s string, ids []util.TextRange) string {
 	for _, re := range r.patterns {
+		if len(ids) > 0 {
+			matches := re.FindAllStringIndex(s, -1)
+			for i := range ids {
+				ids[i] = rangeAfterRedaction(ids[i], matches)
+			}
+		}
 		s = re.ReplaceAllLiteralString(s, config.AuditRedactReplacement)
 	}
-	return s
+	return util.RedactRanges(s, ids)
+}
+
+// rangeAfterRedaction は、matches（重ならず、位置の順）をそれぞれ config.AuditRedactReplacement に
+// 置き換えたあとの、id の範囲を返す。端に掛かる一致は範囲から除き、丸ごと置き換わったものは空の範囲にする。
+func rangeAfterRedaction(id util.TextRange, matches [][]int) util.TextRange {
+	const size = len(config.AuditRedactReplacement)
+	start, end := id.Start, id.End
+	shift := 0 // 前にある一致の置き換えで、位置がずれた長さ
+	for _, match := range matches {
+		from, to := match[0], match[1]
+		if to <= id.Start {
+			start += size - (to - from)
+		} else if from <= id.Start {
+			start = from + shift + size
+		}
+		if to < id.End {
+			end += size - (to - from)
+		} else if from < id.End {
+			end = from + shift
+		}
+		shift += size - (to - from)
+	}
+	return util.TextRange{Start: start, End: max(start, end)}
 }
 
 // redactArguments は引数の JSON のうち、伏せるキー名の値と、patterns に一致する

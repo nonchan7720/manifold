@@ -87,6 +87,44 @@ func TestAuditRedactor_StoredFileID(t *testing.T) {
 	)
 }
 
+// 設定したパターンは、ID を伏せる前の値に当てる。先に ID を伏せると、URL 全体に一致するパターンが効かなく
+// なり、署名などが残る。
+func TestAuditRedactor_StoredFileID_KeepsPatternResults(t *testing.T) {
+	const (
+		uuid      = "01931b1e-7c4a-7000-8000-0123456789ab"
+		presigned = "https://b.example/files/" + uuid + ".pdf?X-Amz-Date=1&X-Amz-Signature=SIG"
+		download  = "https://gw.example/media/download/" + uuid + ".pdf"
+	)
+	for _, tt := range []struct {
+		name     string
+		patterns []string
+		in, want string
+	}{
+		{
+			"whole url", []string{`https://b\.example/files/[0-9a-f-]+\.pdf\?\S+`},
+			"see " + presigned + " now", "see [REDACTED] now",
+		},
+		{"uuid", []string{`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.pdf`}, download, "https://gw.example/media/download/[REDACTED]"},
+		{"query", []string{`\?.*`}, presigned, "https://b.example/files/REDACTED[REDACTED]"},
+		{"extension and query", []string{`\.pdf.*`}, presigned, "https://b.example/files/REDACTED[REDACTED]"},
+		{"host and part of the id", []string{`https://b\.example/files/0193`}, presigned, "[REDACTED]REDACTED?X-Amz-Date=1&X-Amz-Signature=SIG"},
+		{"inside the id", []string{`7000`}, download, "https://gw.example/media/download/REDACTED"},
+		{"before and after", []string{`example`, `SIG`}, presigned, "https://b.[REDACTED]/files/REDACTED?X-Amz-Date=1&X-Amz-Signature=[REDACTED]"},
+		{"consecutive patterns", []string{`01931b1e`, `\[REDACTED\]-7c4a-`}, download, "https://gw.example/media/download/[REDACTED]REDACTED"},
+		{"empty match", []string{`x*`}, "ab", "[REDACTED]a[REDACTED]b[REDACTED]"},
+		{
+			"several", []string{`b\.example`}, download + "," + presigned,
+			"https://gw.example/media/download/REDACTED,https://[REDACTED]/files/REDACTED?X-Amz-Date=1&X-Amz-Signature=SIG",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := newAuditRedactor(config.AuditRedactConfig{Patterns: tt.patterns})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, r.redactString(tt.in))
+		})
+	}
+}
+
 func TestAuditRedactor_InvalidPattern(t *testing.T) {
 	_, err := newAuditRedactor(config.AuditRedactConfig{Patterns: []string{"("}})
 	require.Error(t, err)
@@ -123,6 +161,48 @@ func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
 			require.Len(t, lines, 1)
 			require.Equal(t, tc.want, lines[0]["resource"])
 			require.Contains(t, lines[0]["error"], "cannot read")
+		})
+	}
+}
+
+// 保存したファイルの URL は、resources/read の URI としても渡される。クエリを伏せたあとでは署名付き URL と
+// 分からないので、伏せる前に見分ける。
+func TestAuditMiddleware_ResourceURI_OmitsStoredFileID(t *testing.T) {
+	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	for _, tc := range []struct {
+		name, uri string
+		patterns  []string
+		want      string
+	}{
+		{"pre-signed URL", "https://b.example/files/" + id + "?X-Amz-Date=1", nil, "https://b.example/files/REDACTED?REDACTED"},
+		{"download URL", "https://gw.example/media/download/" + id, nil, "https://gw.example/media/download/REDACTED"},
+		{
+			"pattern matching the ID", "https://b.example/files/" + id + "?X-Amz-Date=1",
+			[]string{`https://b\.example/files/[0-9a-f-]+\.pdf`}, "[REDACTED]?REDACTED",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := newAuditLoggerTo(&buf, config.AuthzHeaders{}, true)
+			redactor, err := newAuditRedactor(config.AuditRedactConfig{Patterns: tc.patterns})
+			require.NoError(t, err)
+			logger.redactor = redactor
+			read := newAuditMiddleware("petstore", "pets", logger)(
+				func(context.Context, string, mcp.Request) (mcp.Result, error) {
+					return nil, fmt.Errorf(
+						"cannot read %q: %s is gone",
+						tc.uri,
+						url.QueryEscape(tc.uri),
+					)
+				},
+			)
+			_, err = read(t.Context(), authzMethodResourcesRead,
+				&mcp.ReadResourceRequest{Params: &mcp.ReadResourceParams{URI: tc.uri}})
+			require.Error(t, err)
+			require.NotContains(t, buf.String(), id[:36])
+			lines := decodeAuditLines(t, &buf)
+			require.Len(t, lines, 1)
+			require.Equal(t, tc.want, lines[0]["resource"])
 		})
 	}
 }
