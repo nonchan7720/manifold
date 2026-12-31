@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/util"
 )
 
 // auditRedactor は監査ログに書く引数とエラーメッセージから秘密情報を伏せる
@@ -61,12 +64,61 @@ func (r *auditRedactor) sensitiveKey(k string) bool {
 	return false
 }
 
-// redactString は s のうち patterns に一致する部分を伏せる。
+// redactString は s のうち、patterns に一致する部分と、保存したファイルの ID（util.MediaIDs）を伏せる。
 func (r *auditRedactor) redactString(s string) string {
+	return r.redactWithIDs(s, util.MediaIDs(s))
+}
+
+// redactResourceURI は、resources/read の URI のうち、resourceURIForLog が伏せる部分と、patterns に
+// 一致する部分を伏せる。
+func (r *auditRedactor) redactResourceURI(uri string) string {
+	redacted := redactResourceURI(uri)
+	return r.redactWithIDs(redacted, util.MediaIDs(redacted, uri))
+}
+
+// redactWithIDs は、s のうち、patterns に一致する部分と、ids の範囲を伏せる。
+//
+// ids は、patterns を当て終わってから伏せる。先に伏せると、ID を含む URL 全体に一致するパターンが効かなく
+// なる。逆に、ID の範囲を先に調べておかないと、クエリに一致するパターンのあとで署名付き URL と分からない。
+func (r *auditRedactor) redactWithIDs(s string, ids []util.TextRange) string {
 	for _, re := range r.patterns {
+		if len(ids) > 0 {
+			ids = rangesAfterRedaction(ids, re.FindAllStringIndex(s, -1))
+		}
 		s = re.ReplaceAllLiteralString(s, config.AuditRedactReplacement)
 	}
-	return s
+	return util.RedactRanges(s, ids)
+}
+
+// rangesAfterRedaction は、matches（重ならず、位置の順）をそれぞれ config.AuditRedactReplacement に
+// 置き換えたあとの、ids（位置の順）の範囲を返す。端に掛かる一致は範囲から除き、丸ごと置き換わったものは
+// 空の範囲にする。
+func rangesAfterRedaction(ids []util.TextRange, matches [][]int) []util.TextRange {
+	const size = len(config.AuditRedactReplacement)
+	moved := make([]util.TextRange, len(ids))
+	// 先頭と末尾を別に、matches を 1 度ずつたどる。shift は、通り過ぎた一致の置き換えで位置がずれた長さ。
+	next, shift := 0, 0
+	for i, id := range ids {
+		for ; next < len(matches) && matches[next][1] <= id.Start; next++ {
+			shift += size - (matches[next][1] - matches[next][0])
+		}
+		moved[i].Start = id.Start + shift
+		if next < len(matches) && matches[next][0] <= id.Start {
+			moved[i].Start = matches[next][0] + shift + size
+		}
+	}
+	next, shift = 0, 0
+	for i, id := range ids {
+		for ; next < len(matches) && matches[next][1] < id.End; next++ {
+			shift += size - (matches[next][1] - matches[next][0])
+		}
+		end := id.End + shift
+		if next < len(matches) && matches[next][0] < id.End {
+			end = matches[next][0] + shift
+		}
+		moved[i].End = max(moved[i].Start, end)
+	}
+	return moved
 }
 
 // redactArguments は引数の JSON のうち、伏せるキー名の値と、patterns に一致する
@@ -81,6 +133,25 @@ func (r *auditRedactor) redactArguments(raw json.RawMessage) any {
 	return r.redact(v)
 }
 
+// redactMediaIDKeys は、m のキーに含まれるファイルの ID を伏せる。伏せたキーがほかのキーと同じになる
+// 場合は、項目が記録から消えないように番号を付ける。
+func redactMediaIDKeys(m map[string]any) {
+	numbers := map[string]int{}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		redacted := util.RedactMediaID(k)
+		if redacted == k {
+			continue
+		}
+		name := redacted
+		for _, taken := m[name]; taken; _, taken = m[name] {
+			numbers[redacted] = max(numbers[redacted], 1) + 1
+			name = fmt.Sprintf("%s (%d)", redacted, numbers[redacted])
+		}
+		m[name] = m[k]
+		delete(m, k)
+	}
+}
+
 func (r *auditRedactor) redact(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -91,6 +162,7 @@ func (r *auditRedactor) redact(v any) any {
 			}
 			t[k] = r.redact(child)
 		}
+		redactMediaIDKeys(t)
 		return t
 	case []any:
 		for i, child := range t {
