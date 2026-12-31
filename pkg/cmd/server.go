@@ -469,6 +469,7 @@ func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 		mcpsrv.WithReverseServerMiddleware(reverseServerMiddlewareFn(
 			globalConfig.MCPServer, policyMiddleware, auditLogger,
 		)),
+		mcpsrv.WithDeviceEventAudit(auditLogger),
 	)
 	reverseGateway.Init(ctx)
 	edgeWSHandler := httphandler.NewEdgeWSHandler(edgeCfg, pairingService, reverseGateway)

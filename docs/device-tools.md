@@ -1,0 +1,163 @@
+# Device tools (`provider: device`)
+
+[← Documentation](../README.md#documentation) · [日本語](device-tools_ja.md)
+
+Lets agents use, through Manifold, the tools of an app on a phone or a desktop. The app acts as an MCP server and opens an outbound WebSocket to Manifold. Connecting and pairing work as in the [WebMCP reverse gateway](design/webmcp-reverse-gateway.md); only the tool provider changes, from a browser tab to an app on a device. Differences between Android, iOS and desktop show up as differences in the tools the app declares. The protocol is the same.
+
+The first half of this page covers configuring Manifold; the second half is the protocol, for people writing an app. Manifold does not ship an app.
+
+```mermaid
+sequenceDiagram
+    participant Agent as AI agent
+    participant M as Manifold
+    participant App as Device app
+    App->>M: WSS connection + auth (edge token)
+    M-->>App: ready (deviceId, servers)
+    App->>M: device.up
+    M->>App: mcp: initialize / tools/list
+    App-->>M: mcp: tool list
+    Agent->>M: tools/call
+    M->>M: find the device by identityKey, check its state
+    M->>App: mcp: tools/call
+    App-->>M: mcp: CallToolResult
+    M-->>Agent: CallToolResult
+```
+
+## Configuration
+
+```yaml
+identities:
+  oauth:
+    source: jwt
+    issuer: https://idp.example.com
+    jwksURL: https://idp.example.com/.well-known/jwks.json
+
+mcpServers:
+  phone:
+    description: Device tools
+    transport: reverse
+    provider: device
+    identity: oauth
+    packs: [device, browser, files]
+    callTimeout: 60s
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `provider` | string | Who provides the tools: `webmcp` (default, a browser tab) or `device` (an app on a device). Only for `transport: reverse` |
+| `packs` | []string | Packs that may be exposed (letters, digits and `-`). Every pack is allowed when omitted; an empty list is an error. Only for `provider: device` |
+| `identity` | string | The `identities` profile that identifies the caller. Not needed with `gateway.edge.pairing.type: static` (see [User identification](design/webmcp-reverse-gateway.md#user-identification-identity-profiles)) |
+| `callTimeout` | duration | Limit for `tools/call` and `tools/list` (default `60s`) |
+
+`origin` is not accepted. [`tools`](tool-selection.md) filtering, [authorization](authorization.md), [guardrails](guardrails.md) and the [audit log](audit-log.md) work as on any other server.
+
+- A tool's **pack** is the part of its name `{pack}_{tool}` before the first `_` (`browser` for `browser_navigate`). When `packs` is set, tools of other packs, and tools whose names don't have this form, are neither listed nor callable.
+- **Each user has one device.** When another device connects, it takes over and the earlier connection is closed. With `pairing.type: static` everyone is the same user, so there is one device for the whole gateway.
+- One device serves every server with `provider: device`. Give the servers different `packs` to expose the same device's tools separately.
+- Connections live in the process's memory, so run a [single replica](kubernetes.md), as for WebMCP.
+
+## Pairing
+
+1. The agent calls the server's `create_pairing_code` and shows the 8-digit code to the user.
+2. The user enters the code in the app.
+3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`.
+
+To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token.
+
+To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` within a minute, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
+
+## Errors
+
+In these cases the agent gets a tool error (`isError: true`) whose text it can pass on to the user. The text is in Japanese, like the WebMCP gateway's.
+
+| Situation | Meaning of the text |
+| --------- | ------------------- |
+| Not paired, or not connected | The device is not connected. Open the app and pair it |
+| A pack that needs the foreground was called in the background | The app is not in the foreground. Open it |
+| A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
+
+When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the app sends `device.down`, or after a revocation, only `create_pairing_code` is left.
+
+## Protocol for apps
+
+Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries `"v": 1`. Do not send an `Origin` header: connections and `/edge/pair` requests with a web page's `Origin` (`http` / `https`) are refused with `403`. Some WebSocket libraries add one on their own.
+
+| Frame | Direction | Contents |
+| ----- | --------- | -------- |
+| `auth` | app → Manifold | The first frame, within 5 seconds. `token` is the edge token |
+| `ready` | Manifold → app | Authenticated. `heartbeatSec`, `deviceId`, `servers` (`name` and `packs`; no `packs` means every pack is allowed). `origins` is for the extension; ignore it |
+| `device.up` | app → Manifold | Starts the device session (below) |
+| `device.down` | app → Manifold | Ends the device session. `appSession` |
+| `device.state` | app → Manifold | A state change. `appSession`, `state`; only the changed fields are needed |
+| `mcp` | both | `appSession`, `payload` (unmodified MCP JSON-RPC) |
+| `ping` / `pong` | both | The app sends `ping` every `heartbeatSec`. Manifold closes the connection after 40 seconds without any frame |
+| `error` | Manifold → app | `message` holds the reason. The connection stays open |
+
+### `device.up`
+
+```jsonc
+{
+  "v": 1,
+  "type": "device.up",
+  "deviceId": "dev_...",          // from pairing or ready
+  "appSession": "9f2c...",        // a new UUID per connection (up to 256 bytes)
+  "device": {"platform": "android", "model": "SC-54G", "osVersion": "16", "appVersion": "0.1.0"},
+  "packs": [
+    {"name": "device", "enabled": true},
+    {"name": "browser", "enabled": true, "requires": ["foreground", "screenOn"]},
+    {"name": "files", "enabled": false, "reason": "permission_denied"}
+  ],
+  "state": {"foreground": true, "screenOn": true, "charging": false, "network": "cellular"}
+}
+```
+
+- A `deviceId` that is not the edge token's gets an `error`.
+- `packs` and `device` are for display and diagnostics (they are logged), not for deciding what is exposed. The exception is `packs[].requires`, the state the pack's tools need: Manifold checks it against `state` and refuses a call that doesn't meet it without sending it to the app. The values are `foreground` and `screenOn`; unknown ones are ignored.
+- Of `state`, Manifold only uses `foreground` and `screenOn` (booleans). A field that was never sent refuses nothing. Add other fields freely.
+- A connection carries one device session. To change `appSession`, send `device.down` first.
+
+### When the connection closes
+
+| Code | Reason | What the app does |
+| ---- | ------ | ----------------- |
+| `4401` | The edge token is invalid or was revoked | Do not reconnect; ask the user to pair again |
+| `4409` | Replaced by another device of the same user | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
+| Others | Network loss, Manifold restarting, ... | Reconnect with exponential backoff (1 s → 30 s, with jitter) and send `device.up` with a new `appSession` |
+
+Calls in progress fail when the connection is lost.
+
+### The app's MCP server
+
+- Answer `initialize` and declare `tools` with `listChanged: true`.
+- `tools/list` returns, in one page, only the tools that can be called right now. Leave out those that can't be, for lack of a permission or because their pack is disabled. Send `notifications/tools/list_changed` when the list changes.
+- Name tools `{pack}_{tool}`, and set `readOnlyHint` and `destructiveHint` correctly. Manifold passes them to the agent as they are.
+- Report failures as a result with `isError: true`, not as a JSON-RPC error. That includes the user declining a confirmation dialog and a missing permission; word it so the agent can decide what to do next.
+- Keep an internal timeout shorter than `callTimeout` and return an error result yourself. Stop, if possible, on `notifications/cancelled`.
+- A frame can be up to 16 MiB. A larger one closes the whole connection, so scale images down. Binary data in results is not moved to [`storage`](files.md) and replaced with a resource link.
+- `notifications/progress` is not relayed to the agent.
+
+### Events
+
+The app can report what happens on the device as a notification in an `mcp` frame.
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/device/event",
+  "params": {
+    "type": "notification.received",
+    "at": "2027-01-01T00:51:00+09:00",
+    "data": {}
+  }
+}
+```
+
+Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. Events are not resent across reconnections.
+
+### Keeping the app safe
+
+- Protect the edge token with the OS's secure storage (Android Keystore, iOS Keychain, ...).
+- Disable every pack by default, and list in `tools/list` only those the user enabled. With Manifold's `packs` and authorization, that makes three gates.
+- Ask for confirmation by default before running destructive tools and tools that send data out.
+- Always show that an agent is operating the device, with a one-tap kill switch. To stop, send `device.down`.
+- Keep a record of operations on the device too.

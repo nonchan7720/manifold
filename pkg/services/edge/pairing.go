@@ -3,6 +3,8 @@ package edge
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +65,20 @@ func revokedTokenKey(token string) string { return store.SecretKey(revokedTokenK
 
 // legacyEdgeTokenKey は 1.32.x 以前の edge token のキー（値そのものを含む）。
 func legacyEdgeTokenKey(token string) string { return edgeTokenKeyPrefix + token }
+
+// deviceIDPrefix は DeviceID のハッシュに混ぜる用途名。ストアのキーや監査ログの指紋と、同じ
+// token から同じ値が出ないようにする。
+const deviceIDPrefix = "edge:device_id:"
+
+// DeviceID は、edge token に対応するデバイスの識別子を返す。
+//
+// token はペアリングごとに 1 つ発行するので、token から計算すれば、保存するデータを増やさずに
+// 済む（導入前に発行した token にも、旧バージョンのレプリカが発行した token にも同じ値が付く）。
+// token は 122 ビットの乱数なので、ハッシュから元には戻せない。
+func DeviceID(token string) string {
+	sum := sha256.Sum256([]byte(deviceIDPrefix + token))
+	return "dev_" + hex.EncodeToString(sum[:16])
+}
 
 type pairingCodeData struct {
 	IdentityKey string `json:"identityKey"`

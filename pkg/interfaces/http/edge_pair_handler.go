@@ -74,7 +74,8 @@ func (h *EdgePairHandler) resolveIP(r *http.Request) string {
 }
 
 // Pair handles POST /edge/pair {"code": "12345678", "token": "<existing edge
-// token, optional>"} -> {"token": "..."}.
+// token, optional>"} -> {"token": "...", "deviceId": "..."}. deviceId is what a
+// device app sends back in device.up; the browser extension ignores it.
 func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 	ctx := trace.StartSpan(r.Context(), "httphandler/EdgePairHandler/Pair")
 	var err error
@@ -127,7 +128,9 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"token": token, "deviceId": edgeservices.DeviceID(token),
+	})
 }
 
 // Unpair は POST /edge/unpair {"token": "<edge token>"} を処理し、token を失効させる。

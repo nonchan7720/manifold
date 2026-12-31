@@ -26,6 +26,10 @@ type EdgeTransport struct {
 	AppSession string
 	Sender     EdgeFrameSender
 	Incoming   <-chan json.RawMessage
+	// Intercept は、届いた通知を SDK に渡す前に受け取る。true を返した通知は SDK に渡さない。
+	// SDK は知らないメソッドの通知を黙って捨てるため、MCP の仕様に無い通知はここで扱う。
+	// 読み取りのゴルーチンで動くので、panic させないこと。nil なら何もしない。
+	Intercept func(*jsonrpc.Request) bool
 }
 
 // Connect implements [mcp.Transport].
@@ -42,17 +46,31 @@ type edgeConnection struct {
 func (c *edgeConnection) SessionID() string { return c.transport.AppSession }
 
 func (c *edgeConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.closed:
-		return nil, io.EOF
-	case raw, ok := <-c.transport.Incoming:
-		if !ok {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.closed:
 			return nil, io.EOF
+		case raw, ok := <-c.transport.Incoming:
+			if !ok {
+				return nil, io.EOF
+			}
+			msg, err := jsonrpc.DecodeMessage(raw)
+			if err == nil && c.intercepted(msg) {
+				continue
+			}
+			return msg, err
 		}
-		return jsonrpc.DecodeMessage(raw)
 	}
+}
+
+func (c *edgeConnection) intercepted(msg jsonrpc.Message) bool {
+	if c.transport.Intercept == nil {
+		return false
+	}
+	req, ok := msg.(*jsonrpc.Request)
+	return ok && !req.IsCall() && c.transport.Intercept(req)
 }
 
 func (c *edgeConnection) Write(ctx context.Context, msg jsonrpc.Message) error {

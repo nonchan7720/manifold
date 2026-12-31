@@ -68,7 +68,7 @@ func RegisterSessionTools(
 					errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 					result := &mcp.CallToolResult{}
 					result.SetError(fmt.Errorf(
-						"the app tab did not respond within %s (callTimeout)", callTimeout,
+						"the app did not respond within %s (callTimeout)", callTimeout,
 					))
 					return result, nil
 				}
@@ -80,7 +80,7 @@ func RegisterSessionTools(
 			if t != nil {
 				name = t.Name
 			}
-			slog.WarnContext(ctx, "skipping tab tool with an invalid definition",
+			slog.WarnContext(ctx, "skipping app tool with an invalid definition",
 				slog.String("tool", name), slog.String("error", err.Error()))
 		}
 	}

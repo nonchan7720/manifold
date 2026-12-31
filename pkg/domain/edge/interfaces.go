@@ -16,6 +16,11 @@ type IdentityKey string
 // StaticIdentityKey is the identityKey used by pairing+static deployments.
 const StaticIdentityKey IdentityKey = "static"
 
+// DeviceOrigin is the Binding.Origin of a device app. A device has no web
+// origin, and one identityKey has at most one device, so a fixed value that no
+// web origin can equal stands in for it.
+const DeviceOrigin = "device"
+
 // Binding is one (IdentityKey, Origin) pair's currently live app connection.
 // AppSession changes every time the tab reconnects or reloads; ConnID
 // identifies the owning edge WebSocket connection, so a disconnect can drop

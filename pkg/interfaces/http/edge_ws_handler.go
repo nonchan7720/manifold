@@ -52,11 +52,19 @@ const (
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
+	// closeStatusReplaced は、同じ利用者の別のデバイスに置き換えられた接続を閉じるコード。
+	// 4401 と違い edge token は有効なまま。受け取ったアプリが自動で再接続すると、2 台が互いを
+	// 切り合い続けるので、ほかの切断と見分けられるようにする。
+	closeStatusReplaced websocket.StatusCode = 4409
+	// edgeDeviceSerialKey は、device.up を順に処理するための lastAppUp のキー。タブのキー
+	// （bindingChanKey）は必ず "|" を含むので重ならない。
+	edgeDeviceSerialKey = "device"
 )
 
 // EdgeWSHandler serves GET /edge/ws: the browser extension's outbound
 // WebSocket connection for the WebMCP reverse-connection gateway (see
-// docs/design/webmcp-reverse-gateway_ja.md).
+// docs/design/webmcp-reverse-gateway_ja.md), and that of a device app
+// (provider: device, see docs/device-tools_ja.md).
 type EdgeWSHandler struct {
 	edgeCfg config.EdgeConfig
 	pairing *edgeservices.PairingService
@@ -112,16 +120,23 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
-	err = writeEdgeFrame(ctx, conn, mcpsrv.EdgeEnvelope{
+	// 相手が拡張かデバイスのアプリかは、この時点では分からないので両方の項目を送る。
+	deviceID := edgeservices.DeviceID(token)
+	ready := mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
 		Origins:      h.gateway.Origins(),
-	})
+	}
+	if servers := h.gateway.DeviceServers(); len(servers) > 0 {
+		ready.DeviceID, ready.Servers = deviceID, servers
+	}
+	err = writeEdgeFrame(ctx, conn, ready)
 	if err != nil {
 		return
 	}
 
 	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
+	session.deviceID = deviceID
 	session.reauthenticate = func(ctx context.Context) error {
 		_, err := h.pairing.Authenticate(ctx, token)
 		return err
@@ -180,7 +195,9 @@ func isEdgeTokenRejected(err error) bool {
 // identityKey, so the same tab becomes reachable from each of them (see
 // "ペアリングのプロファイル対応" in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 type edgeConnSession struct {
-	connID       string
+	connID string
+	// deviceID は、この接続の edge token に対応するデバイスの識別子。
+	deviceID     string
 	conn         *websocket.Conn
 	identityKeys []domainedge.IdentityKey
 	gateway      *mcpsrv.ReverseGateway
@@ -201,6 +218,8 @@ type edgeConnSession struct {
 	// closing は、閉じたあとも未読の payload が残っているチャネル。セッションが読み終わる
 	// まではメモリに残るので、edgeMaxBufferedBytes に数える。
 	closing []*edgeTabChannel
+	// closed は closeAllChannels のあと true。以後の app.up / device.up は受け付けない。
+	closed bool
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -211,6 +230,8 @@ type edgeTabChannel struct {
 	sizes []int
 	// ready は、このチャネルを作った app.up の処理が終わると閉じる。
 	ready chan struct{}
+	// device は、デバイスのチャネルのときだけ持つ。
+	device *mcpsrv.EdgeDevice
 }
 
 // send は payload をチャネルへ入れる。満杯なら false を返す。
@@ -288,7 +309,12 @@ func (s *edgeConnSession) run(ctx context.Context) {
 		}
 		if s.revoked(ctx) {
 			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
+			device := s.liveDevice()
 			s.closeAllChannels()
+			if device != nil {
+				// 失効したデバイスは戻ってこないので、公開していたツールの一覧も消す。
+				s.gateway.HandleDeviceDown(context.WithoutCancel(ctx), s.identityKeys, device)
+			}
 			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
 			break
 		}
@@ -309,10 +335,30 @@ func (s *edgeConnSession) run(ctx context.Context) {
 func (s *edgeConnSession) closeAllChannels() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	for key, tab := range s.channels {
 		close(tab.ch)
 		delete(s.channels, key)
 	}
+}
+
+// liveDevice は、この接続で動いているデバイスセッションを返す。無ければ nil。
+func (s *edgeConnSession) liveDevice() *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tab := range s.channels {
+		if tab.device != nil {
+			return tab.device
+		}
+	}
+	return nil
+}
+
+// closeReplaced は、別のデバイスに置き換えられた接続を閉じる。別の接続のゴルーチンから
+// 呼ばれる。Close は相手の応答を待つので、先にチャネルを閉じて実行中の呼び出しを止める。
+func (s *edgeConnSession) closeReplaced() {
+	s.closeAllChannels()
+	_ = s.conn.Close(closeStatusReplaced, "replaced by another device")
 }
 
 // reply は、拡張へフレームを返す。書けなければ接続が閉じ、読み取りループが終わる。
@@ -360,6 +406,12 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 		s.handleAppUp(ctx, frame)
 	case mcpsrv.EdgeFrameAppDown:
 		s.handleAppDown(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceUp:
+		s.handleDeviceUp(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceDown:
+		s.handleDeviceDown(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceState:
+		s.handleDeviceState(ctx, frame)
 	case mcpsrv.EdgeFrameMCP:
 		s.routeMCPFrame(frame)
 	case mcpsrv.EdgeFramePing:
@@ -400,11 +452,32 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
 	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
+	s.startUp(ctx, frame, key, nil)
+}
+
+// startUp は、app.up（device が nil）か device.up のチャネルを登録し、接続を非同期に始める。
+func (s *edgeConnSession) startUp(
+	ctx context.Context,
+	frame mcpsrv.EdgeEnvelope,
+	key string,
+	device *mcpsrv.EdgeDevice,
+) {
 	tab := &edgeTabChannel{
-		ch:    make(chan json.RawMessage, edgeIncomingBuffer),
-		ready: make(chan struct{}),
+		ch:     make(chan json.RawMessage, edgeIncomingBuffer),
+		ready:  make(chan struct{}),
+		device: device,
+	}
+	// 同じ serialKey の処理は 1 つずつ進める。タブは appSession ごとに独立しているが、
+	// デバイスはどの appSession も同じバインドを取り合うので、まとめて順に処理する。
+	serialKey := key
+	if device != nil {
+		serialKey = edgeDeviceSerialKey
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	// A second app.up for the same (origin, appSession) replaces the
 	// binding; close the entry it displaces so its HandleAppUp goroutine
 	// doesn't leak (see routeMCPFrame/closeAllChannels for the rest of this
@@ -416,6 +489,8 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		rejected = "too many tabs on this connection"
 	case s.pendingAppUps >= edgeMaxPendingAppUps:
 		rejected = "too many app.up frames in progress on this connection"
+	case device != nil && !replaced && s.hasDeviceLocked():
+		rejected = "another device session is up on this connection; send device.down first"
 	}
 	if rejected != "" {
 		s.mu.Unlock()
@@ -427,11 +502,11 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
-	previousReady := s.lastAppUp[key]
+	previousReady := s.lastAppUp[serialKey]
 	if s.lastAppUp == nil {
 		s.lastAppUp = map[string]chan struct{}{}
 	}
-	s.lastAppUp[key] = tab.ready
+	s.lastAppUp[serialKey] = tab.ready
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
@@ -441,8 +516,8 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 			close(tab.ready)
 			s.mu.Lock()
 			s.pendingAppUps--
-			if s.lastAppUp[key] == tab.ready {
-				delete(s.lastAppUp, key)
+			if s.lastAppUp[serialKey] == tab.ready {
+				delete(s.lastAppUp, serialKey)
 			}
 			s.mu.Unlock()
 		}()
@@ -453,6 +528,75 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		}
 		s.bringAppUp(ctx, frame, key, tab)
 	}()
+}
+
+// hasDeviceLocked は、この接続でデバイスセッションが動いているかを返す。s.mu を持って呼ぶこと。
+func (s *edgeConnSession) hasDeviceLocked() bool {
+	for _, tab := range s.channels {
+		if tab.device != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// handleDeviceUp は device.up を処理する。サーバーとパックの申告は信用せず、公開するものは
+// 設定と tools/list の実物から決める（mcpsrv.ReverseGateway.HandleDeviceUp）。
+func (s *edgeConnSession) handleDeviceUp(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	reject := func(message string) {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: message})
+	}
+	switch {
+	case len(s.gateway.DeviceServers()) == 0:
+		reject("no server with provider: device is configured")
+		return
+	case frame.DeviceID != s.deviceID:
+		reject("deviceId does not match the paired device")
+		return
+	case frame.AppSession == "":
+		reject("appSession is required")
+		return
+	case len(frame.AppSession) > edgeMaxAppSessionLen:
+		reject("appSession is too long")
+		return
+	}
+	device, err := mcpsrv.NewEdgeDevice(ctx, frame, s.connID, s.closeReplaced)
+	if err != nil {
+		reject("device.up failed: " + err.Error())
+		return
+	}
+	// handleAppUp と同じく、処理の間に持ち続けるものは使うフィールドだけにする。
+	frame = mcpsrv.EdgeEnvelope{Type: frame.Type, AppSession: frame.AppSession}
+	s.startUp(ctx, frame, bindingChanKey("", frame.AppSession), device)
+}
+
+func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	key := bindingChanKey("", frame.AppSession)
+	s.mu.Lock()
+	tab, ok := s.channels[key]
+	ok = ok && tab.device != nil
+	if ok {
+		delete(s.channels, key)
+		s.closeTabLocked(tab)
+	}
+	s.mu.Unlock()
+	if ok {
+		s.gateway.HandleDeviceDown(ctx, s.identityKeys, tab.device)
+	}
+}
+
+func (s *edgeConnSession) handleDeviceState(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	s.mu.Lock()
+	tab, ok := s.channels[bindingChanKey("", frame.AppSession)]
+	s.mu.Unlock()
+	if !ok || tab.device == nil {
+		return // mcp フレームと同じく、対応する device.up の無いものは無視する
+	}
+	if err := tab.device.UpdateState(frame.State); err != nil {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameError, Message: "device.state failed: " + err.Error(),
+		})
+	}
 }
 
 // isCurrent は、tab がまだ key のチャネルかを返す。置き換え、app.down、切断のあとは false。
@@ -475,19 +619,23 @@ func (s *edgeConnSession) bringAppUp(
 		s.discardTab(key, tab)
 		return
 	}
-	err := s.runAppUp(ctx, frame, tab.ch)
+	err := s.runAppUp(ctx, frame, tab)
 	current := s.isCurrent(key, tab)
 	if err == nil && current {
 		return
 	}
-	s.gateway.HandleAppDown(
-		context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
-	)
+	if tab.device != nil {
+		s.gateway.HandleDeviceDown(context.WithoutCancel(ctx), s.identityKeys, tab.device)
+	} else {
+		s.gateway.HandleAppDown(
+			context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
+		)
+	}
 	s.discardTab(key, tab)
 	if err == nil || !current {
 		return
 	}
-	slog.ErrorContext(ctx, "edge app.up failed",
+	slog.ErrorContext(ctx, "edge "+string(frame.Type)+" failed",
 		slog.String("origin", frame.Origin), slog.Any("error", err))
 	s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: err.Error()})
 }
@@ -499,16 +647,19 @@ func (s *edgeConnSession) bringAppUp(
 func (s *edgeConnSession) runAppUp(
 	ctx context.Context,
 	frame mcpsrv.EdgeEnvelope,
-	incoming <-chan json.RawMessage,
+	tab *edgeTabChannel,
 ) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "edge app.up panicked",
+			slog.ErrorContext(ctx, "edge "+string(frame.Type)+" panicked",
 				slog.String("origin", frame.Origin), slog.Any("panic", r),
 				slog.String("stack", string(debug.Stack())))
-			err = errors.New("app.up failed: internal error")
+			err = errors.New(string(frame.Type) + " failed: internal error")
 		}
 	}()
+	if tab.device != nil {
+		return s.gateway.HandleDeviceUp(ctx, s.identityKeys, tab.device, s.sender, tab.ch)
+	}
 	return s.gateway.HandleAppUp(
 		ctx,
 		s.identityKeys,
@@ -516,7 +667,7 @@ func (s *edgeConnSession) runAppUp(
 		frame.AppSession,
 		s.connID,
 		s.sender,
-		incoming,
+		tab.ch,
 	)
 }
 

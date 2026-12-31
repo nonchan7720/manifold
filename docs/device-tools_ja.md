@@ -1,0 +1,163 @@
+# デバイスツール（`provider: device`）
+
+[← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](device-tools.md)
+
+スマートフォンやデスクトップのアプリが持つツールを、Manifold 経由でエージェントから使えるようにします。アプリは MCP サーバーとして振る舞い、Manifold へ外向きの WebSocket を張ります。接続とペアリングの仕組みは [WebMCP reverse gateway](design/webmcp-reverse-gateway_ja.md) と共通で、ツールの提供者がブラウザのタブからデバイス上のアプリに変わるだけです。Android・iOS・デスクトップの違いは、アプリが宣言するツールの違いとして現れます。プロトコルは同じです。
+
+このページの前半は Manifold の設定、後半はアプリを作る人向けのプロトコルです。Manifold はアプリ自体を提供しません。
+
+```mermaid
+sequenceDiagram
+    participant Agent as AI エージェント
+    participant M as Manifold
+    participant App as デバイスのアプリ
+    App->>M: WSS 接続 + auth（edge token）
+    M-->>App: ready（deviceId、servers）
+    App->>M: device.up
+    M->>App: mcp: initialize / tools/list
+    App-->>M: mcp: ツール一覧
+    Agent->>M: tools/call
+    M->>M: identityKey からデバイスを引き、状態を確かめる
+    M->>App: mcp: tools/call
+    App-->>M: mcp: CallToolResult
+    M-->>Agent: CallToolResult
+```
+
+## 設定
+
+```yaml
+identities:
+  oauth:
+    source: jwt
+    issuer: https://idp.example.com
+    jwksURL: https://idp.example.com/.well-known/jwks.json
+
+mcpServers:
+  phone:
+    description: Device tools
+    transport: reverse
+    provider: device
+    identity: oauth
+    packs: [device, browser, files]
+    callTimeout: 60s
+```
+
+| フィールド | 型 | 説明 |
+| ---------- | -- | ---- |
+| `provider` | string | ツールの提供者。`webmcp`（既定。ブラウザのタブ）か `device`（デバイス上のアプリ）。`transport: reverse` でだけ使える |
+| `packs` | []string | 公開を許可するパック（英数字と `-`）。省略するとすべて許可する。空の一覧はエラー。`provider: device` でだけ使える |
+| `identity` | string | 呼び出し元を識別する `identities` のプロファイル。`gateway.edge.pairing.type: static` では不要（[ユーザー識別](design/webmcp-reverse-gateway_ja.md#ユーザー識別identity-プロファイル)を参照） |
+| `callTimeout` | duration | `tools/call` と `tools/list` の上限（既定 `60s`） |
+
+`origin` は指定できません。[`tools`](tool-selection_ja.md) の絞り込み、[認可](authorization_ja.md)、[ガードレール](guardrails_ja.md)、[監査ログ](audit-log_ja.md)は、ほかのサーバーと同じように使えます。
+
+- **パック**は、ツール名 `{pack}_{tool}` の最初の `_` より前の部分です（`browser_navigate` なら `browser`）。`packs` を設定すると、許可したパックに属さないツールと、この形でない名前のツールは、一覧に出ず呼べません。
+- **1 人の利用者につきデバイスは 1 台**です。別のデバイスがつながると、後からつながったほうを使い、前の接続を切ります。`pairing.type: static` では全員が同じ利用者になるので、ゲートウェイ全体で 1 台です。
+- 1 台のデバイスが、`provider: device` のすべてのサーバーを担当します。サーバーごとに `packs` を変えれば、同じデバイスのツールを分けて公開できます。
+- 接続はプロセスのメモリにあるので、WebMCP と同じく[単一レプリカ](kubernetes_ja.md)で動かしてください。
+
+## ペアリング
+
+1. エージェントが、そのサーバーの `create_pairing_code` を呼び、8 桁のコードを利用者に見せます。
+2. 利用者がコードをアプリに入力します。
+3. アプリが `POST /edge/pair` に `{"code": "12345678"}` を送り、`{"token": "<edge token>", "deviceId": "dev_..."}` を受け取ります。
+
+別の `identity` プロファイルのサーバーを足すときは、`{"code": "...", "token": "<今の edge token>"}` を送ると、同じ token に追加されます。
+
+デバイスを失効させるには、アプリが `POST /edge/unpair` に `{"token": "<edge token>"}` を送ります。接続中のデバイスは 1 分以内に `4401` で切れ、公開していたツールも一覧から消えます。edge token はペアリングごとに別なので、ほかのデバイスやブラウザ拡張には影響しません。
+
+## エラー
+
+次の場合は、エージェントがそのまま利用者に案内できる文面を、ツールエラー（`isError: true`）で返します。
+
+| 状況 | 文面 |
+| ---- | ---- |
+| 未ペアリング、または未接続 | デバイスが接続されていません。アプリを開いてペアリングしてください |
+| 前景が要るパックを、背景で呼んだ | アプリが前景にありません。画面を開いてください |
+| 画面の点灯が要るパックを、消灯中に呼んだ | 端末の画面が消えています。画面を点けてください |
+
+接続が切れただけのときは、再接続で戻るので、エージェントから見えるツールの一覧は残します。アプリが `device.down` を送ったときと、失効したときは、`create_pairing_code` だけになります。
+
+## アプリ向けのプロトコル
+
+`GET /edge/ws` へ WebSocket でつなぎます。フレームはすべて JSON のテキストで、`"v": 1` を含めます。`Origin` ヘッダーは付けないでください。Web ページの `Origin`（`http` / `https`）が付いた接続と `/edge/pair` は、`403` で拒否します。WebSocket のライブラリが自動で付けることがあります。
+
+| フレーム | 方向 | 内容 |
+| -------- | ---- | ---- |
+| `auth` | アプリ → Manifold | 最初のフレーム。`token` に edge token。5 秒以内に送る |
+| `ready` | Manifold → アプリ | 認証成功。`heartbeatSec`、`deviceId`、`servers`（`name` と `packs`。`packs` が無ければすべて許可）。`origins` は拡張用なので無視する |
+| `device.up` | アプリ → Manifold | デバイスセッションの開始（下記） |
+| `device.down` | アプリ → Manifold | デバイスセッションの終了。`appSession` |
+| `device.state` | アプリ → Manifold | 状態の変化。`appSession`、`state`。変わった項目だけでよい |
+| `mcp` | 双方向 | `appSession`、`payload`（加工しない MCP の JSON-RPC） |
+| `ping` / `pong` | 双方向 | アプリが `heartbeatSec` ごとに `ping` を送る。Manifold は、40 秒間何も届かないと接続を切る |
+| `error` | Manifold → アプリ | `message` に理由。接続は続く |
+
+### `device.up`
+
+```jsonc
+{
+  "v": 1,
+  "type": "device.up",
+  "deviceId": "dev_...",          // ペアリングか ready で受け取った値
+  "appSession": "9f2c...",        // 接続のたびに新しく作る UUID（256 バイトまで）
+  "device": {"platform": "android", "model": "SC-54G", "osVersion": "16", "appVersion": "0.1.0"},
+  "packs": [
+    {"name": "device", "enabled": true},
+    {"name": "browser", "enabled": true, "requires": ["foreground", "screenOn"]},
+    {"name": "files", "enabled": false, "reason": "permission_denied"}
+  ],
+  "state": {"foreground": true, "screenOn": true, "charging": false, "network": "cellular"}
+}
+```
+
+- `deviceId` が edge token のものと違うと、`error` を返します。
+- `packs` と `device` は表示・診断用で、公開するかどうかには使いません（ログに出ます）。例外は `packs[].requires` です。そのパックのツールを呼ぶのに要る状態を書くと、Manifold は `state` を見て、満たしていない呼び出しをアプリに送らずに断ります。使える値は `foreground` と `screenOn` で、知らない値は無視します。
+- `state` のうち Manifold が使うのは `foreground` と `screenOn`（真偽値）だけです。送られていない項目では断りません。ほかの項目は自由に足せます。
+- 1 つの接続で動かせるデバイスセッションは 1 つです。`appSession` を変えるときは、先に `device.down` を送ってください。
+
+### 接続が閉じたとき
+
+| コード | 理由 | アプリの動作 |
+| ------ | ---- | ------------ |
+| `4401` | edge token が無効か、失効した | 再接続しない。ペアリングし直すよう案内する |
+| `4409` | 同じ利用者の別のデバイスに置き換えられた | **自動では再接続しない**（2 台が互いを切り合い続ける）。利用者が操作したら、つなぎ直す |
+| それ以外 | 回線の切断、Manifold の再起動など | 指数バックオフ（1 秒 → 30 秒、ジッタ付き）で再接続し、新しい `appSession` で `device.up` を送る |
+
+接続が切れると、実行中の呼び出しはエラーになります。
+
+### アプリの MCP サーバー
+
+- `initialize` に応答し、`tools`（`listChanged: true`）を宣言します。
+- `tools/list` は、その時点で実際に呼べるツールだけを、1 ページで返します。権限が無い、パックが無効といった理由で呼べないツールは載せません。一覧が変わったら `notifications/tools/list_changed` を送ります。
+- ツール名は `{pack}_{tool}` にします。`readOnlyHint` と `destructiveHint` を正しく付けてください。Manifold はそのままエージェントに渡します。
+- 失敗は、JSON-RPC のエラーではなく `isError: true` の結果で返します。利用者が確認ダイアログで却下したときや、権限が無いときも同じで、エージェントが次の行動を決められる文面にします。
+- `callTimeout` より短い内部タイムアウトを持ち、自分でエラーの結果を返します。`notifications/cancelled` を受けたら、できるだけ中断します。
+- 1 フレームの上限は 16 MiB です。超えると接続ごと切れるので、画像などは縮小してください。結果の中のバイナリを [`storage`](files_ja.md) へ保存して、リソースリンクに置き換える処理はありません。
+- `notifications/progress` は、エージェントへ中継しません。
+
+### イベント
+
+端末で起きたことは、`mcp` フレームの通知で送れます。
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/device/event",
+  "params": {
+    "type": "notification.received",
+    "at": "2027-01-01T00:51:00+09:00",
+    "data": {}
+  }
+}
+```
+
+Manifold は、イベントを[監査ログ](audit-log_ja.md)に記録します。エージェントへは中継しません。`audit.enabled` が `false` なら捨てます。再接続をまたいだ再送はしません。
+
+### アプリの安全性
+
+- edge token は、OS のセキュアストレージ（Android Keystore、iOS Keychain など）で保護します。
+- パックは既定ですべて無効にし、利用者が有効にしたものだけを `tools/list` に載せます。Manifold の `packs`、認可と合わせて三重の関門になります。
+- 破壊的なツールと、外部へ送信するツールは、既定で確認ダイアログを出します。
+- 「エージェントが操作中」であることを常に表示し、ワンタップで止められるキルスイッチを置きます。止めるときは `device.down` を送ります。
+- 操作の記録を端末にも残します。

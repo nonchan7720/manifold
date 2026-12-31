@@ -131,6 +131,7 @@ The details live under [`docs/`](docs/), one page per topic.
 | [MCP backends](docs/mcp-backends.md) | Proxying `http` / `stdio` MCP servers, prompts, MCP Apps |
 | [A2A agents](docs/a2a-agents.md) | Exposing Agent Card skills as tools, attaching agents to a service |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway.md) | Calling WebMCP tools that live in a browser tab (design document; see also the [browser extension](tools/extension/README.md)) |
+| [Device tools](docs/device-tools.md) | Calling the tools of an app on a phone or desktop (`provider: device`), and the protocol for writing such an app |
 | **Tools** | |
 | [Choosing which tools to expose](docs/tool-selection.md) | `tools.include` / `exclude` / `overrides` |
 | [Filtering tool results](docs/result-filter.md) | Letting the agent select result fields with JMESPath (`tools.resultFilter`) |

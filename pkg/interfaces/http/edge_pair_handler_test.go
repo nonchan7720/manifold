@@ -131,10 +131,12 @@ func TestEdgePairHandler_Pair_WithExistingToken_AppendsBinding(t *testing.T) {
 	handler.Pair(secondRec, secondReq)
 	require.Equal(t, http.StatusOK, secondRec.Code)
 	var secondResp struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		DeviceID string `json:"deviceId"`
 	}
 	require.NoError(t, json.NewDecoder(secondRec.Body).Decode(&secondResp))
 	require.Equal(t, firstResp.Token, secondResp.Token, "appending must return the same edge token")
+	require.Equal(t, edgeservices.DeviceID(firstResp.Token), secondResp.DeviceID)
 
 	keys, err := pairing.Authenticate(t.Context(), firstResp.Token)
 	require.NoError(t, err)

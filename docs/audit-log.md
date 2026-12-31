@@ -2,7 +2,7 @@
 
 [← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
 
-Every `tools/call` and `resources/read` writes one JSON line, separate from the application log.
+Every `tools/call`, `resources/read` and [device event](device-tools.md#events) writes one JSON line, separate from the application log.
 
 ```yaml
 audit:
@@ -21,6 +21,7 @@ A record looks like this:
 - `outcome` is `success`, `tool_error` (the tool returned an error result), `denied` (refused by authz) or `error` (unknown tool, backend failure, ...). `error` holds the message for the last two.
 - `user` / `groups` come from the `authz.headers.userID` / `userGroups` headers when present (even with authz disabled). `token` is the first 12 hex characters of the SHA-256 of the caller's bearer token — enough to correlate calls, without recording the token.
 - `identity` is the identityKey a reverse (WebMCP) server routed the call by (e.g. `static` under static pairing, or the resolved user under remote pairing). Those endpoints skip JWT validation, so `user` / `groups` / `token` are empty and this is the only caller identity recorded.
+- A [device event](device-tools.md#events) has `event: device_event`, with `type` (the kind of event), `device` (the deviceId), `identity` and `at`, and none of the call fields such as `outcome`. Its `data` is recorded only when `includeArguments` is `true`, redacted like arguments.
 
 ## Redacting secrets (`audit.redact`)
 

@@ -2,7 +2,7 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](audit-log.md)
 
-`tools/call` と `resources/read` ごとに、アプリケーションログとは別に JSON を 1 行書きます。
+`tools/call` と `resources/read`、[デバイスのイベント](device-tools_ja.md#イベント)ごとに、アプリケーションログとは別に JSON を 1 行書きます。
 
 ```yaml
 audit:
@@ -21,6 +21,7 @@ audit:
 - `outcome` は `success`・`tool_error`（ツールがエラーの結果を返した）・`denied`（authz が拒否した）・`error`（存在しないツール、バックエンドの障害など）のいずれかです。後ろの 2 つでは `error` にメッセージが入ります。
 - `user` / `groups` は `authz.headers.userID` / `userGroups` のヘッダーがあればその値です（authz が無効でも記録します）。`token` は呼び出し元の bearer トークンの SHA-256 の先頭 12 桁（16 進）で、トークン自体を残さずに呼び出しを突き合わせられます。
 - `identity` は reverse（WebMCP）サーバーが呼び出しの振り分けに使った identityKey です（static ペアリングなら `static`、remote ペアリングなら解決したユーザー）。これらのエンドポイントは JWT を検証しないため `user` / `groups` / `token` は空になり、呼び出し元を示すのはこの項目だけです。
+- [デバイスのイベント](device-tools_ja.md#イベント)は `event` が `device_event` で、`type`（イベントの種類）・`device`（deviceId）・`identity`・`at` が入ります。`outcome` などの呼び出しの項目はありません。イベントの `data` は、`includeArguments` が `true` のときだけ、引数と同じように伏せて記録します。
 
 ## 秘密情報を伏せる（`audit.redact`）
 
