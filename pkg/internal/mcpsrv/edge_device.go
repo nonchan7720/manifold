@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
@@ -29,7 +28,15 @@ const (
 	deviceRequiresForeground = "foreground"
 	deviceRequiresScreenOn   = "screenOn"
 
+	// deviceProtocolVersion は、アプリの MCP サーバーとの接続に使う MCP のバージョン。
+	// SDK の既定（2026-07-28）は、最初に server/discover を送って応答を待つ。知らない要求に
+	// 応答しないアプリではそこで止まり、一覧の変更も subscriptions/listen でしか受け取れない。
+	// 接続はデバイスごとに張り続けるので、initialize から始める版で足りる。
+	deviceProtocolVersion = "2025-11-25"
+
 	deviceMaxPacks = 64
+	// deviceMaxPacksBytes は、device.up の packs の上限（バイト）。
+	deviceMaxPacksBytes = 64 << 10
 	// deviceMaxLabelLen は、デバイスが申告した短い文字列をログに残すときの上限（バイト）。
 	deviceMaxLabelLen = 128
 
@@ -38,6 +45,8 @@ const (
 	// 監査ログの出力先を埋め、ほかの利用者の記録まで書けなくなる。
 	deviceMaxEventsPerMinute = 60
 	deviceMaxEventData       = 16 << 10
+	// deviceMaxQueuedEvents は、監査ログへの書き込みを待つイベントの上限（全デバイスの合計）。
+	deviceMaxQueuedEvents = 256
 )
 
 // deviceSeq は、device.up を受け取った順に番号を振る。
@@ -67,6 +76,10 @@ type devicePack struct {
 	Requires []string `json:"requires"`
 }
 
+// deviceRequirement は、パックのツールを呼ぶのに要る状態。申告（Requires）のうち使うものだけを、
+// 接続の間持ち続ける。
+type deviceRequirement struct{ foreground, screenOn bool }
+
 // deviceState は、呼び出しの前に確かめる状態。nil は未申告。
 type deviceState struct {
 	Foreground *bool `json:"foreground"`
@@ -80,7 +93,7 @@ type EdgeDevice struct {
 	connID     string
 	// seq は device.up を受け取った順の番号。大きいほうが新しい。
 	seq        uint64
-	requires   map[string][]string
+	requires   map[string]deviceRequirement
 	disconnect func()
 	// gone は、もう戻らない（device.down か失効）ことを表す。準備中の device.up が後から
 	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。
@@ -103,8 +116,11 @@ func NewEdgeDevice(
 		appSession: frame.AppSession,
 		connID:     connID,
 		seq:        deviceSeq.Add(1),
-		requires:   map[string][]string{},
+		requires:   map[string]deviceRequirement{},
 		disconnect: disconnect,
+	}
+	if len(frame.Packs) > deviceMaxPacksBytes {
+		return nil, errors.New("packs is too large")
 	}
 	var packs []devicePack
 	if len(frame.Packs) > 0 {
@@ -118,8 +134,9 @@ func NewEdgeDevice(
 	}
 	summary := make([]string, 0, len(packs))
 	for _, pack := range packs {
-		if len(pack.Requires) > 0 {
-			d.requires[pack.Name] = pack.Requires
+		d.requires[pack.Name] = deviceRequirement{
+			foreground: slices.Contains(pack.Requires, deviceRequiresForeground),
+			screenOn:   slices.Contains(pack.Requires, deviceRequiresScreenOn),
 		}
 		label := truncateDeviceLabel(pack.Name)
 		if !pack.Enabled {
@@ -150,7 +167,8 @@ func NewEdgeDevice(
 
 func truncateDeviceLabel(s string) string {
 	if len(s) > deviceMaxLabelLen {
-		s = s[:deviceMaxLabelLen]
+		// 切り詰めたものを持ち続けても、元の長い文字列がメモリに残らないようにする。
+		s = strings.Clone(s[:deviceMaxLabelLen])
 	}
 	return strings.ToValidUTF8(s, "")
 }
@@ -179,19 +197,14 @@ func (d *EdgeDevice) UpdateState(raw json.RawMessage) error {
 // 返す。状態が申告されていなければ止めない（最終的な判断はアプリがする）。
 func (d *EdgeDevice) checkCallable(tool string) error {
 	requires := d.requires[config.DevicePack(tool)]
-	if len(requires) == 0 {
-		return nil
-	}
 	d.mu.Lock()
 	state := d.state
 	d.mu.Unlock()
-	missing := func(name string, value *bool) bool {
-		return value != nil && !*value && slices.Contains(requires, name)
-	}
+	off := func(value *bool) bool { return value != nil && !*value }
 	switch {
-	case missing(deviceRequiresScreenOn, state.ScreenOn):
+	case requires.screenOn && off(state.ScreenOn):
 		return errDeviceScreenOff
-	case missing(deviceRequiresForeground, state.Foreground):
+	case requires.foreground && off(state.Foreground):
 		return errDeviceNotForeground
 	}
 	return nil
@@ -235,14 +248,8 @@ func (g *ReverseGateway) HandleDeviceUp(
 			AppSession: device.appSession,
 			Sender:     sender,
 			Incoming:   incoming,
-			Intercept: func(req *jsonrpc.Request) bool {
-				if req.Method != deviceEventMethod {
-					return false
-				}
-				g.recordDeviceEvent(ctx, identityKeys, device.id, req.Params)
-				return true
-			},
 		},
+		sessionOptions: &mcp.ClientSessionOptions{ProtocolVersion: deviceProtocolVersion},
 		newHandle: func(session *mcp.ClientSession) any {
 			return &deviceHandle{session: session, device: device}
 		},
@@ -281,20 +288,21 @@ func (g *ReverseGateway) displacedDevicesLocked(
 	return displaced, nil
 }
 
-// HandleDeviceDown は device.down を処理する。device のバインドを外し、identityKeys に公開していた
-// ツールの一覧も消す。device は、対応する device.up が無いか、失敗していれば nil。
+// HandleDeviceDown は device.down を処理する。device のバインドを外し、deviceID のデバイスが公開して
+// いたツールの一覧も消す。device は、対応する device.up が無いか、失敗していれば nil。
 //
 // タブの app.down（HandleAppDown）と違って一覧を残さない。device.down は、利用者がアプリの
-// キルスイッチを押したときにも届くので、エージェントから見える一覧も空にする。前の接続が残した
-// 一覧も対象にする（つなぎ直しの途中でもキルスイッチは押せる）。接続が切れただけのとき
-// （DropConnection）は、再接続で戻るので残す。
+// キルスイッチを押したときにも届くので、エージェントから見える一覧も空にする。同じデバイスの前の
+// 接続が残した一覧も対象にする（つなぎ直しの途中でもキルスイッチは押せる）。ほかのデバイスが
+// 公開した一覧と、接続が切れただけのとき（DropConnection）の一覧は、再接続で戻るので残す。
 func (g *ReverseGateway) HandleDeviceDown(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
+	deviceID string,
 	device *EdgeDevice,
 ) {
 	if device == nil {
-		g.clearDeviceCatalogs(ctx, identityKeys)
+		g.ForgetDevice(ctx, deviceID, nil)
 		return
 	}
 	device.gone.Store(true)
@@ -317,37 +325,12 @@ func (g *ReverseGateway) ReleaseDevice(
 		}
 	}
 	if device.gone.Load() {
-		g.clearDeviceCatalogs(ctx, identityKeys)
+		g.ForgetDevice(ctx, device.id, device)
 	}
 	closeUniqueHandles(handles, closeSessionHandle)
 }
 
-// clearDeviceCatalogs は、identityKeys のうちデバイスがつながっていないものの一覧を消す。
-func (g *ReverseGateway) clearDeviceCatalogs(
-	ctx context.Context,
-	identityKeys []domainedge.IdentityKey,
-) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, identityKey := range identityKeys {
-		g.clearDeviceCatalogLocked(ctx, identityKey)
-	}
-}
-
-func (g *ReverseGateway) clearDeviceCatalogLocked(
-	ctx context.Context,
-	identityKey domainedge.IdentityKey,
-) {
-	if _, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
-		return
-	}
-	for _, srv := range g.deviceServers {
-		delete(g.userServers, userServerKey(identityKey, serverScope(srv)))
-	}
-	delete(g.catalogDevices, identityKey)
-}
-
-// ForgetDevice は、失効したデバイスが公開したツールの一覧を消す。まだつながっているデバイスの
+// ForgetDevice は、もう戻らないデバイス（device.down か失効）が公開したツールの一覧を消す。まだつながっているデバイスの
 // ものは残す（接続を閉じる側が、閉じたあとに失効を確かめて呼び直す）。ほかのデバイスが公開した
 // 一覧には触らない。device は、分かっていれば渡す。
 func (g *ReverseGateway) ForgetDevice(ctx context.Context, deviceID string, device *EdgeDevice) {
@@ -357,9 +340,16 @@ func (g *ReverseGateway) ForgetDevice(ctx context.Context, deviceID string, devi
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for identityKey, owner := range g.catalogDevices {
-		if owner == deviceID {
-			g.clearDeviceCatalogLocked(ctx, identityKey)
+		if owner != deviceID {
+			continue
 		}
+		if _, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
+			continue
+		}
+		for _, srv := range g.deviceServers {
+			delete(g.userServers, userServerKey(identityKey, serverScope(srv)))
+		}
+		delete(g.catalogDevices, identityKey)
 	}
 }
 
@@ -406,37 +396,108 @@ func (g *ReverseGateway) deviceGuardMiddleware(identityKey domainedge.IdentityKe
 	}
 }
 
-// recordDeviceEvent は、デバイスのイベントを監査ログに残す。エージェントへは中継しない。
+// ParseDeviceEvent は、payload がデバイスのイベントの通知なら、その params を返す。
+func ParseDeviceEvent(payload json.RawMessage) (params json.RawMessage, ok bool) {
+	// ほとんどのフレームはツールの結果で、大きいこともある。関係の無いものは読み解かない。
+	// JSON の書き手によっては "/" を "\/" にするので、メソッド名の全体では探さない。
+	if !bytes.Contains(payload, []byte("device")) || !bytes.Contains(payload, []byte("event")) {
+		return nil, false
+	}
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return nil, false
+	}
+	return msg.Params, msg.Method == deviceEventMethod && len(msg.ID) == 0
+}
+
+// RecordDeviceEvent は、デバイスのイベントを監査ログに残す。エージェントへは中継しない。
 //
-// SDK の読み取りゴルーチンで動き、内容は信頼できない入力なので、panic でプロセスを落とさない。
-func (g *ReverseGateway) recordDeviceEvent(
+// 接続の読み取りループから呼ばれるので、書き込みは待たない。待つと、監査ログの出力先が詰まった
+// ときに、同じ接続で返ってきたツールの結果まで受け取れなくなる。
+func (g *ReverseGateway) RecordDeviceEvent(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
-	deviceID string,
+	device *EdgeDevice,
 	params json.RawMessage,
 ) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "recording a device event panicked",
-				slog.String("deviceId", deviceID), slog.Any("panic", r),
-				slog.String("stack", string(debug.Stack())))
-		}
-	}()
 	// 不正なイベントの警告もログを埋めうるので、内容を読む前に数える。
-	if !g.deviceEvents.allow(ctx, deviceID, time.Now()) {
+	if g.audit == nil || !g.deviceEvents.allow(ctx, device.id, time.Now()) {
 		return
 	}
 	var event deviceEvent
 	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" {
 		slog.WarnContext(ctx, "ignoring an invalid device event",
-			slog.String("deviceId", deviceID))
+			slog.String("deviceId", device.id))
 		return
 	}
 	event.Type = truncateDeviceLabel(event.Type)
 	event.At = truncateDeviceLabel(event.At)
-	for _, identityKey := range identityKeys {
-		g.audit.recordDeviceEvent(ctx, identityKey, deviceID, event)
+	if size := len(event.Data); size > deviceMaxEventData {
+		// 途中で切ると JSON として読めず、キー名で伏せられなくなるので、丸ごと省く。
+		event.Data, event.omittedBytes = nil, size
 	}
+	ctx = context.WithoutCancel(ctx)
+	if !g.deviceEventQueue.push(func() {
+		for _, identityKey := range identityKeys {
+			g.audit.recordDeviceEvent(ctx, identityKey, device.id, event)
+		}
+	}) {
+		slog.WarnContext(ctx, "dropping a device event: the audit log is not keeping up",
+			slog.String("deviceId", device.id))
+	}
+}
+
+// deviceEventQueue は、監査ログへの書き込みを 1 つずつ、届いた順に行う。溜まっている間だけ
+// ゴルーチンを動かすので、止める操作は要らない。
+type deviceEventQueue struct {
+	mu      sync.Mutex
+	pending []func()
+	running bool
+}
+
+// push は write を順番待ちに加える。いっぱいなら false を返す。
+func (q *deviceEventQueue) push(write func()) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.pending) >= deviceMaxQueuedEvents {
+		return false
+	}
+	q.pending = append(q.pending, write)
+	if !q.running {
+		q.running = true
+		go q.drain()
+	}
+	return true
+}
+
+func (q *deviceEventQueue) drain() {
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running, q.pending = false, nil
+			q.mu.Unlock()
+			return
+		}
+		write := q.pending[0]
+		q.pending = slices.Delete(q.pending, 0, 1)
+		q.mu.Unlock()
+		runDeviceEventWrite(write)
+	}
+}
+
+// runDeviceEventWrite は write を呼ぶ。内容は信頼できない入力なので、panic でプロセスを落とさない。
+func runDeviceEventWrite(write func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recording a device event panicked", slog.Any("panic", r),
+				slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	write()
 }
 
 // deviceEventLimiter は、デバイスごとに 1 分あたりのイベント数を数える。数は接続ではなく
@@ -479,6 +540,8 @@ type deviceEvent struct {
 	Type string          `json:"type"`
 	At   string          `json:"at"`
 	Data json.RawMessage `json:"data"`
+	// omittedBytes は、大きすぎて省いた Data のバイト数。省いていなければ 0。
+	omittedBytes int
 }
 
 // appLabel は、origin をログとエラー文に出すときの表記を返す。

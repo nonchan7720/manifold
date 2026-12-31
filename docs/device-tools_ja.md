@@ -76,7 +76,7 @@ mcpServers:
 | 前景が要るパックを、背景で呼んだ | アプリが前景にありません。画面を開いてください |
 | 画面の点灯が要るパックを、消灯中に呼んだ | 端末の画面が消えています。画面を点けてください |
 
-接続が切れただけのときは、再接続で戻るので、エージェントから見えるツールの一覧は残します。アプリが `device.down` を送ったときと、失効したときは、`create_pairing_code` だけになります。
+接続が切れただけのときは、再接続で戻るので、エージェントから見えるツールの一覧は残します。一覧を公開したデバイスのアプリが `device.down` を送ったときと、失効したときは、`create_pairing_code` だけになります。
 
 ## アプリ向けのプロトコル
 
@@ -112,7 +112,7 @@ mcpServers:
 ```
 
 - `deviceId` が edge token のものと違うと、`error` を返します。
-- `packs` と `device` は表示・診断用で、公開するかどうかには使いません（ログに出ます）。例外は `packs[].requires` です。そのパックのツールを呼ぶのに要る状態を書くと、Manifold は `state` を見て、満たしていない呼び出しをアプリに送らずに断ります。使える値は `foreground` と `screenOn` で、知らない値は無視します。
+- `packs` と `device` は表示・診断用で、公開するかどうかには使いません（ログに出ます）。例外は `packs[].requires` です。そのパックのツールを呼ぶのに要る状態を書くと、Manifold は `state` を見て、満たしていない呼び出しをアプリに送らずに断ります。使える値は `foreground` と `screenOn` で、知らない値は無視します。`packs` は 64 件、64 KiB までです。
 - `state` のうち Manifold が使うのは `foreground` と `screenOn`（真偽値）だけです。送られていない項目では断りません。ほかの項目は自由に足せます。
 - 1 つの接続で動かせるデバイスセッションは 1 つです。`appSession` を変えるときは、先に `device.down` を送ってください。
 
@@ -128,7 +128,8 @@ mcpServers:
 
 ### アプリの MCP サーバー
 
-- `initialize` に応答し、`tools`（`listChanged: true`）を宣言します。
+- `initialize` に応答し、`tools`（`listChanged: true`）を宣言します。Manifold は MCP の `2025-11-25` でつなぎ、最初に `initialize` を送ります（`server/discover` と `subscriptions/listen` は使いません）。
+- 対応しない要求には、無視せず JSON-RPC のエラー `-32601` を返します。
 - `tools/list` は、その時点で実際に呼べるツールだけを、1 ページで返します。権限が無い、パックが無効といった理由で呼べないツールは載せません。一覧が変わったら `notifications/tools/list_changed` を送ります。
 - ツール名は `{pack}_{tool}` にします。`readOnlyHint` と `destructiveHint` を正しく付けてください。Manifold はそのままエージェントに渡します。
 - 失敗は、JSON-RPC のエラーではなく `isError: true` の結果で返します。利用者が確認ダイアログで却下したときや、権限が無いときも同じで、エージェントが次の行動を決められる文面にします。

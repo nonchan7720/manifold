@@ -70,7 +70,8 @@ type ReverseGateway struct {
 	// catalogDevices は、provider: device の一覧を最後に公開したデバイスの deviceId。
 	catalogDevices map[domainedge.IdentityKey]string
 
-	deviceEvents deviceEventLimiter
+	deviceEvents     deviceEventLimiter
+	deviceEventQueue deviceEventQueue
 
 	middlewareFn func(name string) []mcp.Middleware
 	// audit はデバイスのイベントの記録先。nil なら記録しない。
@@ -223,6 +224,8 @@ type reverseApp struct {
 	transport *EdgeTransport
 	// newHandle は、Registry に持たせるハンドルを session から作る。
 	newHandle func(*mcp.ClientSession) any
+	// sessionOptions は MCP の接続に渡す。nil なら SDK の既定。
+	sessionOptions *mcp.ClientSessionOptions
 }
 
 // connectApp connects to app's MCP server, builds the per-user servers from its
@@ -295,7 +298,7 @@ func (g *ReverseGateway) connectApp(
 		},
 	)
 	var err error
-	connected, err = client.Connect(ctx, app.transport, nil)
+	connected, err = client.Connect(ctx, app.transport, app.sessionOptions)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", label, err)
 	}

@@ -76,7 +76,7 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 | A pack that needs the foreground was called in the background | The app is not in the foreground. Open it |
 | A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
 
-When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the app sends `device.down`, or after a revocation, only `create_pairing_code` is left.
+When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left.
 
 ## Protocol for apps
 
@@ -112,7 +112,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 ```
 
 - A `deviceId` that is not the edge token's gets an `error`.
-- `packs` and `device` are for display and diagnostics (they are logged), not for deciding what is exposed. The exception is `packs[].requires`, the state the pack's tools need: Manifold checks it against `state` and refuses a call that doesn't meet it without sending it to the app. The values are `foreground` and `screenOn`; unknown ones are ignored.
+- `packs` and `device` are for display and diagnostics (they are logged), not for deciding what is exposed. The exception is `packs[].requires`, the state the pack's tools need: Manifold checks it against `state` and refuses a call that doesn't meet it without sending it to the app. The values are `foreground` and `screenOn`; unknown ones are ignored. `packs` is limited to 64 entries and 64 KiB.
 - Of `state`, Manifold only uses `foreground` and `screenOn` (booleans). A field that was never sent refuses nothing. Add other fields freely.
 - A connection carries one device session. To change `appSession`, send `device.down` first.
 
@@ -128,7 +128,8 @@ Calls in progress fail when the connection is lost.
 
 ### The app's MCP server
 
-- Answer `initialize` and declare `tools` with `listChanged: true`.
+- Answer `initialize` and declare `tools` with `listChanged: true`. Manifold connects with MCP `2025-11-25` and sends `initialize` first; it does not use `server/discover` or `subscriptions/listen`.
+- Answer a request you don't support with the JSON-RPC error `-32601` instead of ignoring it.
 - `tools/list` returns, in one page, only the tools that can be called right now. Leave out those that can't be, for lack of a permission or because their pack is disabled. Send `notifications/tools/list_changed` when the list changes.
 - Name tools `{pack}_{tool}`, and set `readOnlyHint` and `destructiveHint` correctly. Manifold passes them to the agent as they are.
 - Report failures as a result with `isError: true`, not as a JSON-RPC error. That includes the user declining a confirmation dialog and a missing permission; word it so the agent can decide what to do next.

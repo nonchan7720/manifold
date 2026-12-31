@@ -268,7 +268,7 @@ func newEdgeConnSession(
 		conn:         conn,
 		identityKeys: identityKeys,
 		gateway:      gateway,
-		sender:       &wsFrameSender{conn: conn},
+		sender:       newWSFrameSender(conn),
 		channels:     map[string]*edgeTabChannel{},
 
 		authenticatedAt: time.Now(),
@@ -432,6 +432,13 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 	case mcpsrv.EdgeFrameDeviceState:
 		s.handleDeviceState(ctx, frame)
 	case mcpsrv.EdgeFrameMCP:
+		if device := s.deviceFor(frame); device != nil {
+			// イベントは MCP の応答と同じバッファに入れない。続けて届くと溢れ、応答まで捨てる。
+			if params, ok := mcpsrv.ParseDeviceEvent(frame.Payload); ok {
+				s.gateway.RecordDeviceEvent(ctx, s.identityKeys, device, params)
+				return
+			}
+		}
 		s.routeMCPFrame(frame)
 	case mcpsrv.EdgeFramePing:
 		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePong})
@@ -597,7 +604,7 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 		s.mu.Unlock()
 		return // 別の appSession のデバイスセッションが動いている。遅れて届いた古いもの
 	}
-	// device.up が無いか失敗していても、前の接続が残した一覧は消す。
+	// device.up が無いか失敗していても、このデバイスの前の接続が残した一覧は消す。
 	var device *mcpsrv.EdgeDevice
 	if ok {
 		device = tab.device
@@ -605,17 +612,26 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 		s.closeTabLocked(tab)
 	}
 	s.mu.Unlock()
-	s.gateway.HandleDeviceDown(ctx, s.identityKeys, device)
+	s.gateway.HandleDeviceDown(ctx, s.identityKeys, s.deviceID, device)
+}
+
+// deviceFor は、frame の宛先のデバイスセッションを返す。無ければ nil。
+func (s *edgeConnSession) deviceFor(frame mcpsrv.EdgeEnvelope) *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tab, ok := s.channels[bindingChanKey(frame.Origin, frame.AppSession)]; ok {
+		return tab.device
+	}
+	return nil
 }
 
 func (s *edgeConnSession) handleDeviceState(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
-	s.mu.Lock()
-	tab, ok := s.channels[bindingChanKey("", frame.AppSession)]
-	s.mu.Unlock()
-	if !ok || tab.device == nil {
+	frame.Origin = ""
+	device := s.deviceFor(frame)
+	if device == nil {
 		return // mcp フレームと同じく、対応する device.up の無いものは無視する
 	}
-	if err := tab.device.UpdateState(frame.State); err != nil {
+	if err := device.UpdateState(frame.State); err != nil {
 		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type: mcpsrv.EdgeFrameError, Message: "device.state failed: " + err.Error(),
 		})
@@ -695,6 +711,11 @@ func (s *edgeConnSession) runAppUp(
 }
 
 func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	// デバイスセッションは origin の無いチャネルと DeviceOrigin のバインドを持つ。app.down で
+	// 閉じると片方だけが残るので、app.up を受け付ける origin だけを扱う。
+	if !s.gateway.IsKnownOrigin(frame.Origin) {
+		return
+	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	s.mu.Lock()
 	if tab, ok := s.channels[key]; ok {
@@ -736,22 +757,46 @@ func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
 // wsFrameSender adapts a *websocket.Conn to mcpsrv.EdgeFrameSender.
 type wsFrameSender struct {
 	conn *websocket.Conn
+	// slot は、書き込みを 1 つずつにする。websocket のロックと違い、待っている間に ctx が
+	// 終わっても接続に影響しない。
+	slot chan struct{}
 }
 
-func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnvelope) error {
-	return writeEdgeFrame(ctx, s.conn, frame)
+func newWSFrameSender(conn *websocket.Conn) *wsFrameSender {
+	return &wsFrameSender{conn: conn, slot: make(chan struct{}, 1)}
 }
 
-// writeEdgeFrame は 1 フレームを書く。
+// SendEdgeFrame は 1 フレームを書く。ctx が終われば、書き終わるのを待たずに戻る。
 //
-// ctx の取り消しは、書き始める前にだけ見る。websocket は、書き込みの途中で ctx が取り消されると
-// 接続ごと閉じる。1 本の接続には複数のタブやセッションが載っているので、1 つの呼び出しの
-// 取り消しやセッションの Close で、ほかまで切れてしまう。止まった相手は edgeWriteTimeout で切る。
-func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
+// 書き始めたフレームは、呼び出し元が戻ったあとも書き切る。websocket は、書き込みの途中で ctx が
+// 取り消されると接続ごと閉じる。1 本の接続には複数のタブやセッションが載っているので、1 つの
+// 呼び出しの取り消しやセッションの Close で、ほかまで切れてしまう。止まった相手は
+// edgeWriteTimeout で切る。
+func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnvelope) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), edgeWriteTimeout)
+	select {
+	case s.slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-s.slot }()
+		done <- writeEdgeFrame(context.WithoutCancel(ctx), s.conn, frame)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// writeEdgeFrame は 1 フレームを書く。ctx が終わると接続ごと閉じる。
+func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
+	ctx, cancel := context.WithTimeout(ctx, edgeWriteTimeout)
 	defer cancel()
 	return wsjson.Write(ctx, conn, frame)
 }

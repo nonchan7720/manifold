@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -409,6 +410,14 @@ func TestEdgeDevice_Up_Rejected(t *testing.T) {
 			mcpsrv.EdgeEnvelope{DeviceID: id, AppSession: strings.Repeat("a", 257)},
 			"appSession is too long",
 		},
+		"packs is too large": {
+			mcpsrv.EdgeEnvelope{
+				DeviceID: id, AppSession: "s1",
+				Packs: json.RawMessage(`[{"name":"a","requires":[` +
+					strings.Repeat(`"",`, 64<<10) + `""]}]`),
+			},
+			"packs is too large",
+		},
 		"packs is not a list": {
 			mcpsrv.EdgeEnvelope{
 				DeviceID: id, AppSession: "s1", Packs: json.RawMessage(`{"name":"x"}`),
@@ -691,21 +700,21 @@ func TestEdgeDevice_Event_IsLimited(t *testing.T) {
 
 	const limit = 60
 	large := strings.Repeat("x", 16<<10)
-	for i := range limit + 5 {
+	for range limit + 5 {
 		d.send(mcpsrv.EdgeEnvelope{
 			Type: mcpsrv.EdgeFrameMCP, AppSession: "s1",
 			Payload: json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/device/event",` +
 				`"params":{"type":"t","data":{"body":"` + large + `"}}}`),
 		})
-		// 受信バッファ（edgeIncomingBuffer）から溢れた分は捨てられるので、小分けにして待つ。
-		// 同じ接続で順に処理されるので、この応答が返れば、送ったイベントは処理済み。
-		if i%10 == 9 || i == limit+4 {
-			f.requireCall(t, "device_info", "called device_info", false)
-		}
 	}
+	// 一気に送っても、同じ接続で返る結果は捨てられない。
+	f.requireCall(t, "device_info", "called device_info", false)
 
-	raw, err := os.ReadFile(f.audit)
-	require.NoError(t, err)
+	var raw []byte
+	require.Eventually(t, func() bool {
+		raw, _ = os.ReadFile(f.audit)
+		return bytes.Count(raw, []byte("\n")) == limit
+	}, 5*time.Second, 10*time.Millisecond)
 	require.NotContains(t, string(raw), "xxxx")
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	require.Len(t, lines, limit)
@@ -713,4 +722,66 @@ func TestEdgeDevice_Event_IsLimited(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &record))
 	require.NotContains(t, record, "data")
 	require.InDelta(t, len(large)+len(`{"body":""}`), record["data_omitted_bytes"], 0)
+}
+
+// 知らない要求に応答しないアプリともつながるよう、最初の要求は initialize にする。
+func TestEdgeDevice_Up_StartsWithInitialize(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueEdgeToken(t, f.pairing), "s1")
+	d.sendUpOnly()
+	var first struct {
+		Method string `json:"method"`
+	}
+	require.NoError(t, json.Unmarshal(<-d.inbound, &first))
+	require.Equal(t, "initialize", first.Method)
+}
+
+// タブ向けの app.down は、デバイスセッションに影響しない。
+func TestEdgeDevice_AppDown_DoesNotTouchDevice(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueEdgeToken(t, f.pairing), "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	for _, origin := range []string{"", domainedge.DeviceOrigin} {
+		d.send(mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameAppDown, Origin: origin, AppSession: "s1",
+		})
+	}
+	// error の応答が返れば、その前に送った app.down は処理済み。
+	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+	require.Contains(t, <-d.errors, "unknown frame type")
+	f.requireCall(t, "device_info", "called device_info", false)
+
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
+	f.eventuallyTools(t, "phone", "create_pairing_code")
+}
+
+// 切断しているだけのデバイスの一覧は、ほかのデバイスの device.down では消えない。
+func TestEdgeDevice_DownFromAnotherDevice_KeepsCatalog(t *testing.T) {
+	f := newDeviceFixture(t)
+	keys := []domainedge.IdentityKey{domainedge.StaticIdentityKey}
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{"a": keys, "b": keys}, nil)
+	a := f.dialDevice(t, "a", "s1")
+	a.up(`[]`, `null`)
+	published := []string{"browser_navigate", "create_pairing_code", "device_info"}
+	f.eventuallyTools(t, "phone", published...)
+	require.NoError(t, a.conn.CloseNow())
+	f.waitDisconnected(t)
+
+	down := func(d *fakeDevice) {
+		d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: d.appSession})
+		d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+		require.Contains(t, <-d.errors, "unknown frame type")
+	}
+	b := f.dialDevice(t, "b", "s2")
+	down(b)
+	require.Equal(t, published, f.tools(t, "phone"))
+	b.sendUpOnly()
+	down(b)
+	require.Equal(t, published, f.tools(t, "phone"))
+
+	// 公開した本人なら、つなぎ直して device.up を送る前でも消せる。
+	down(f.dialDevice(t, "a", "s3"))
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 }

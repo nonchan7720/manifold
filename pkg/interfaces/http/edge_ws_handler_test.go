@@ -578,8 +578,9 @@ func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
 	}
 }
 
-// 1 つの呼び出しの取り消しが書き込みの途中に重なっても、ほかのタブも使う接続は閉じない。
-func TestWriteEdgeFrame_CanceledMidWrite_KeepsConnection(t *testing.T) {
+// 書き込みの途中や順番待ちの間に呼び出しが終わったら、相手が読まなくてもすぐ戻る。ほかのタブも
+// 使う接続は閉じない。
+func TestWSFrameSender_CanceledMidWrite_ReturnsAndKeepsConnection(t *testing.T) {
 	serverConn := make(chan *websocket.Conn, 1)
 	done := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -603,19 +604,35 @@ func TestWriteEdgeFrame_CanceledMidWrite_KeepsConnection(t *testing.T) {
 	big := mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: strings.Repeat("x", 32<<20)}
 	ctx, cancel := context.WithCancel(t.Context())
 	written := make(chan error, 1)
-	go func() { written <- writeEdgeFrame(ctx, conn, big) }()
+	sender := newWSFrameSender(conn)
+	go func() { written <- sender.SendEdgeFrame(ctx, big) }()
 	time.Sleep(200 * time.Millisecond)
 	require.Empty(t, written, "the write must still be in progress")
+	requireSoon := func(result <-chan error, want error) {
+		t.Helper()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, want)
+		case <-time.After(5 * time.Second):
+			t.Fatal("SendEdgeFrame must return as soon as its context ends")
+		}
+	}
+	waiting := make(chan error, 1)
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelWait()
+	go func() { waiting <- sender.SendEdgeFrame(waitCtx, big) }()
+	requireSoon(waiting, context.DeadlineExceeded)
+	require.Empty(t, written, "the write must still be in progress")
 	cancel()
-	time.Sleep(50 * time.Millisecond)
+	requireSoon(written, context.Canceled)
 
+	// 書き始めたフレームは最後まで届き、書き始めなかったものは届かない。
 	var frame mcpsrv.EdgeEnvelope
 	require.NoError(t, wsjson.Read(t.Context(), client, &frame))
 	require.Len(t, frame.Message, len(big.Message))
-	require.NoError(t, <-written)
 
-	require.ErrorIs(t, writeEdgeFrame(ctx, conn, big), context.Canceled)
-	require.NoError(t, writeEdgeFrame(t.Context(), conn, mcpsrv.EdgeEnvelope{
+	require.ErrorIs(t, sender.SendEdgeFrame(ctx, big), context.Canceled)
+	require.NoError(t, sender.SendEdgeFrame(t.Context(), mcpsrv.EdgeEnvelope{
 		Type: mcpsrv.EdgeFramePong,
 	}))
 	require.NoError(t, wsjson.Read(t.Context(), client, &frame))
