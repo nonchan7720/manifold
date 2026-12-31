@@ -719,8 +719,16 @@ func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnve
 	return writeEdgeFrame(ctx, s.conn, frame)
 }
 
+// writeEdgeFrame は 1 フレームを書く。
+//
+// ctx の取り消しは、書き始める前にだけ見る。websocket は、書き込みの途中で ctx が取り消されると
+// 接続ごと閉じる。1 本の接続には複数のタブやセッションが載っているので、1 つの呼び出しの
+// 取り消しやセッションの Close で、ほかまで切れてしまう。止まった相手は edgeWriteTimeout で切る。
 func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
-	ctx, cancel := context.WithTimeout(ctx, edgeWriteTimeout)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), edgeWriteTimeout)
 	defer cancel()
 	return wsjson.Write(ctx, conn, frame)
 }

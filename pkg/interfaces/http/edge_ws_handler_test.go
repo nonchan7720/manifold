@@ -577,3 +577,47 @@ func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
 		})
 	}
 }
+
+// 1 つの呼び出しの取り消しが書き込みの途中に重なっても、ほかのタブも使う接続は閉じない。
+func TestWriteEdgeFrame_CanceledMidWrite_KeepsConnection(t *testing.T) {
+	serverConn := make(chan *websocket.Conn, 1)
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConn <- conn
+		<-done
+	}))
+	defer server.Close()
+	defer close(done)
+	client, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer client.CloseNow() //nolint: errcheck
+	client.SetReadLimit(-1)
+	conn := <-serverConn
+	defer conn.CloseNow() //nolint: errcheck
+
+	// ソケットのバッファに収まらない大きさにして、相手が読むまで書き込みを止めておく。
+	big := mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: strings.Repeat("x", 32<<20)}
+	ctx, cancel := context.WithCancel(t.Context())
+	written := make(chan error, 1)
+	go func() { written <- writeEdgeFrame(ctx, conn, big) }()
+	time.Sleep(200 * time.Millisecond)
+	require.Empty(t, written, "the write must still be in progress")
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+
+	var frame mcpsrv.EdgeEnvelope
+	require.NoError(t, wsjson.Read(t.Context(), client, &frame))
+	require.Len(t, frame.Message, len(big.Message))
+	require.NoError(t, <-written)
+
+	require.ErrorIs(t, writeEdgeFrame(ctx, conn, big), context.Canceled)
+	require.NoError(t, writeEdgeFrame(t.Context(), conn, mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFramePong,
+	}))
+	require.NoError(t, wsjson.Read(t.Context(), client, &frame))
+	require.Equal(t, mcpsrv.EdgeFramePong, frame.Type)
+}
