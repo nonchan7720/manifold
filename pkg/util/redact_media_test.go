@@ -55,6 +55,18 @@ func TestRedactMediaID(t *testing.T) {
 			"u=%2Fmedia%2Fdownload%2F" + testMediaID + "%26order%3D" + otherMediaUUID + ": order " + otherMediaUUID,
 			"u=%2Fmedia%2Fdownload%2FREDACTED: order " + otherMediaUUID,
 		},
+		{
+			"another download url in a parameter after the url",
+			"u=%2Fmedia%2Fdownload%2F" + testMediaID + "%26next%3D%2Fmedia%2Fdownload%2F" + otherMediaUUID +
+				".pdf copy " + otherMediaUUID + ".pdf " + testMediaID,
+			"u=%2Fmedia%2Fdownload%2FREDACTED copy REDACTED.pdf REDACTED.pdf",
+		},
+		{
+			"pre-signed url in a parameter after the url",
+			"u=%2Fmedia%2Fdownload%2F" + testMediaID + "%26next%3D%2Ffiles%2F" + otherMediaUUID +
+				".pdf%3FX-Amz-Date%3D1 copy " + otherMediaUUID,
+			"u=%2Fmedia%2Fdownload%2FREDACTED copy REDACTED",
+		},
 		{"other path", "/media/downloads/" + testMediaID, "/media/downloads/" + testMediaID},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

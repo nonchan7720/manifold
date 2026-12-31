@@ -20,14 +20,25 @@ const presignedParamPrefix = "X-Amz-"
 // mediaUUID は、保存するファイルに付ける UUID に一致する。
 const mediaUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 
+const mediaUUIDLen = 36
+
 var mediaUUIDPattern = regexp.MustCompile(mediaUUID)
 
+// mediaDownloadPattern は、MediaDownloadPath に一致する。
+var mediaDownloadPattern = strings.ReplaceAll(
+	regexp.QuoteMeta(MediaDownloadPath),
+	"/",
+	urlSeparator,
+)
+
 // mediaID は、MediaDownloadPath に続くファイルの ID に一致する。MediaDownloadPath が続けて現れても、
-// 最後のものに続く部分を ID とする。
-var mediaID = func() *regexp.Regexp {
-	prefix := strings.ReplaceAll(regexp.QuoteMeta(MediaDownloadPath), "/", urlSeparator)
-	return regexp.MustCompile(`(?:` + prefix + `)+` + urlSeparator + `([\w.~%-]+)`)
-}()
+// 最後のものに続く部分を ID とする。エスケープされた URL では、後ろの引数まで一致することがある。
+var mediaID = regexp.MustCompile(`(?:` + mediaDownloadPattern + `)+` + urlSeparator + `([\w.~%-]+)`)
+
+// mediaDownloadUUID は、MediaDownloadPath に続くファイルの ID の、UUID に一致する。
+var mediaDownloadUUID = regexp.MustCompile(
+	mediaDownloadPattern + urlSeparator + `(` + mediaUUID + `)`,
+)
 
 // presignedMediaID は、S3 の署名付き URL の末尾にあるファイルの ID（UUID と拡張子）に一致する。
 // バケットとキーのプレフィックスは設定によって変わるので、直後に署名の引数（"X-Amz-..."）が続くことで見分ける。
@@ -46,19 +57,16 @@ type TextRange struct{ Start, End int }
 // クエリを消すなどして、text だけでは署名付き URL と分からないときは、元の文字列を sources に渡す。
 func MediaIDs(text string, sources ...string) []TextRange {
 	ids := mediaURLIDs(text)
+	if len(ids) == 0 && len(sources) == 0 {
+		return nil
+	}
 	known := map[string]bool{}
-	addKnown := func(source string, ids []TextRange) {
-		for _, id := range ids {
-			// 範囲には、エスケープされたほかの引数も入り得る。その中の UUID は、ファイルの ID ではない。
-			name := source[id.Start:id.End]
-			if match := mediaUUIDPattern.FindStringIndex(name); match != nil && match[0] == 0 {
-				known[name[:match[1]]] = true
+	for _, source := range append([]string{text}, sources...) {
+		for _, re := range []*regexp.Regexp{mediaDownloadUUID, presignedMediaID} {
+			for _, match := range re.FindAllStringSubmatchIndex(source, -1) {
+				known[source[match[2]:match[2]+mediaUUIDLen]] = true
 			}
 		}
-	}
-	addKnown(text, ids)
-	for _, source := range sources {
-		addKnown(source, mediaURLIDs(source))
 	}
 	if len(known) > 0 {
 		for uuid, start := range mediaUUIDs(text) {
