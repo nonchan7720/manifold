@@ -12,7 +12,10 @@ import (
 const MediaDownloadPath = "/media/download"
 
 // urlSeparator は、URL の "/" に一致する。エスケープされたもの（何重でも）と、JSON の "\/" も含む。
-const urlSeparator = `(?:\\?/|%(?:25)*2[Ff])+`
+const urlSeparator = `(?:\\*/|%(?:25)*2[Ff])+`
+
+// presignedParamPrefix は、S3 の署名付き URL の、署名の引数の名前の先頭。
+const presignedParamPrefix = "X-Amz-"
 
 // mediaUUID は、保存するファイルに付ける UUID に一致する。
 const mediaUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
@@ -30,7 +33,7 @@ var mediaID = func() *regexp.Regexp {
 // バケットとキーのプレフィックスは設定によって変わるので、直後に署名の引数（"X-Amz-..."）が続くことで見分ける。
 // SDK は引数を名前の順に並べるので、署名の引数が先頭になる。
 var presignedMediaID = regexp.MustCompile(
-	urlSeparator + `(` + mediaUUID + `[\w.-]*)(?:\?|%(?:25)*3[Ff])X-Amz-`,
+	urlSeparator + `(` + mediaUUID + `[\w.-]*)(?:\?|%(?:25)*3[Ff])` + presignedParamPrefix,
 )
 
 // TextRange は、文字列の Start から End の手前までの範囲（バイト）。
@@ -46,8 +49,10 @@ func MediaIDs(text string, sources ...string) []TextRange {
 	known := map[string]bool{}
 	addKnown := func(source string, ids []TextRange) {
 		for _, id := range ids {
-			for uuid := range mediaUUIDs(source[id.Start:id.End]) {
-				known[uuid] = true
+			// 範囲には、エスケープされたほかの引数も入り得る。その中の UUID は、ファイルの ID ではない。
+			name := source[id.Start:id.End]
+			if match := mediaUUIDPattern.FindStringIndex(name); match != nil && match[0] == 0 {
+				known[name[:match[1]]] = true
 			}
 		}
 	}

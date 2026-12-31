@@ -66,7 +66,8 @@ func RedactRequestURI(requestURI string) string {
 		return SanitizeLog(path)
 	}
 	redacted, _ := redactQuery(RedactMediaID(rawQuery), 0)
-	return SanitizeLog(path + "?" + redacted)
+	// パスの末尾の ID は、クエリとつなげないと、署名付き URL のものと分からない。
+	return SanitizeLog(RedactMediaID(path + "?" + redacted))
 }
 
 // Fingerprint は機密値そのものを記録せずにログ上で相関を取るための識別子を返す。

@@ -87,6 +87,24 @@ func TestAuditRedactor_StoredFileID(t *testing.T) {
 	)
 }
 
+// JSON のキーに入った URL の ID も伏せる。伏せて同じキーになっても、項目は減らさない。
+func TestAuditRedactor_StoredFileID_InKeys(t *testing.T) {
+	r, err := newAuditRedactor(config.AuditRedactConfig{})
+	require.NoError(t, err)
+	const (
+		download = "https://gw.example/media/download/01931b1e-7c4a-7000-8000-"
+		redacted = "https://gw.example/media/download/REDACTED"
+	)
+	got, err := json.Marshal(r.redactArguments(json.RawMessage(`{"files":{
+		"` + download + `000000000001.png": 1, "` + download + `000000000002.png": 2,
+		"` + redacted + ` (2)": 3, "password": "p", "n": 4
+	}}`)))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"files":{
+		"`+redacted+`": 1, "`+redacted+` (3)": 2, "`+redacted+` (2)": 3, "password": "[REDACTED]", "n": 4
+	}}`, string(got))
+}
+
 // 設定したパターンは、ID を伏せる前の値に当てる。先に ID を伏せると、URL 全体に一致するパターンが効かなく
 // なり、署名などが残る。
 func TestAuditRedactor_StoredFileID_KeepsPatternResults(t *testing.T) {

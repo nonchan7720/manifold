@@ -28,7 +28,7 @@ audit:
 
 - **キー名**: キー名が `password`・`passwd`・`secret`・`token`・`apikey`・`authorization`・`cookie`・`privatekey`・`credential`・`credentials` のいずれかで終わる引数の値を、階層を問わず伏せます。大文字小文字と `-`・`_`・`.` は無視します（`githubToken`・`client_secret`・`X-Api-Key` は一致し、`max_tokens` は一致しません）。`redact.keys` でこの一覧に名前を足せます。
 - **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値・リソースの URI・エラーメッセージの中の一致した部分を伏せます。
-- **保存したファイルの URL**: [`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存したファイルのダウンロード URL と署名付き URL は、ファイルの ID を `REDACTED` に置き換えます。ID を知っていれば、認証なしでファイルを取得できるためです。設定では無効にできません。`redact.patterns` は、ID を置き換える前の値に当てます。署名付き URL の見分け方と、置き換えない ID については、[トレースとログに記録する URL](observability_ja.md#トレースとログに記録する-url)を参照してください。
+- **保存したファイルの URL**: [`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存したファイルのダウンロード URL と署名付き URL は、引数の値だけでなくキー名の中でも、ファイルの ID を `REDACTED` に置き換えます。ID を知っていれば、認証なしでファイルを取得できるためです。設定では無効にできません。`redact.patterns` は、ID を置き換える前の値に当てます。署名付き URL の見分け方と、置き換えない ID については、[トレースとログに記録する URL](observability_ja.md#トレースとログに記録する-url)を参照してください。
 
 ```yaml
 audit:

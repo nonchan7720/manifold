@@ -40,12 +40,18 @@ func RedactText(text string) string {
 // 以下の関数の masked は、値を 1 つでもマスクしたかどうか。結果の文字列の比較では判定
 // しない。クエリの並べ替えだけでも変わり、秘匿値そのものが "REDACTED" を含むこともある。
 
+// redactQuery は、署名の引数で始まるクエリを、伏せたあとも署名の引数で始まる形にする。RedactMediaID が、
+// そのあとでも署名付き URL と見分けて、ファイルの ID を伏せられるようにするため。
 func redactQuery(rawQuery string, depth int) (_ string, masked bool) {
 	if rawQuery == "" {
 		return "", false
 	}
 	values, err := url.ParseQuery(rawQuery)
+	presigned := strings.HasPrefix(rawQuery, presignedParamPrefix)
 	if err != nil {
+		if presigned {
+			return presignedParamPrefix + redactedValue, true
+		}
 		return redactedValue, true
 	}
 	for k, vs := range values {
@@ -62,7 +68,13 @@ func redactQuery(rawQuery string, depth int) (_ string, masked bool) {
 			}
 		}
 	}
-	return values.Encode(), masked
+	encoded := values.Encode()
+	if presigned && !strings.HasPrefix(encoded, presignedParamPrefix) {
+		if i := strings.Index(encoded, "&"+presignedParamPrefix); i >= 0 {
+			encoded = encoded[i+1:] + "&" + encoded[:i]
+		}
+	}
+	return encoded, masked
 }
 
 func redactURL(rawURL string, depth int) (_ string, masked bool) {

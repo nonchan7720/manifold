@@ -1,12 +1,17 @@
 package util
 
 import (
+	"errors"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-const testMediaID = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+const (
+	testMediaID    = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	otherMediaUUID = "01931b1e-7c4a-7000-8000-ffffffffffff"
+)
 
 // 保存したファイルは、ID を知っていれば認証なしで取得できるので、ログとトレースに ID を残さない。
 func TestRedactMediaID(t *testing.T) {
@@ -41,6 +46,15 @@ func TestRedactMediaID(t *testing.T) {
 		{"several", "/media/download/a.png,/media/download/b.png", "/media/download/REDACTED,/media/download/REDACTED"},
 		{"route pattern", "/media/download/{id}", "/media/download/{id}"},
 		{"no id", "/media/download/", "/media/download/"},
+		{
+			"slashes escaped twice", `"{\"u\":\"https:\\/\\/gw.example\\/media\\/download\\/` + testMediaID + `\"}"`,
+			`"{\"u\":\"https:\\/\\/gw.example\\/media\\/download\\/REDACTED\"}"`,
+		},
+		{
+			"uuid in a parameter after the url",
+			"u=%2Fmedia%2Fdownload%2F" + testMediaID + "%26order%3D" + otherMediaUUID + ": order " + otherMediaUUID,
+			"u=%2Fmedia%2Fdownload%2FREDACTED: order " + otherMediaUUID,
+		},
 		{"other path", "/media/downloads/" + testMediaID, "/media/downloads/" + testMediaID},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,7 +69,7 @@ func TestRedactMediaID(t *testing.T) {
 // /media/download/{id} から取得できる。
 func TestRedactMediaID_PresignedURL(t *testing.T) {
 	const query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&x-id=GetObject"
-	const otherID = "01931b1e-7c4a-7000-8000-ffffffffffff.pdf"
+	const otherID = otherMediaUUID + ".pdf"
 	for _, tt := range []struct{ name, in, want string }{
 		{
 			"path style", "http://s3.example/bkt/files/" + testMediaID + "?" + query,
@@ -121,6 +135,27 @@ func TestRedactMediaID_PresignedURL(t *testing.T) {
 	}
 }
 
+// クエリの秘匿値を伏せたあとでも、署名付き URL の ID は伏せられる。エラー文は、ログに書く前に
+// RedactText を通っていることがある。
+func TestRedactMediaID_PresignedURLAfterRedactText(t *testing.T) {
+	const presigned = "https://b.example/files/" + testMediaID + "?X-Amz-Algorithm=a&X-Amz-Credential=AKIA"
+	for _, tt := range []struct{ name, in, want string }{
+		{"complete", presigned + "&X-Amz-Date=1", "https://b.example/files/REDACTED?X-Amz-Algorithm=a&X-Amz-Credential=REDACTED&X-Amz-Date=1"},
+		{"truncated in an escape", "get " + presigned + "%2...", "get https://b.example/files/REDACTED?X-Amz-REDACTED..."},
+		{"followed by a semicolon", presigned + ";b=1", "https://b.example/files/REDACTED?X-Amz-REDACTED"},
+		{"parameter sorted before the signature", presigned + "&Foo=1&x-id=GetObject", "https://b.example/files/REDACTED?X-Amz-Algorithm=a&X-Amz-Credential=REDACTED&x-id=GetObject&Foo=1"},
+		{
+			"truncated in another url", "https://p.example/?a=1&u=" + url.QueryEscape(presigned+"%2"),
+			"https://p.example/?a=1&u=https%3A%2F%2Fb.example%2Ffiles%2FREDACTED%3FX-Amz-REDACTED",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, RedactMediaID(RedactText(tt.in)))
+			require.Equal(t, tt.want, RedactMediaID(RedactError(errors.New(tt.in)).Error()))
+		})
+	}
+}
+
 func TestRedactRequestURI_MediaID(t *testing.T) {
 	for _, tt := range []struct{ name, in, want string }{
 		{"path", "/media/download/" + testMediaID, "/media/download/REDACTED"},
@@ -133,6 +168,14 @@ func TestRedactRequestURI_MediaID(t *testing.T) {
 		{"query value", "/x?next=%2Fmedia%2Fdownload%2F" + testMediaID, "/x?next=%2Fmedia%2Fdownload%2FREDACTED"},
 		{"other escaped path is unchanged", "/a%20b/c%2Fd?x=1", "/a%20b/c%2Fd?x=1"},
 		{"broken escape", "/media/download/" + testMediaID + "%zz", "/media/download/REDACTED"},
+		{
+			"pre-signed url", "/files/" + testMediaID + "?X-Amz-Date=1&X-Amz-Signature=s",
+			"/files/REDACTED?X-Amz-Date=1&X-Amz-Signature=REDACTED",
+		},
+		{
+			"pre-signed url with unparsable query", "/files/" + testMediaID + "?X-Amz-Date=1&a=%zz",
+			"/files/REDACTED?X-Amz-REDACTED",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, RedactRequestURI(tt.in))

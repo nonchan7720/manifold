@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nonchan7720/manifold/pkg/config"
@@ -131,6 +133,25 @@ func (r *auditRedactor) redactArguments(raw json.RawMessage) any {
 	return r.redact(v)
 }
 
+// redactMediaIDKeys は、m のキーに含まれるファイルの ID を伏せる。伏せたキーがほかのキーと同じになる
+// 場合は、項目が記録から消えないように番号を付ける。
+func redactMediaIDKeys(m map[string]any) {
+	numbers := map[string]int{}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		redacted := util.RedactMediaID(k)
+		if redacted == k {
+			continue
+		}
+		name := redacted
+		for _, taken := m[name]; taken; _, taken = m[name] {
+			numbers[redacted] = max(numbers[redacted], 1) + 1
+			name = fmt.Sprintf("%s (%d)", redacted, numbers[redacted])
+		}
+		m[name] = m[k]
+		delete(m, k)
+	}
+}
+
 func (r *auditRedactor) redact(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -141,6 +162,7 @@ func (r *auditRedactor) redact(v any) any {
 			}
 			t[k] = r.redact(child)
 		}
+		redactMediaIDKeys(t)
 		return t
 	case []any:
 		for i, child := range t {
