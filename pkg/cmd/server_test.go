@@ -729,10 +729,30 @@ func TestNewHTTPHandler_WebSocketUpgradeSucceedsThroughLogging(t *testing.T) {
 	conn.CloseNow()
 }
 
+// syncLogBuffer は slog の出力先にするバッファ。slog のデフォルトはグローバルで、
+// 先行テストのハイジャック済み接続（/edge/ws など）がテスト終了後にもログを書くため、
+// bytes.Buffer のままだと、その書き込みとテスト側の String() がデータ競合になる。
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // TestNewHTTPHandler_Logs verifies that requests going through the shared
 // middleware chain still produce the request/response log lines.
 func TestNewHTTPHandler_Logs(t *testing.T) {
-	var logBuf bytes.Buffer
+	var logBuf syncLogBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
@@ -757,7 +777,7 @@ func TestNewHTTPHandler_Logs(t *testing.T) {
 }
 
 func TestNewHTTPHandler_SkipsProbeLogs(t *testing.T) {
-	var logBuf bytes.Buffer
+	var logBuf syncLogBuffer
 	prevLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
