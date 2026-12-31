@@ -473,6 +473,39 @@ func TestA2ABackendClient_V03CardWithoutPreferredTransport(t *testing.T) {
 	require.Equal(t, "0.3", resultMeta(t, res).ProtocolVersion)
 }
 
+// Agent Card の取得先。url にパスがあると、agentCardPath を設定しない限り、url をそのまま取得する。
+// docs/a2a-agents.md に書いている動作なので、SDK の更新で変わったら気付けるようにする。
+func TestA2ABackendClient_ResolveCard_URL(t *testing.T) {
+	t.Setenv("TEST", "true")
+	const wellKnown = "/.well-known/agent-card.json"
+	for _, tt := range []struct{ name, urlPath, cardPath, want string }{
+		{"no path", "", "", wellKnown},
+		{"root path", "/", "", wellKnown},
+		{"path is the card itself", "/agents/translator", "", "/agents/translator"},
+		{"path with agentCardPath", "/agents/translator", wellKnown, "/agents/translator" + wellKnown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &stubA2AAgent{}
+			var got string
+			stub.srv = httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					got = r.URL.Path
+					stub.serveCard(w, r)
+				}),
+			)
+			t.Cleanup(stub.srv.Close)
+			cfg := stubAgentServer(stub)
+			cfg.URL, cfg.AgentCardPath = stub.srv.URL+tt.urlPath, tt.cardPath
+			c := NewA2ABackendClient("translator", cfg, nil)
+			t.Cleanup(c.Close)
+
+			_, err := c.ListTools(t.Context(), nil)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestA2ABackendClient_EnsureCard_FetchFailureIsRetried(t *testing.T) {
 	t.Setenv("TEST", "true")
 	fail := true
