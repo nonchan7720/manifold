@@ -299,6 +299,8 @@ func bindingChanKey(origin, appSession string) string {
 // run reads frames until the connection closes or goes quiet for longer than
 // edgeHeartbeatTimeout, then drops every binding this connection owned.
 func (s *edgeConnSession) run(ctx context.Context) {
+	// 失効と切断の後始末は、接続の ctx が終わっていても行う。
+	cleanupCtx := context.WithoutCancel(ctx)
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, edgeHeartbeatTimeout)
 		var frame mcpsrv.EdgeEnvelope
@@ -311,10 +313,8 @@ func (s *edgeConnSession) run(ctx context.Context) {
 			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
 			device := s.liveDevice()
 			s.closeAllChannels()
-			if device != nil {
-				// 失効したデバイスは戻ってこないので、公開していたツールの一覧も消す。
-				s.gateway.HandleDeviceDown(context.WithoutCancel(ctx), s.identityKeys, device)
-			}
+			s.gateway.DropConnection(cleanupCtx, s.connID)
+			s.gateway.ForgetDevice(cleanupCtx, s.deviceID, device)
 			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
 			break
 		}
@@ -324,8 +324,27 @@ func (s *edgeConnSession) run(ctx context.Context) {
 	// EOF になり、実行中の tools/call がすぐ失敗する。DropConnection（セッションの Close）を
 	// 先に呼ぶと、Close が実行中の呼び出しの終了を待ち、その呼び出しは応答の来ない接続を
 	// callTimeout まで待ち続ける。
+	device := s.liveDevice()
 	s.closeAllChannels()
-	s.gateway.DropConnection(context.WithoutCancel(ctx), s.connID)
+	s.gateway.DropConnection(cleanupCtx, s.connID)
+	s.forgetIfRevoked(cleanupCtx, device)
+}
+
+// forgetIfRevoked は、切れた接続のデバイスが失効していれば、公開していたツールの一覧を消す。
+// 失効したデバイスは戻ってこない。アプリは失効（/edge/unpair）の直後に接続を閉じるので、
+// 接続中の定期的な確認（revoked）だけでは気づけない。
+//
+// 必ずバインドを外したあとに呼ぶ。先に確かめると、確認とバインドの解除の間に失効したとき、
+// /edge/unpair の側（ForgetDevice）もつながっているとみなして残してしまう。
+func (s *edgeConnSession) forgetIfRevoked(ctx context.Context, device *mcpsrv.EdgeDevice) {
+	if s.reauthenticate == nil || (device == nil && !s.gateway.HasDeviceCatalog(s.deviceID)) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
+	defer cancel()
+	if isEdgeTokenRejected(s.reauthenticate(ctx)) {
+		s.gateway.ForgetDevice(ctx, s.deviceID, device)
+	}
 }
 
 // closeAllChannels closes and forgets every channel this connection still
@@ -574,15 +593,19 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 	key := bindingChanKey("", frame.AppSession)
 	s.mu.Lock()
 	tab, ok := s.channels[key]
-	ok = ok && tab.device != nil
+	if !ok && s.hasDeviceLocked() {
+		s.mu.Unlock()
+		return // 別の appSession のデバイスセッションが動いている。遅れて届いた古いもの
+	}
+	// device.up が無いか失敗していても、前の接続が残した一覧は消す。
+	var device *mcpsrv.EdgeDevice
 	if ok {
+		device = tab.device
 		delete(s.channels, key)
 		s.closeTabLocked(tab)
 	}
 	s.mu.Unlock()
-	if ok {
-		s.gateway.HandleDeviceDown(ctx, s.identityKeys, tab.device)
-	}
+	s.gateway.HandleDeviceDown(ctx, s.identityKeys, device)
 }
 
 func (s *edgeConnSession) handleDeviceState(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
@@ -625,7 +648,7 @@ func (s *edgeConnSession) bringAppUp(
 		return
 	}
 	if tab.device != nil {
-		s.gateway.HandleDeviceDown(context.WithoutCancel(ctx), s.identityKeys, tab.device)
+		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.identityKeys, tab.device)
 	} else {
 		s.gateway.HandleAppDown(
 			context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,

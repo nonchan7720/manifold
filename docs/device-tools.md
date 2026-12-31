@@ -45,7 +45,7 @@ mcpServers:
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `provider` | string | Who provides the tools: `webmcp` (default, a browser tab) or `device` (an app on a device). Only for `transport: reverse` |
-| `packs` | []string | Packs that may be exposed (letters, digits and `-`). Every pack is allowed when omitted; an empty list is an error. Only for `provider: device` |
+| `packs` | []string | Packs that may be exposed (letters, digits and `-`). Every pack is allowed when omitted; an empty list, or `packs:` with no value, is an error. Only for `provider: device` |
 | `identity` | string | The `identities` profile that identifies the caller. Not needed with `gateway.edge.pairing.type: static` (see [User identification](design/webmcp-reverse-gateway.md#user-identification-identity-profiles)) |
 | `callTimeout` | duration | Limit for `tools/call` and `tools/list` (default `60s`) |
 
@@ -121,7 +121,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | Code | Reason | What the app does |
 | ---- | ------ | ----------------- |
 | `4401` | The edge token is invalid or was revoked | Do not reconnect; ask the user to pair again |
-| `4409` | Replaced by another device of the same user | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
+| `4409` | Replaced by another device of the same user (one that sent `device.up` later) | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
 | Others | Network loss, Manifold restarting, ... | Reconnect with exponential backoff (1 s → 30 s, with jitter) and send `device.up` with a new `appSession` |
 
 Calls in progress fail when the connection is lost.
@@ -152,7 +152,7 @@ The app can report what happens on the device as a notification in an `mcp` fram
 }
 ```
 
-Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. Events are not resent across reconnections.
+Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. It accepts up to 60 events a minute from each device and drops the rest, and does not record `data` larger than 16 KiB. Events are not resent across reconnections.
 
 ### Keeping the app safe
 

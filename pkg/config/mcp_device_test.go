@@ -86,7 +86,7 @@ mcpServers:
 	require.Nil(t, cfg.MCPServer["tablet"].Packs)
 
 	// 空の一覧や、未設定の環境変数で空になった値を「すべて許可」にしない。
-	for _, packs := range []string{`[]`, `""`, `[""]`, `${MANIFOLD_TEST_UNSET_PACKS}`} {
+	for _, packs := range []string{``, `null`, `~`, `[]`, `""`, `[""]`, `${MANIFOLD_TEST_UNSET_PACKS}`} {
 		_, err = loadFromYAML(t, head+`
   phone: {description: d, transport: reverse, provider: device, packs: `+packs+`}
 `)

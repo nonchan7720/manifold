@@ -67,6 +67,11 @@ type ReverseGateway struct {
 	// an unauthenticated caller could grow it without bound.
 	userServers map[string]*mcp.Server
 
+	// catalogDevices は、provider: device の一覧を最後に公開したデバイスの deviceId。
+	catalogDevices map[domainedge.IdentityKey]string
+
+	deviceEvents deviceEventLimiter
+
 	middlewareFn func(name string) []mcp.Middleware
 	// audit はデバイスのイベントの記録先。nil なら記録しない。
 	audit *AuditLogger
@@ -104,6 +109,8 @@ func NewReverseGateway(
 		byName:      map[string]*config.Server{},
 		byOrigin:    map[string]*config.Server{},
 		userServers: map[string]*mcp.Server{},
+
+		catalogDevices: map[domainedge.IdentityKey]string{},
 	}
 	for name, srv := range servers {
 		if !srv.IsReverseBackend() {
@@ -321,8 +328,13 @@ func (g *ReverseGateway) connectApp(
 		connected.Close()
 		return fmt.Errorf("initialize tool server for %s: %w", label, err)
 	}
+	displaced, err := g.publishAndBind(ctx, servers, bindings, handle)
+	if err != nil {
+		connected.Close()
+		return fmt.Errorf("initialize tool server for %s: %w", label, err)
+	}
 	bound = true
-	for _, previous := range g.publishAndBind(ctx, servers, bindings, handle) {
+	for _, previous := range displaced {
 		// セッションの Close は実行中の呼び出しが終わるのを待つ。ここで待つと、置き換えた
 		// 古いタブの遅い呼び出しが終わるまで、新しいタブの次の app.up を処理できない。
 		go closeDisplacedSession(context.WithoutCancel(ctx), origin, app.connID, previous)
@@ -364,7 +376,9 @@ func (g *ReverseGateway) rebuildAfterListChange(
 }
 
 // publishAndBind publishes servers and binds every one of bindings to handle,
-// returning the sessions that no identityKey uses any more. Both happen under
+// returning the sessions that no identityKey uses any more, and for a device
+// those of every device it took an identityKey from. It publishes and binds
+// nothing if a newer device already holds one (errDeviceSuperseded). All happens under
 // g.mu so that publishStillBound of the tab being replaced cannot publish its
 // catalog in between.
 func (g *ReverseGateway) publishAndBind(
@@ -372,16 +386,25 @@ func (g *ReverseGateway) publishAndBind(
 	servers map[string]*mcp.Server,
 	bindings []domainedge.Binding,
 	handle any,
-) (displaced []any) {
+) (displaced []any, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if h, ok := handle.(*deviceHandle); ok {
+		if displaced, err = g.displacedDevicesLocked(ctx, bindings, h); err != nil {
+			return nil, err
+		}
+		for _, binding := range bindings {
+			g.catalogDevices[binding.IdentityKey] = h.device.id
+		}
+	}
 	maps.Copy(g.userServers, servers)
 	for _, binding := range bindings {
-		if previous, ok := g.registry.Bind(ctx, binding, handle); ok {
+		previous, ok := g.registry.Bind(ctx, binding, handle)
+		if ok && !slices.Contains(displaced, previous) {
 			displaced = append(displaced, previous)
 		}
 	}
-	return displaced
+	return displaced, nil
 }
 
 // publishStillBound publishes the servers of those bindings that handle still

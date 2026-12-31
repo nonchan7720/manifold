@@ -218,7 +218,12 @@ func (l *AuditLogger) recordDeviceEvent(
 	if event.At != "" {
 		attrs = append(attrs, slog.String("at", l.redactor.redactString(event.At)))
 	}
-	if l.includeArguments && len(event.Data) > 0 {
+	switch {
+	case !l.includeArguments || len(event.Data) == 0:
+	case len(event.Data) > deviceMaxEventData:
+		// 途中で切ると JSON として読めず、キー名で伏せられなくなるので、丸ごと省く。
+		attrs = append(attrs, slog.Int("data_omitted_bytes", len(event.Data)))
+	default:
 		attrs = append(attrs, slog.Any("data", l.redactor.redactArguments(event.Data)))
 	}
 	l.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", attrs...)

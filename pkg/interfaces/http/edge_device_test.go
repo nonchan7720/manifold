@@ -3,6 +3,7 @@ package httphandler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -327,10 +328,7 @@ func TestEdgeDevice_Disconnect_FailsInFlightAndRecovers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the in-flight call must fail when the connection is lost")
 	}
-	require.Eventually(t, func() bool {
-		text, _ := f.call(t, "phone", "device_info")
-		return strings.Contains(text, deviceNotConnected)
-	}, 5*time.Second, 10*time.Millisecond)
+	f.waitDisconnected(t)
 	require.Equal(t, want, f.tools(t, "phone"))
 
 	f.dialDevice(t, token, "s2").up(`[]`, `null`)
@@ -387,12 +385,7 @@ func TestEdgeDevice_SecondDevice_ReplacesAndClosesFirst(t *testing.T) {
 	require.NotEqual(t, first.ready.DeviceID, second.ready.DeviceID)
 	second.app.RemoveTools("browser_navigate")
 	second.up(`[]`, `null`)
-	select {
-	case code := <-first.closed:
-		require.Equal(t, closeStatusReplaced, code)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replaced device's connection must be closed")
-	}
+	first.requireReplaced()
 	f.eventuallyTools(t, "phone", "create_pairing_code", "device_info")
 	f.requireCall(t, "device_info", "called device_info", false)
 	require.Never(t, func() bool { return len(second.closed) > 0 },
@@ -485,11 +478,15 @@ func TestEdgeDevice_Event_IsAudited(t *testing.T) {
 	require.Equal(t, map[string]any{"title": "hi", "token": "[REDACTED]"}, record["data"])
 }
 
-// 失効したデバイスは戻ってこないので、接続を切るときに一覧も消す。
-func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
-	f := newDeviceFixture(t)
-	var revoked atomic.Bool
-	const untilRecheck = time.Second
+// serveSessions は、f.url を、認証を token ごとの identityKey に置き換えた接続先に差し替える。
+// deviceId は "dev_" + token。
+func (f *deviceFixture) serveSessions(
+	t *testing.T,
+	identityKeys map[string][]domainedge.IdentityKey,
+	edit func(*edgeConnSession),
+) {
+	t.Helper()
+	var connSeq atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -498,13 +495,32 @@ func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
 		defer conn.CloseNow() //nolint: errcheck
 		var auth mcpsrv.EdgeEnvelope
 		_ = wsjson.Read(r.Context(), conn, &auth)
+		deviceID := "dev_" + auth.Token
 		_ = writeEdgeFrame(r.Context(), conn, mcpsrv.EdgeEnvelope{
-			Type: mcpsrv.EdgeFrameReady, DeviceID: "dev_1",
+			Type: mcpsrv.EdgeFrameReady, DeviceID: deviceID,
 		})
 		session := newEdgeConnSession(
-			"conn", conn, []domainedge.IdentityKey{domainedge.StaticIdentityKey}, f.gateway,
+			fmt.Sprintf("conn%d", connSeq.Add(1)), conn, identityKeys[auth.Token], f.gateway,
 		)
-		session.deviceID = "dev_1"
+		session.deviceID = deviceID
+		session.authenticatedAt = time.Now()
+		if edit != nil {
+			edit(session)
+		}
+		session.run(r.Context())
+	}))
+	t.Cleanup(server.Close)
+	f.url = wsURL(server)
+}
+
+// 失効したデバイスは戻ってこないので、接続を切るときに一覧も消す。
+func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
+	f := newDeviceFixture(t)
+	var revoked atomic.Bool
+	const untilRecheck = time.Second
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{
+		"1": {domainedge.StaticIdentityKey},
+	}, func(session *edgeConnSession) {
 		session.authenticatedAt = time.Now().Add(untilRecheck - edgeReauthInterval)
 		session.reauthenticate = func(context.Context) error {
 			if revoked.Load() {
@@ -512,12 +528,9 @@ func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
 			}
 			return nil
 		}
-		session.run(r.Context())
-	}))
-	t.Cleanup(server.Close)
-	f.url = wsURL(server)
+	})
 
-	d := f.dialDevice(t, "token", "s1")
+	d := f.dialDevice(t, "1", "s1")
 	d.up(`[]`, `null`)
 	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
 
@@ -526,4 +539,178 @@ func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
 	require.Equal(t, closeStatusUnauthorized, <-d.closed)
 	f.eventuallyTools(t, "phone", "create_pairing_code")
+}
+
+// unpair は /edge/unpair で token を失効させる。
+func (f *deviceFixture) unpair(t *testing.T, token string) {
+	t.Helper()
+	handler := NewEdgePairHandler(f.pairing, staticEdgeConfigForWS(),
+		WithOnUnpair(func(ctx context.Context, deviceID string) {
+			f.gateway.ForgetDevice(ctx, deviceID, nil)
+		}))
+	rec := httptest.NewRecorder()
+	handler.Unpair(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"/edge/unpair", strings.NewReader(`{"token":"`+token+`"}`)))
+	require.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+// waitDisconnected は、デバイスのバインドが外れるまで待つ。
+func (f *deviceFixture) waitDisconnected(t *testing.T) {
+	t.Helper()
+	session := f.agent(t, "phone")
+	require.Eventually(t, func() bool {
+		// 切断と重なった呼び出しは、案内ではなく通信のエラーで終わることがある。
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "device_info"})
+		if err != nil {
+			return false
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		return ok && strings.Contains(text.Text, deviceNotConnected)
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// 失効の直後に接続を閉じても、切断したあとに失効させても、一覧は残らない。
+func TestEdgeDevice_Unpaired_ClearsCatalog(t *testing.T) {
+	for name, unpairFirst := range map[string]bool{
+		"unpair then disconnect": true, "disconnect then unpair": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			token := issueEdgeToken(t, f.pairing)
+			d := f.dialDevice(t, token, "s1")
+			d.up(`[]`, `null`)
+			published := []string{"browser_navigate", "create_pairing_code", "device_info"}
+			f.eventuallyTools(t, "phone", published...)
+
+			if unpairFirst {
+				f.unpair(t, token)
+				require.NoError(t, d.conn.CloseNow())
+			} else {
+				require.NoError(t, d.conn.CloseNow())
+				f.waitDisconnected(t)
+				require.Equal(t, published, f.tools(t, "phone"))
+				f.unpair(t, token)
+			}
+			f.eventuallyTools(t, "phone", "create_pairing_code")
+			f.eventuallyTools(t, "tablet", "create_pairing_code")
+		})
+	}
+}
+
+// つなぎ直しの途中でキルスイッチが押されても、前の接続が残した一覧を消す。
+func TestEdgeDevice_DownWhileReconnecting_ClearsCatalog(t *testing.T) {
+	for name, sendUp := range map[string]bool{
+		"before device.up": false, "while device.up is pending": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			token := issueEdgeToken(t, f.pairing)
+			first := f.dialDevice(t, token, "s1")
+			first.up(`[]`, `null`)
+			f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+			require.NoError(t, first.conn.CloseNow())
+			f.waitDisconnected(t)
+
+			second := f.dialDevice(t, token, "s2")
+			if sendUp {
+				second.sendUpOnly()
+			}
+			second.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
+			f.eventuallyTools(t, "phone", "create_pairing_code")
+		})
+	}
+}
+
+// sendUpOnly は device.up だけを送り、initialize が届くまで待つ。アプリはまだ応答しない。
+func (d *fakeDevice) sendUpOnly() {
+	d.t.Helper()
+	d.send(mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: d.appSession,
+	})
+	require.Eventually(d.t, func() bool { return len(d.inbound) > 0 },
+		5*time.Second, 10*time.Millisecond)
+}
+
+func (d *fakeDevice) requireReplaced() {
+	d.t.Helper()
+	select {
+	case code := <-d.closed:
+		require.Equal(d.t, closeStatusReplaced, code)
+	case <-time.After(5 * time.Second):
+		d.t.Fatal("the replaced device's connection must be closed")
+	}
+}
+
+// 後勝ちは device.up を送った順で決まる。先に送ったデバイスの応答が遅れても、後のものを奪わない。
+func TestEdgeDevice_SlowerEarlierDevice_DoesNotReplaceLater(t *testing.T) {
+	f := newDeviceFixture(t)
+	keys := []domainedge.IdentityKey{domainedge.StaticIdentityKey}
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{"slow": keys, "later": keys}, nil)
+
+	slow := f.dialDevice(t, "slow", "s1")
+	slow.sendUpOnly()
+	later := f.dialDevice(t, "later", "s2")
+	later.app.RemoveTools("browser_navigate")
+	later.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "create_pairing_code", "device_info")
+
+	_, err := slow.app.Connect(t.Context(), deviceTransport{slow}, nil)
+	require.NoError(t, err)
+	slow.requireReplaced()
+	require.Equal(t, []string{"create_pairing_code", "device_info"}, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", "called device_info", false)
+	require.Empty(t, later.closed)
+}
+
+// 複数の identityKey を持つデバイスは、その一部だけを奪われても切断される。
+func TestEdgeDevice_PartlyReplaced_ClosesFirst(t *testing.T) {
+	f := newDeviceFixture(t)
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{
+		"both": {domainedge.StaticIdentityKey, "other"},
+		"one":  {domainedge.StaticIdentityKey},
+	}, nil)
+	both := f.dialDevice(t, "both", "s1")
+	both.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	one := f.dialDevice(t, "one", "s2")
+	one.app.RemoveTools("browser_navigate")
+	one.up(`[]`, `null`)
+	both.requireReplaced()
+	f.eventuallyTools(t, "phone", "create_pairing_code", "device_info")
+	f.requireCall(t, "device_info", "called device_info", false)
+	require.Empty(t, one.closed)
+}
+
+// 1 台のデバイスが監査ログを埋められないよう、イベントの数と data の大きさを制限する。
+func TestEdgeDevice_Event_IsLimited(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueEdgeToken(t, f.pairing), "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	const limit = 60
+	large := strings.Repeat("x", 16<<10)
+	for i := range limit + 5 {
+		d.send(mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameMCP, AppSession: "s1",
+			Payload: json.RawMessage(`{"jsonrpc":"2.0","method":"notifications/device/event",` +
+				`"params":{"type":"t","data":{"body":"` + large + `"}}}`),
+		})
+		// 受信バッファ（edgeIncomingBuffer）から溢れた分は捨てられるので、小分けにして待つ。
+		// 同じ接続で順に処理されるので、この応答が返れば、送ったイベントは処理済み。
+		if i%10 == 9 || i == limit+4 {
+			f.requireCall(t, "device_info", "called device_info", false)
+		}
+	}
+
+	raw, err := os.ReadFile(f.audit)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "xxxx")
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	require.Len(t, lines, limit)
+	var record map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &record))
+	require.NotContains(t, record, "data")
+	require.InDelta(t, len(large)+len(`{"body":""}`), record["data_omitted_bytes"], 0)
 }

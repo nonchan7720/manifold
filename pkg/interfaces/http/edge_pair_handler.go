@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -24,6 +25,17 @@ var (
 type EdgePairHandler struct {
 	pairing         *edgeservices.PairingService
 	forwarderGroups []*remoteaddr.Addr
+	// onUnpair は、token を失効させたあとに、その deviceId を渡して呼ぶ。nil なら何もしない。
+	onUnpair func(ctx context.Context, deviceID string)
+}
+
+// EdgePairHandlerOption は NewEdgePairHandler の任意の設定。
+type EdgePairHandlerOption func(*EdgePairHandler)
+
+// WithOnUnpair は、/edge/unpair で token を失効させたあとに fn を呼ぶ。接続していないデバイスの
+// 失効は edge 接続の側では分からないので、公開していたツールの一覧を消すのに使う。
+func WithOnUnpair(fn func(ctx context.Context, deviceID string)) EdgePairHandlerOption {
+	return func(h *EdgePairHandler) { h.onUnpair = fn }
 }
 
 // NewEdgePairHandler creates an EdgePairHandler backed by pairing. Each
@@ -39,6 +51,7 @@ type EdgePairHandler struct {
 func NewEdgePairHandler(
 	pairing *edgeservices.PairingService,
 	edgeCfg config.EdgeConfig,
+	opts ...EdgePairHandlerOption,
 ) *EdgePairHandler {
 	groups := []*remoteaddr.Addr{
 		remoteaddr.Parse().SetForwarders(rfc1918Forwarders).SetHeaders(xForwardedForHeaders),
@@ -53,7 +66,11 @@ func NewEdgePairHandler(
 			SetForwarders(edgeCfg.TrustedForwarders).
 			SetHeaders(xForwardedForHeaders))
 	}
-	return &EdgePairHandler{pairing: pairing, forwarderGroups: groups}
+	h := &EdgePairHandler{pairing: pairing, forwarderGroups: groups}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // resolveIP returns r's caller IP for /edge/pair rate limiting: the raw TCP
@@ -161,6 +178,9 @@ func (h *EdgePairHandler) Unpair(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "edge: could not revoke the edge token", slog.Any("error", err))
 		writeError(http.StatusInternalServerError, "internal_error")
 		return
+	}
+	if h.onUnpair != nil {
+		h.onUnpair(ctx, edgeservices.DeviceID(req.Token))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

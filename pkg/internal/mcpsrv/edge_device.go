@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,7 +32,20 @@ const (
 	deviceMaxPacks = 64
 	// deviceMaxLabelLen は、デバイスが申告した短い文字列をログに残すときの上限（バイト）。
 	deviceMaxLabelLen = 128
+
+	// deviceMaxEventsPerMinute は、1 台のデバイスから 1 分間に受け付けるイベントの上限。
+	// deviceMaxEventData は、監査ログに残す data の上限（バイト）。無制限だと、1 台のデバイスが
+	// 監査ログの出力先を埋め、ほかの利用者の記録まで書けなくなる。
+	deviceMaxEventsPerMinute = 60
+	deviceMaxEventData       = 16 << 10
 )
+
+// deviceSeq は、device.up を受け取った順に番号を振る。
+var deviceSeq atomic.Uint64
+
+// errDeviceSuperseded は、接続の準備をしている間に、後から device.up を送ったデバイスが先に
+// バインドされていたことを表す。
+var errDeviceSuperseded = errors.New("replaced by another device")
 
 // エージェントがそのままユーザーに案内できる文面（docs/device-tools_ja.md「エラー」）。
 var (
@@ -62,8 +78,13 @@ type EdgeDevice struct {
 	id         string
 	appSession string
 	connID     string
+	// seq は device.up を受け取った順の番号。大きいほうが新しい。
+	seq        uint64
 	requires   map[string][]string
 	disconnect func()
+	// gone は、もう戻らない（device.down か失効）ことを表す。準備中の device.up が後から
+	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。
+	gone atomic.Bool
 
 	mu    sync.Mutex
 	state deviceState
@@ -81,6 +102,7 @@ func NewEdgeDevice(
 		id:         frame.DeviceID,
 		appSession: frame.AppSession,
 		connID:     connID,
+		seq:        deviceSeq.Add(1),
 		requires:   map[string][]string{},
 		disconnect: disconnect,
 	}
@@ -205,7 +227,7 @@ func (g *ReverseGateway) HandleDeviceUp(
 	if len(g.deviceServers) == 0 {
 		return errors.New("no server with provider: device is configured")
 	}
-	return g.connectApp(ctx, identityKeys, reverseApp{
+	err := g.connectApp(ctx, identityKeys, reverseApp{
 		origin:  domainedge.DeviceOrigin,
 		connID:  device.connID,
 		servers: g.deviceServers,
@@ -225,35 +247,132 @@ func (g *ReverseGateway) HandleDeviceUp(
 			return &deviceHandle{session: session, device: device}
 		},
 	})
+	if errors.Is(err, errDeviceSuperseded) && device.disconnect != nil {
+		device.disconnect()
+	}
+	return err
 }
 
-// HandleDeviceDown は device.down を処理する。まだこのデバイスセッションにバインドされている
-// identityKey のバインドを外し、公開していたツールの一覧も消す。
+// displacedDevicesLocked は、handle が bindings を引き継ぐときに置き換えられる、ほかのデバイスの
+// ハンドルを返す。後から device.up を送ったデバイスがすでに 1 つでも持っていれば、
+// errDeviceSuperseded を返す。g.mu を持って呼ぶこと。
+//
+// Registry.Bind は、古いハンドルがほかの identityKey に残っていると置き換えを知らせない。タブは
+// それでよいが、デバイスは 1 人 1 台なので、1 つでも奪われたら接続ごと切る。残すと、アプリは
+// 一部の呼び出しが届かなくなったことに気づけない。
+func (g *ReverseGateway) displacedDevicesLocked(
+	ctx context.Context,
+	bindings []domainedge.Binding,
+	handle *deviceHandle,
+) (displaced []any, err error) {
+	for _, binding := range bindings {
+		current, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
+		h, ok := current.(*deviceHandle)
+		if !ok || h == handle {
+			continue
+		}
+		if h.device.seq > handle.device.seq {
+			return nil, errDeviceSuperseded
+		}
+		if !slices.Contains(displaced, current) {
+			displaced = append(displaced, current)
+		}
+	}
+	return displaced, nil
+}
+
+// HandleDeviceDown は device.down を処理する。device のバインドを外し、identityKeys に公開していた
+// ツールの一覧も消す。device は、対応する device.up が無いか、失敗していれば nil。
 //
 // タブの app.down（HandleAppDown）と違って一覧を残さない。device.down は、利用者がアプリの
-// キルスイッチを押したときにも届くので、エージェントから見える一覧も空にする。接続が切れた
-// だけのとき（DropConnection）は、再接続で戻るので残す。
+// キルスイッチを押したときにも届くので、エージェントから見える一覧も空にする。前の接続が残した
+// 一覧も対象にする（つなぎ直しの途中でもキルスイッチは押せる）。接続が切れただけのとき
+// （DropConnection）は、再接続で戻るので残す。
 func (g *ReverseGateway) HandleDeviceDown(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
 	device *EdgeDevice,
 ) {
+	if device == nil {
+		g.clearDeviceCatalogs(ctx, identityKeys)
+		return
+	}
+	device.gone.Store(true)
+	g.ReleaseDevice(ctx, identityKeys, device)
+}
+
+// ReleaseDevice は、まだ device にバインドされている identityKey のバインドを外す。一覧は、
+// device がもう戻らないとき（gone）だけ消す。device.up が途中で終わったときの後始末にも使う。
+func (g *ReverseGateway) ReleaseDevice(
+	ctx context.Context,
+	identityKeys []domainedge.IdentityKey,
+	device *EdgeDevice,
+) {
 	handles := make([]any, 0, len(identityKeys))
-	g.mu.Lock()
 	for _, identityKey := range identityKeys {
-		handle, ok := g.registry.Unbind(
+		if handle, ok := g.registry.Unbind(
 			ctx, identityKey, domainedge.DeviceOrigin, device.appSession, device.connID,
-		)
-		if !ok {
-			continue
-		}
-		handles = append(handles, handle)
-		for _, srv := range g.deviceServers {
-			delete(g.userServers, userServerKey(identityKey, serverScope(srv)))
+		); ok {
+			handles = append(handles, handle)
 		}
 	}
-	g.mu.Unlock()
+	if device.gone.Load() {
+		g.clearDeviceCatalogs(ctx, identityKeys)
+	}
 	closeUniqueHandles(handles, closeSessionHandle)
+}
+
+// clearDeviceCatalogs は、identityKeys のうちデバイスがつながっていないものの一覧を消す。
+func (g *ReverseGateway) clearDeviceCatalogs(
+	ctx context.Context,
+	identityKeys []domainedge.IdentityKey,
+) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, identityKey := range identityKeys {
+		g.clearDeviceCatalogLocked(ctx, identityKey)
+	}
+}
+
+func (g *ReverseGateway) clearDeviceCatalogLocked(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+) {
+	if _, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
+		return
+	}
+	for _, srv := range g.deviceServers {
+		delete(g.userServers, userServerKey(identityKey, serverScope(srv)))
+	}
+	delete(g.catalogDevices, identityKey)
+}
+
+// ForgetDevice は、失効したデバイスが公開したツールの一覧を消す。まだつながっているデバイスの
+// ものは残す（接続を閉じる側が、閉じたあとに失効を確かめて呼び直す）。ほかのデバイスが公開した
+// 一覧には触らない。device は、分かっていれば渡す。
+func (g *ReverseGateway) ForgetDevice(ctx context.Context, deviceID string, device *EdgeDevice) {
+	if device != nil {
+		device.gone.Store(true)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for identityKey, owner := range g.catalogDevices {
+		if owner == deviceID {
+			g.clearDeviceCatalogLocked(ctx, identityKey)
+		}
+	}
+}
+
+// HasDeviceCatalog は、deviceID のデバイスが公開したツールの一覧が残っているかを返す。
+func (g *ReverseGateway) HasDeviceCatalog(deviceID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, owner := range g.catalogDevices {
+		if owner == deviceID {
+			return true
+		}
+	}
+	return false
 }
 
 // deviceGuardMiddleware は、provider: device のサーバーの tools/call を、デバイスの状態で
@@ -303,6 +422,10 @@ func (g *ReverseGateway) recordDeviceEvent(
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
+	// 不正なイベントの警告もログを埋めうるので、内容を読む前に数える。
+	if !g.deviceEvents.allow(ctx, deviceID, time.Now()) {
+		return
+	}
 	var event deviceEvent
 	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" {
 		slog.WarnContext(ctx, "ignoring an invalid device event",
@@ -314,6 +437,41 @@ func (g *ReverseGateway) recordDeviceEvent(
 	for _, identityKey := range identityKeys {
 		g.audit.recordDeviceEvent(ctx, identityKey, deviceID, event)
 	}
+}
+
+// deviceEventLimiter は、デバイスごとに 1 分あたりのイベント数を数える。数は接続ではなく
+// deviceId に付けるので、つなぎ直しても戻らない。
+type deviceEventLimiter struct {
+	mu      sync.Mutex
+	windows map[string]*deviceEventWindow
+}
+
+type deviceEventWindow struct {
+	start time.Time
+	count int
+}
+
+func (l *deviceEventLimiter) allow(ctx context.Context, deviceID string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w, ok := l.windows[deviceID]
+	if !ok || now.Sub(w.start) >= time.Minute {
+		// 古いものをここで捨てるので、直近 1 分に送ってきたデバイスの分しか残らない。
+		maps.DeleteFunc(l.windows, func(_ string, w *deviceEventWindow) bool {
+			return now.Sub(w.start) >= time.Minute
+		})
+		w = &deviceEventWindow{start: now}
+		if l.windows == nil {
+			l.windows = map[string]*deviceEventWindow{}
+		}
+		l.windows[deviceID] = w
+	}
+	w.count++
+	if w.count == deviceMaxEventsPerMinute+1 {
+		slog.WarnContext(ctx, "dropping device events: too many in a minute",
+			slog.String("deviceId", deviceID), slog.Int("limit", deviceMaxEventsPerMinute))
+	}
+	return w.count <= deviceMaxEventsPerMinute
 }
 
 // deviceEvent は notifications/device/event の params。
