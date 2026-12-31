@@ -13,6 +13,10 @@ func TestRedactMediaID(t *testing.T) {
 	for _, tt := range []struct{ name, in, want string }{
 		{"path", "/media/download/" + testMediaID, "/media/download/REDACTED"},
 		{"trailing slash", "/media/download/" + testMediaID + "/", "/media/download/REDACTED/"},
+		{
+			"repeated path", "/media/download/media/download/" + testMediaID,
+			"/media/download/media/download/REDACTED",
+		},
 		{"repeated slashes", "//media//download//" + testMediaID, "//media//download//REDACTED"},
 		{
 			"url in text",
@@ -84,7 +88,17 @@ func TestRedactMediaID_PresignedURL(t *testing.T) {
 		{
 			"same id elsewhere", "copy files/" + testMediaID + " to https://b.example/" + testMediaID + "/" +
 				testMediaID + "?" + query + ": " + testMediaID[:36] + " exists",
-			"copy files/REDACTED to https://b.example/REDACTED/REDACTED?" + query + ": REDACTED exists",
+			"copy files/REDACTED.pdf to https://b.example/REDACTED.pdf/REDACTED?" + query + ": REDACTED exists",
+		},
+		{
+			"same id right after another uuid", "https://b.example/" + otherID[:36] + "." + testMediaID[:36] + "/" +
+				testMediaID + "?" + query,
+			"https://b.example/" + otherID[:36] + ".REDACTED/REDACTED?" + query,
+		},
+		{
+			"same id overlapping another uuid", "11111111-2222-3333-4444-5555" + testMediaID[:36] + " " +
+				"https://b.example/" + testMediaID + "?" + query,
+			"11111111-2222-3333-4444-5555REDACTED https://b.example/REDACTED?" + query,
 		},
 		{
 			"id of another file", "https://b.example/files/" + testMediaID + "?X-Amz-Date=1 " + otherID,

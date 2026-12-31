@@ -1,6 +1,7 @@
 package util
 
 import (
+	"iter"
 	"net/url"
 	"regexp"
 	"slices"
@@ -16,13 +17,13 @@ const urlSeparator = `(?:\\?/|%(?:25)*2[Ff])+`
 // mediaUUID は、保存するファイルに付ける UUID に一致する。
 const mediaUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 
-// mediaUUIDName は、mediaUUID と、あれば拡張子に一致する。
-var mediaUUIDName = regexp.MustCompile(`(` + mediaUUID + `)(?:\.\w+)*`)
+var mediaUUIDPattern = regexp.MustCompile(mediaUUID)
 
-// mediaID は、MediaDownloadPath に続くファイルの ID に一致する。
+// mediaID は、MediaDownloadPath に続くファイルの ID に一致する。MediaDownloadPath が続けて現れても、
+// 最後のものに続く部分を ID とする。
 var mediaID = func() *regexp.Regexp {
 	prefix := strings.ReplaceAll(regexp.QuoteMeta(MediaDownloadPath), "/", urlSeparator)
-	return regexp.MustCompile(prefix + urlSeparator + `([\w.~%-]+)`)
+	return regexp.MustCompile(`(?:` + prefix + `)+` + urlSeparator + `([\w.~%-]+)`)
 }()
 
 // presignedMediaID は、S3 の署名付き URL の末尾にあるファイルの ID（UUID と拡張子）に一致する。
@@ -45,8 +46,8 @@ func MediaIDs(text string, sources ...string) []TextRange {
 	known := map[string]bool{}
 	addKnown := func(source string, ids []TextRange) {
 		for _, id := range ids {
-			for _, match := range mediaUUIDName.FindAllStringSubmatch(source[id.Start:id.End], -1) {
-				known[match[1]] = true
+			for uuid := range mediaUUIDs(source[id.Start:id.End]) {
+				known[uuid] = true
 			}
 		}
 	}
@@ -55,13 +56,26 @@ func MediaIDs(text string, sources ...string) []TextRange {
 		addKnown(source, mediaURLIDs(source))
 	}
 	if len(known) > 0 {
-		for _, match := range mediaUUIDName.FindAllStringSubmatchIndex(text, -1) {
-			if known[text[match[2]:match[3]]] {
-				ids = append(ids, TextRange{Start: match[0], End: match[1]})
+		for uuid, start := range mediaUUIDs(text) {
+			if known[uuid] {
+				ids = append(ids, TextRange{Start: start, End: start + len(uuid)})
 			}
 		}
 	}
 	return mergeRanges(ids)
+}
+
+// mediaUUIDs は、text に含まれる UUID と、その位置を順に返す。前の UUID と重なるものも返す。
+func mediaUUIDs(text string) iter.Seq2[string, int] {
+	return func(yield func(string, int) bool) {
+		for from := 0; ; {
+			match := mediaUUIDPattern.FindStringIndex(text[from:])
+			if match == nil || !yield(text[from+match[0]:from+match[1]], from+match[0]) {
+				return
+			}
+			from += match[0] + 1
+		}
+	}
 }
 
 // mediaURLIDs は、text に含まれるダウンロード URL と署名付き URL の、ID の範囲を返す。

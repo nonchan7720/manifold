@@ -81,37 +81,42 @@ func (r *auditRedactor) redactResourceURI(uri string) string {
 func (r *auditRedactor) redactWithIDs(s string, ids []util.TextRange) string {
 	for _, re := range r.patterns {
 		if len(ids) > 0 {
-			matches := re.FindAllStringIndex(s, -1)
-			for i := range ids {
-				ids[i] = rangeAfterRedaction(ids[i], matches)
-			}
+			ids = rangesAfterRedaction(ids, re.FindAllStringIndex(s, -1))
 		}
 		s = re.ReplaceAllLiteralString(s, config.AuditRedactReplacement)
 	}
 	return util.RedactRanges(s, ids)
 }
 
-// rangeAfterRedaction は、matches（重ならず、位置の順）をそれぞれ config.AuditRedactReplacement に
-// 置き換えたあとの、id の範囲を返す。端に掛かる一致は範囲から除き、丸ごと置き換わったものは空の範囲にする。
-func rangeAfterRedaction(id util.TextRange, matches [][]int) util.TextRange {
+// rangesAfterRedaction は、matches（重ならず、位置の順）をそれぞれ config.AuditRedactReplacement に
+// 置き換えたあとの、ids（位置の順）の範囲を返す。端に掛かる一致は範囲から除き、丸ごと置き換わったものは
+// 空の範囲にする。
+func rangesAfterRedaction(ids []util.TextRange, matches [][]int) []util.TextRange {
 	const size = len(config.AuditRedactReplacement)
-	start, end := id.Start, id.End
-	shift := 0 // 前にある一致の置き換えで、位置がずれた長さ
-	for _, match := range matches {
-		from, to := match[0], match[1]
-		if to <= id.Start {
-			start += size - (to - from)
-		} else if from <= id.Start {
-			start = from + shift + size
+	moved := make([]util.TextRange, len(ids))
+	// 先頭と末尾を別に、matches を 1 度ずつたどる。shift は、通り過ぎた一致の置き換えで位置がずれた長さ。
+	next, shift := 0, 0
+	for i, id := range ids {
+		for ; next < len(matches) && matches[next][1] <= id.Start; next++ {
+			shift += size - (matches[next][1] - matches[next][0])
 		}
-		if to < id.End {
-			end += size - (to - from)
-		} else if from < id.End {
-			end = from + shift
+		moved[i].Start = id.Start + shift
+		if next < len(matches) && matches[next][0] <= id.Start {
+			moved[i].Start = matches[next][0] + shift + size
 		}
-		shift += size - (to - from)
 	}
-	return util.TextRange{Start: start, End: max(start, end)}
+	next, shift = 0, 0
+	for i, id := range ids {
+		for ; next < len(matches) && matches[next][1] < id.End; next++ {
+			shift += size - (matches[next][1] - matches[next][0])
+		}
+		end := id.End + shift
+		if next < len(matches) && matches[next][0] < id.End {
+			end = matches[next][0] + shift
+		}
+		moved[i].End = max(moved[i].Start, end)
+	}
+	return moved
 }
 
 // redactArguments は引数の JSON のうち、伏せるキー名の値と、patterns に一致する

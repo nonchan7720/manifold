@@ -166,7 +166,7 @@ func TestAuditMiddleware_RedactsResourceURI(t *testing.T) {
 }
 
 // 保存したファイルの URL は、resources/read の URI としても渡される。クエリを伏せたあとでは署名付き URL と
-// 分からないので、伏せる前に見分ける。
+// 分からないので、伏せる前に見分ける。拡張子は秘匿値ではないので、残ってよい。
 func TestAuditMiddleware_ResourceURI_OmitsStoredFileID(t *testing.T) {
 	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
 	for _, tc := range []struct {
@@ -174,12 +174,12 @@ func TestAuditMiddleware_ResourceURI_OmitsStoredFileID(t *testing.T) {
 		patterns  []string
 		want      string
 	}{
-		{"pre-signed URL", "https://b.example/files/" + id + "?X-Amz-Date=1", nil, "https://b.example/files/REDACTED?REDACTED"},
-		{"ID twice in the path", "https://b.example/" + id + "/" + id + "?X-Amz-Date=1", nil, "https://b.example/REDACTED/REDACTED?REDACTED"},
+		{"pre-signed URL", "https://b.example/files/" + id + "?X-Amz-Date=1", nil, "https://b.example/files/REDACTED.pdf?REDACTED"},
+		{"ID twice in the path", "https://b.example/" + id + "/" + id + "?X-Amz-Date=1", nil, "https://b.example/REDACTED.pdf/REDACTED.pdf?REDACTED"},
 		{
 			"download URL and pre-signed URL",
 			"https://b.example/media/download/x/" + id + "?X-Amz-Date=1", nil,
-			"https://b.example/media/download/REDACTED/REDACTED?REDACTED",
+			"https://b.example/media/download/REDACTED/REDACTED.pdf?REDACTED",
 		},
 		{"download URL", "https://gw.example/media/download/" + id, nil, "https://gw.example/media/download/REDACTED"},
 		{
