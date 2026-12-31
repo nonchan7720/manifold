@@ -188,6 +188,22 @@ func TestRedactRequestURI_MediaID(t *testing.T) {
 			"pre-signed url with unparsable query", "/files/" + testMediaID + "?X-Amz-Date=1&a=%zz",
 			"/files/REDACTED?X-Amz-REDACTED",
 		},
+		{
+			"same id in query", "/media/download/" + testMediaID + "?name=" + testMediaID,
+			"/media/download/REDACTED?name=REDACTED.pdf",
+		},
+		{
+			"same id in path", "/x/" + testMediaID + "?next=/media/download/" + testMediaID,
+			"/x/REDACTED.pdf?next=%2Fmedia%2Fdownload%2FREDACTED",
+		},
+		{
+			"same id after escaped route", "/medi%61/download/" + testMediaID + "?name=" + testMediaID,
+			"/media/download/REDACTED?name=REDACTED.pdf",
+		},
+		{
+			"other uuid in query", "/media/download/" + testMediaID + "?order=" + otherMediaUUID,
+			"/media/download/REDACTED?order=" + otherMediaUUID,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, RedactRequestURI(tt.in))
