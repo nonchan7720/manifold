@@ -15,7 +15,7 @@ import (
 // write is invoked with the multipart.Writer on the goroutine; whatever it writes is
 // piped to the reader as it's produced. Any error write returns is delivered to the
 // reader side via CloseWithError, so a consumer such as io.Copy or http.Client.Do
-// observes the same error writeMultipartValue/writeMultipartFile would have produced had
+// observes the same error writeMultipartParts would have produced had
 // the caller run them synchronously against a buffer. The trailing multipart boundary
 // (mw.Close) is written automatically after write returns; its error is only surfaced
 // when write itself succeeded, so a real field-write failure is never masked by a
@@ -25,7 +25,7 @@ import (
 // returned io.ReadCloser is closed (by the caller's own cleanup, or because
 // net/http.Transport closes a request's Body once it's done with it — on both success and
 // failure), any subsequent write into the pipe (inside write's call chain, e.g. via
-// writeMultipartValue's io.Copy or part.Write) returns io.ErrClosedPipe, which propagates
+// writeMultipartFile's io.Copy or part.Write) returns io.ErrClosedPipe, which propagates
 // back out as write's error, and the goroutine exits promptly instead of blocking on a
 // pipe nobody will ever drain again.
 func newMultipartStreamBody(write func(mw *multipart.Writer) error) (io.ReadCloser, string) {

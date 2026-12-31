@@ -16,6 +16,30 @@ const (
 	multipartContentType  = "multipart/form-data"
 )
 
+// selectRequestContent は、リクエストボディの content から、ツールの引数に載せて送るメディアタイプ mt と、
+// その種類 kind（jsonContentType など）を選ぶ。JSON、urlencoded、multipart の順に、スキーマのあるものを
+// 使う。どれにもスキーマが無ければ、同じ順で先にあるものを返す。
+//
+// input schema を作る側と送る側は、必ずこの関数で選ぶ。別々に選ぶと、引数に載せたフィールドを送らない
+// ことがある（スキーマの無い application/json と、フォームが併記されているときなど）。
+func selectRequestContent(content openapi3.Content) (kind string, mt *openapi3.MediaType) {
+	for _, candidate := range []string{
+		jsonContentType, urlencodedContentType, multipartContentType,
+	} {
+		_, found := requestContent(content, candidate)
+		if found == nil {
+			continue
+		}
+		if found.Schema != nil && found.Schema.Value != nil {
+			return candidate, found
+		}
+		if mt == nil {
+			kind, mt = candidate, found
+		}
+	}
+	return kind, mt
+}
+
 // requestContent は、リクエストボディの content から、kind（jsonContentType など）として送る
 // メディアタイプを選ぶ。contentType は送るときの Content-Type。無ければ mt は nil。
 //

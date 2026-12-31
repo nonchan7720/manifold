@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -841,7 +842,7 @@ func newFormParameterVisited(
 //
 // 配列スキーマは Properties を持たず Items にアイテムスキーマを持つ。アイテムが object
 // （report_form_inputs の各要素など）の場合、その properties / discriminator 情報を配列自身
-// の formParameter にマージし、writeMultipartValue が配列の各要素（map[string]any）を展開
+// の formParameter にマージし、visitMultipartValue が配列の各要素（map[string]any）を展開
 // する際に同じ formParameter を使い回せるようにする。
 func (p *formParameter) addArrayItems(
 	itemSchema *openapi3.Schema,
@@ -1058,7 +1059,7 @@ func buildFormPropertySchemaLimit(prop *openapi3.Schema, limit *walkLimit) map[s
 // 見る。循環で再訪したスキーマや上限を超えたスキーマでは、それ以上再帰せず浅いオブジェクト表現を返す。
 //
 // format: binary のリーフには、ネストの深さに関わらず binaryFieldMCPSchema によるファイル用
-// スキーマ（oneOf + _meta.manifold）を付与する。writeMultipartValue / writeURLEncodedValue が
+// スキーマ（oneOf + _meta.manifold）を付与する。visitMultipartValue / writeURLEncodedValue が
 // ネストした object/array をブラケット記法のフィールド名へ再帰的に展開するため、multipart では
 // ネスト配下の binary も writeMultipartFile で実際に解決される。
 func buildFormPropertySchemaVisited( //nolint: gocyclo
@@ -1139,7 +1140,7 @@ func buildFormPropertySchemaVisited( //nolint: gocyclo
 			}
 			// プロパティ名は sanitizeParamName で MCP スキーマ上安全な名前に変換する
 			// （トップレベルのフォームパラメータと同じ規約）。元の名前への復元は
-			// writeMultipartValue/writeURLEncodedValue が formParameter.parameters
+			// visitMultipartValue/writeURLEncodedValue が formParameter.parameters
 			// （newFormParameterVisited が同じ規則で構築する originalName）を使って行う。
 			properties[sanitizeParamName(propName)] = buildFormPropertySchemaVisited(
 				propRef.Value,
@@ -1355,28 +1356,20 @@ func extractParameters(operation *openapi3.Operation) extractParameter {
 	}
 
 	if operation.RequestBody != nil && operation.RequestBody.Value != nil {
-		content := operation.RequestBody.Value.Content
-		_, jsonBody := requestContent(content, jsonContentType)
-		_, urlencodedBody := requestContent(content, urlencodedContentType)
-		_, multipartBody := requestContent(content, multipartContentType)
-		switch {
-		case jsonBody != nil:
+		kind, mt := selectRequestContent(operation.RequestBody.Value.Content)
+		var param formParameter
+		if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
+			param = newFormParameter(mt.Schema.Value)
+		}
+		switch kind {
+		case jsonContentType:
 			bodyParams = append(bodyParams, "body")
-			mt := jsonBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				bodyFormParam = newFormParameter(mt.Schema.Value)
-			}
-		case urlencodedBody != nil:
-			mt := urlencodedBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				formParams = newFormParameter(mt.Schema.Value).parameters
-			}
-		case multipartBody != nil:
+			bodyFormParam = param
+		case urlencodedContentType:
+			formParams = param.parameters
+		case multipartContentType:
 			isMultipart = true
-			mt := multipartBody
-			if mt.Schema != nil && mt.Schema.Value != nil {
-				formParams = newFormParameter(mt.Schema.Value).parameters
-			}
+			formParams = param.parameters
 		}
 	}
 	return extractParameter{
@@ -1631,10 +1624,11 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 		if baseDesc == "" {
 			baseDesc = "Request body"
 		}
-		content := rb.Content
-
-		if _, mt := requestContent(content, jsonContentType); mt != nil && mt.Schema != nil &&
-			mt.Schema.Value != nil {
+		kind, mt := selectRequestContent(rb.Content)
+		switch {
+		case mt == nil || mt.Schema == nil || mt.Schema.Value == nil:
+			// 引数に載せるものが無い。
+		case kind == jsonContentType:
 			schema := mt.Schema.Value
 			if len(schema.AllOf) > 0 {
 				schema = mergeAllOf(schema)
@@ -1666,39 +1660,30 @@ func BuildInputSchemaLimited( //nolint: gocyclo
 			if rb.Required {
 				required = append(required, "body")
 			}
-		} else {
+		default:
 			// Form content types: each schema property becomes a top-level input field.
-			var formSchema *openapi3.Schema
-			for _, kind := range []string{urlencodedContentType, multipartContentType} {
-				_, mt := requestContent(content, kind)
-				if mt != nil && mt.Schema != nil && mt.Schema.Value != nil {
-					formSchema = mt.Schema.Value
-					break
+			formSchema := mt.Schema.Value
+			if len(formSchema.AllOf) > 0 {
+				formSchema = mergeAllOf(formSchema)
+			}
+			schemaRequired := map[string]bool{}
+			for _, r := range formSchema.Required {
+				schemaRequired[r] = true
+			}
+			formRequired := []string{}
+			for propName, propRef := range formSchema.Properties {
+				if propRef == nil || propRef.Value == nil {
+					continue
+				}
+				name := sanitizeParamName(propName)
+				properties[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
+				if schemaRequired[propName] {
+					formRequired = append(formRequired, name)
 				}
 			}
-			if formSchema != nil {
-				if len(formSchema.AllOf) > 0 {
-					formSchema = mergeAllOf(formSchema)
-				}
-				schemaRequired := map[string]bool{}
-				for _, r := range formSchema.Required {
-					schemaRequired[r] = true
-				}
-				formRequired := []string{}
-				for propName, propRef := range formSchema.Properties {
-					if propRef == nil || propRef.Value == nil {
-						continue
-					}
-					name := sanitizeParamName(propName)
-					properties[name] = buildFormPropertySchemaLimit(propRef.Value, limit)
-					if schemaRequired[propName] {
-						formRequired = append(formRequired, name)
-					}
-				}
-				// map 走査由来の部分だけソートし、パラメータ由来の並び（spec の宣言順）は保つ
-				slices.Sort(formRequired)
-				required = append(required, formRequired...)
-			}
+			// map 走査由来の部分だけソートし、パラメータ由来の並び（spec の宣言順）は保つ
+			slices.Sort(formRequired)
+			required = append(required, formRequired...)
 		}
 	}
 
@@ -2283,30 +2268,33 @@ func expandFormValue(
 	}
 }
 
-// writeMultipartValue はフォーム値 1 件を multipart ボディに書き込む。値がネストした
+// multipartVisitor は、multipart のパート 1 つにする値を受け取る。file はファイルのパートかどうか。
+type multipartVisitor func(name string, value any, file bool) error
+
+// visitMultipartValue は、フォーム値 1 件から作るパートを順に visit へ渡す。値がネストした
 // object/array の場合は expandFormValue でブラケット記法（"parent[key]" / "parent[0]"）の
-// フィールド名へ再帰的に展開する。展開先の formParameter で isFile が true なら
-// writeMultipartFile を使う（ネストの中の format: binary フィールドもここで解決される）。
-func writeMultipartValue(
-	ctx context.Context,
-	writer *multipart.Writer,
-	name string,
-	value any,
-	param formParameter,
+// フィールド名へ再帰的に展開する。展開先の formParameter で isFile が true ならファイルのパートに
+// する（ネストの中の format: binary フィールドもここで解決される）。
+//
+// パートを書き込む側（writeMultipartParts）も、パートがあるかを調べる側（hasMultipartPart）も、
+// この関数で値をたどる。別々に判定すると、書き込むファイルがあるのにボディを送らなかったり、
+// 空のボディを送ったりする。
+func visitMultipartValue(
+	name string, value any, param formParameter, visit multipartVisitor,
 ) error {
 	if param.isFile {
 		if items, ok := value.([]any); ok {
-			return writeMultipartFileItems(ctx, writer, name, items, param)
+			return visitMultipartFileItems(name, items, param, visit)
 		}
 		if param.fileAt(value) {
-			return writeMultipartFile(ctx, writer, name, value)
+			return visit(name, value, true)
 		}
 		param = param.withoutFile()
 	}
 
 	if entries, expanded := expandFormValue(name, value, param); expanded {
 		for _, e := range entries {
-			if err := writeMultipartValue(ctx, writer, e.name, e.value, e.param); err != nil {
+			if err := visitMultipartValue(e.name, e.value, e.param, visit); err != nil {
 				return err
 			}
 		}
@@ -2316,20 +2304,16 @@ func writeMultipartValue(
 	if isEmptyFormValue(value) {
 		return nil
 	}
-	return writer.WriteField(name, stringifyParamValue(value))
+	return visit(name, value, false)
 }
 
-// writeMultipartFileItems は、isFile な位置に来た配列の要素を順に書き込む。
-func writeMultipartFileItems(
-	ctx context.Context,
-	writer *multipart.Writer,
-	name string,
-	items []any,
-	param formParameter,
+// visitMultipartFileItems は、isFile な位置に来た配列の要素を順にたどる。
+func visitMultipartFileItems(
+	name string, items []any, param formParameter, visit multipartVisitor,
 ) error {
 	for i, item := range items {
 		if param.fileAt(item) {
-			if err := writeMultipartFile(ctx, writer, name, item); err != nil {
+			if err := visit(name, item, true); err != nil {
 				return err
 			}
 			continue
@@ -2338,8 +2322,8 @@ func writeMultipartFileItems(
 		if isEmptyFormValue(item) {
 			continue
 		}
-		if err := writeMultipartValue(
-			ctx, writer, fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(),
+		if err := visitMultipartValue(
+			fmt.Sprintf("%s[%d]", name, i), item, param.nonFileItem(), visit,
 		); err != nil {
 			return err
 		}
@@ -2347,8 +2331,40 @@ func writeMultipartFileItems(
 	return nil
 }
 
+// visitMultipart は、input から作る multipart のパートを順に visit へ渡す（OpenAPI 3.x 用）。
+func (p extractParameter) visitMultipart(input map[string]any, visit multipartVisitor) error {
+	for name, param := range p.formParams {
+		v := input[name]
+		if isEmptyFormValue(v) {
+			continue
+		}
+		if err := visitMultipartValue(param.originalName, v, param, visit); err != nil {
+			return fmt.Errorf("error writing multipart field %s: %w", param.originalName, err)
+		}
+	}
+	return nil
+}
+
+// writeMultipartParts は、walk がたどるパートを writer に書き込む。
+func writeMultipartParts(
+	ctx context.Context, writer *multipart.Writer, walk func(multipartVisitor) error,
+) error {
+	return walk(func(name string, value any, file bool) error {
+		if file {
+			return writeMultipartFile(ctx, writer, name, value)
+		}
+		return writer.WriteField(name, stringifyParamValue(value))
+	})
+}
+
+// hasMultipartPart は、walk がたどるパートが 1 つでもあるかを返す。ファイルの内容は取得しない。
+func hasMultipartPart(walk func(multipartVisitor) error) bool {
+	found := errors.New("found")
+	return walk(func(string, any, bool) error { return found }) != nil
+}
+
 // writeURLEncodedValue はフォーム値 1 件を application/x-www-form-urlencoded の url.Values に
-// 書き込む。ネストした object/array は writeMultipartValue と同じく expandFormValue で
+// 書き込む。ネストした object/array は visitMultipartValue と同じく expandFormValue で
 // ブラケット記法のフィールド名へ展開する。isFile な位置の値は、urlencoded ではファイルをパートと
 // して送れないため、writeMultipartFile と同じ resolveFileFieldValue でファイル内容（バイト列）を
 // 解決し、それを文字列として url.Values に入れる（base64 化などの変換はせず、値のエンコードは
@@ -2489,10 +2505,10 @@ func normalizeJSONBodyFileArray(
 // プロパティ名を child.originalName（元の OpenAPI プロパティ名）へ復元しつつ、format: binary の
 // 位置に来た値を resolveURLEncodedFileContent で解決したバイト列の base64 文字列へ置き換える。
 // ネストした object/array の展開規則（判別子ブランチの解決、originalName への復元）は
-// writeMultipartValue/expandFormValue と揃える。name はエラーメッセージ用のフィールド識別子。
+// visitMultipartValue/expandFormValue と揃える。name はエラーメッセージ用のフィールド識別子。
 //
 // 空値（nil / 空文字列）は isEmptyFormValue で判定し、変換せずそのまま返す。form 系
-// （writeMultipartValue/writeURLEncodedValue）はフィールド自体を省略するが、JSON では
+// （visitMultipartValue/writeURLEncodedValue）はフィールド自体を省略するが、JSON では
 // null を明示的に送る慣習があるため、キーごと落とすのではなく値をそのまま通す。
 func normalizeJSONBody(
 	ctx context.Context,
@@ -2632,27 +2648,16 @@ func CreateToolFunction( //nolint: gocyclo
 		var bodyContentType string
 
 		if len(extractParameter.formParams) > 0 { //nolint: nestif
-			if extractParameter.isMultipart {
-				formParams := extractParameter.formParams
+			walk := func(visit multipartVisitor) error {
+				return extractParameter.visitMultipart(input, visit)
+			}
+			switch {
+			case extractParameter.isMultipart && !methodAlwaysSendsBody(original_method) &&
+				!hasMultipartPart(walk):
+				// GET / DELETE で送るパートが無い。空の multipart も、Content-Type も送らない。
+			case extractParameter.isMultipart:
 				pr, ct := newMultipartStreamBody(func(mw *multipart.Writer) error {
-					for param_name, param := range formParams {
-						v := input[param_name]
-						if v == nil {
-							continue
-						}
-						if s, ok := v.(string); ok && s == "" {
-							continue
-						}
-						field_name := param.originalName
-						if err := writeMultipartValue(ctx, mw, field_name, v, param); err != nil {
-							return fmt.Errorf(
-								"error writing multipart field %s: %w",
-								field_name,
-								err,
-							)
-						}
-					}
-					return nil
+					return writeMultipartParts(ctx, mw, walk)
 				})
 				// pr is always safe to Close after the request completes (or fails to
 				// even start): once its writer goroutine finishes, further Close calls
@@ -2662,7 +2667,7 @@ func CreateToolFunction( //nolint: gocyclo
 				defer pr.Close() //nolint: errcheck
 				bodyReader = pr
 				bodyContentType = ct
-			} else {
+			default:
 				formValues := url.Values{}
 				for param_name, param := range extractParameter.formParams {
 					v := input[param_name]

@@ -17,7 +17,7 @@ import (
 // recordingAPI は、届いたリクエストのパス・Content-Type・ボディを記録するサーバー。
 type recordingAPI struct {
 	*httptest.Server
-	path, contentType, body string
+	path, query, contentType, body string
 }
 
 func newRecordingAPI(t *testing.T) *recordingAPI {
@@ -26,7 +26,8 @@ func newRecordingAPI(t *testing.T) *recordingAPI {
 	rec := &recordingAPI{}
 	rec.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		rec.path, rec.contentType, rec.body = r.URL.Path, r.Header.Get("Content-Type"), string(body)
+		rec.path, rec.query = r.URL.Path, r.URL.RawQuery
+		rec.contentType, rec.body = r.Header.Get("Content-Type"), string(body)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(rec.Close)
@@ -342,5 +343,191 @@ func TestGetBaseUrlFromSwagger_NoHost_UsesBasePathOnlyWithoutSpecDirectory(t *te
 			spec := &openapi2.T{BasePath: tt.basePath}
 			require.Equal(t, tt.want, GetBaseUrlFromSwagger(t.Context(), spec, tt.specPath))
 		})
+	}
+}
+
+// スキーマの無いメディアタイプは、ツールの引数に載せられない。スキーマのあるものが別にあれば、引数に
+// 載せるのも、送るのも、そちらにする。
+func TestRequestBody_SkipsMediaTypeWithoutSchema(t *testing.T) {
+	const (
+		jsonType  = "application/json"
+		urlType   = "application/x-www-form-urlencoded"
+		multiType = "multipart/form-data"
+	)
+	form := map[string]any{"p0": "v"}
+	for _, tt := range []struct {
+		name       string
+		withSchema string
+		noSchema   []string
+		input      map[string]any
+		wantProp   string
+		wantType   string
+		wantBody   string
+	}{
+		{"json without schema and urlencoded", urlType, []string{jsonType}, form, "p0", urlType, "p0=v"},
+		{"json without schema and multipart", multiType, []string{jsonType}, form, "p0", multiType, `name="p0"`},
+		{"urlencoded without schema and multipart", multiType, []string{urlType}, form, "p0", multiType, `name="p0"`},
+		{"only multipart has a schema", multiType, []string{jsonType, urlType}, form, "p0", multiType, `name="p0"`},
+		{
+			"forms without schema and json", jsonType, []string{urlType, multiType},
+			map[string]any{"body": form}, "body", jsonType, `{"p0":"v"}`,
+		},
+		{
+			// 引数の一覧には出ないが、渡された body は送る。
+			"only json without schema", "", []string{jsonType},
+			map[string]any{"body": form}, "", jsonType, `{"p0":"v"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var mediaTypes []string
+			if tt.withSchema != "" {
+				mediaTypes = append(mediaTypes, tt.withSchema)
+			}
+			op := requestBodyOperation(mediaTypes...)
+			for _, mediaType := range tt.noSchema {
+				op.RequestBody.Value.Content[mediaType] = &openapi3.MediaType{}
+			}
+
+			properties, _ := BuildInputSchema(op)["properties"].(map[string]any)
+			if tt.wantProp == "" {
+				require.Empty(t, properties)
+			} else {
+				require.Len(t, properties, 1)
+				require.Contains(t, properties, tt.wantProp)
+			}
+
+			api := newRecordingAPI(t)
+			_, _, err := CreateToolFunction(
+				http.DefaultClient, "/x", "post", op, api.URL, nil, false,
+			)(t.Context(), tt.input)
+			require.NoError(t, err)
+			gotType, _, _ := strings.Cut(api.contentType, ";")
+			require.Equal(t, tt.wantType, gotType)
+			require.Contains(t, api.body, tt.wantBody)
+		})
+	}
+}
+
+// GET / DELETE では、値を 1 つも渡さなければ、空の multipart も Content-Type も送らない。
+func TestCreateToolFunction_Multipart_NoValues(t *testing.T) {
+	const multiType = "multipart/form-data"
+	withJSON := requestBodyOperation(multiType)
+	withJSON.RequestBody.Value.Content["application/json"] = &openapi3.MediaType{}
+	// Swagger 2.x が multipart で送るのは、ファイルのパラメータがあるとき。
+	swagger := &openapi2.Operation{Parameters: []*openapi2.Parameter{
+		{Name: "p0", In: "formData", Type: &openapi3.Types{"string"}},
+		{Name: "f0", In: "formData", Type: &openapi3.Types{"file"}},
+	}}
+	builders := map[string]func(method, baseURL string) ToolFunc{
+		"openapi": func(method, baseURL string) ToolFunc {
+			return CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				method,
+				requestBodyOperation(multiType),
+				baseURL,
+				nil,
+				false,
+			)
+		},
+		"openapi with a schemaless json": func(method, baseURL string) ToolFunc {
+			return CreateToolFunction(
+				http.DefaultClient,
+				"/x",
+				method,
+				withJSON,
+				baseURL,
+				nil,
+				false,
+			)
+		},
+		"swagger": func(method, baseURL string) ToolFunc {
+			return CreateToolFunctionSwagger(
+				http.DefaultClient, "/x", method, swagger, nil, &openapi2.T{}, baseURL, nil, false,
+			)
+		},
+	}
+	for name, build := range builders {
+		for _, method := range []string{"get", "delete"} {
+			t.Run(name+" "+method, func(t *testing.T) {
+				api := newRecordingAPI(t)
+				call := build(method, api.URL)
+				for _, input := range []map[string]any{
+					{}, {"p0": nil}, {"p0": ""}, {"p0": []any{}}, {"p0": []any{"", nil}},
+					{"p0": map[string]any{}}, {"p0": map[string]any{"child": []any{}}},
+				} {
+					_, _, err := call(t.Context(), input)
+					require.NoError(t, err)
+					require.Empty(t, api.contentType, "%v", input)
+					require.Empty(t, api.body, "%v", input)
+				}
+				for _, value := range []any{"v", false, 0} {
+					_, _, err := call(t.Context(), map[string]any{"p0": value})
+					require.NoError(t, err)
+					require.Contains(t, api.contentType, multiType)
+					require.Contains(t, api.body, `name="p0"`)
+				}
+			})
+		}
+		t.Run(name+" post", func(t *testing.T) {
+			api := newRecordingAPI(t)
+			_, _, err := build("post", api.URL)(t.Context(), map[string]any{})
+			require.NoError(t, err)
+			require.Contains(t, api.contentType, multiType)
+		})
+	}
+}
+
+// 空のファイルも 1 つのパートになるので、GET / DELETE でも送る。ファイルの指定が無い配列は送らない。
+func TestCreateToolFunction_Multipart_EmptyFileIsAPart(t *testing.T) {
+	file := openapi3.NewStringSchema().WithFormat("binary")
+	op := multipartOperation(openapi3.NewObjectSchema().
+		WithProperty("files", openapi3.NewArraySchema().WithItems(file)).
+		WithProperty("nested", openapi3.NewObjectSchema().
+			WithProperty("files", openapi3.NewArraySchema().WithItems(file))))
+	for _, method := range []string{"get", "delete", "post"} {
+		t.Run(method, func(t *testing.T) {
+			api := newRecordingAPI(t)
+			call := CreateToolFunction(http.DefaultClient, "/x", method, op, api.URL, nil, false)
+			for _, tt := range []struct {
+				input map[string]any
+				want  int
+			}{
+				{map[string]any{"files": []any{""}}, 1},
+				{map[string]any{"files": []any{map[string]any{"text": ""}}}, 1},
+				{map[string]any{"nested": map[string]any{"files": []any{"", ""}}}, 2},
+				{map[string]any{"files": []any{}}, 0},
+				{map[string]any{"nested": map[string]any{"files": []any{}}}, 0},
+			} {
+				_, _, err := call(t.Context(), tt.input)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, strings.Count(api.body, "filename="), "%v", tt.input)
+				if tt.want == 0 && method != "post" {
+					require.Empty(t, api.contentType, "%v", tt.input)
+					require.Empty(t, api.body, "%v", tt.input)
+				}
+			}
+		})
+	}
+}
+
+// 同じ名前の query パラメータとフォームのフィールドは、ツールの引数が 1 つになり、値を両方に送る。
+// スキーマの無い application/json が併記されていても変わらない。
+func TestCreateToolFunction_FormFieldNamedLikeQueryParameter(t *testing.T) {
+	for _, schemalessJSON := range []bool{false, true} {
+		op := requestBodyOperation("application/x-www-form-urlencoded")
+		op.Parameters = openapi3.Parameters{{
+			Value: openapi3.NewQueryParameter("p0").WithSchema(openapi3.NewStringSchema()),
+		}}
+		if schemalessJSON {
+			op.RequestBody.Value.Content["application/json"] = &openapi3.MediaType{}
+		}
+		api := newRecordingAPI(t)
+		_, _, err := CreateToolFunction(http.DefaultClient, "/x", "post", op, api.URL, nil, false)(
+			t.Context(), map[string]any{"p0": "v"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, "p0=v", api.query)
+		require.Equal(t, "p0=v", api.body)
 	}
 }

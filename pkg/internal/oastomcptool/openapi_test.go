@@ -1437,7 +1437,7 @@ func TestBuildInputSchema_Multipart_NestedForm(t *testing.T) {
 	nestedRequired := metadataProp["required"].([]string)
 	require.Contains(t, nestedRequired, "name")
 
-	// writeMultipartValue はネストしたオブジェクトをブラケット記法のフィールド名へ展開するため、
+	// visitMultipartValue はネストしたオブジェクトをブラケット記法のフィールド名へ展開するため、
 	// metadata.thumbnail の isFile もそこで解決される。スキーマもトップレベルの binary
 	// フィールドと同じくファイル用スキーマ（oneOf + _meta.manifold）を出す。
 	thumbnail := nested["thumbnail"].(map[string]any)
@@ -1513,7 +1513,7 @@ func TestBuildInputSchema_Multipart_ArrayOfBinary(t *testing.T) {
 
 func TestBuildInputSchema_Multipart_ArrayOfObjects_NestedBinaryProperty(t *testing.T) {
 	// 配列要素（object）配下の binary プロパティにも、トップレベルと同じファイル用スキーマ
-	// （oneOf + _meta.manifold）を出す。writeMultipartValue が配列の各要素をブラケット記法へ
+	// （oneOf + _meta.manifold）を出す。visitMultipartValue が配列の各要素をブラケット記法へ
 	// 展開し、その先の binary フィールドも writeMultipartFile で実際に解決されるため。
 	op := multipartOperation(&openapi3.Schema{
 		Properties: openapi3.Schemas{
@@ -2486,7 +2486,7 @@ func TestCreateToolFunction_Multipart_NestedObjectExpansion_RestoresBracketedPro
 
 func TestCreateToolFunction_Multipart_NestedBinaryField_Resolved(t *testing.T) {
 	t.Setenv("TEST", "true")
-	// metadata.thumbnail は format: binary。writeMultipartValue はネストしたオブジェクトを
+	// metadata.thumbnail は format: binary。visitMultipartValue はネストしたオブジェクトを
 	// ブラケット記法のフィールドへ展開するため、その位置の isFile も解決され、URL 文字列を渡すと
 	// ダウンロードされてファイルパートとして送信される。
 	setFileFetchConfigForTest(t, config.FileFetchConfig{AllowLocal: true})
