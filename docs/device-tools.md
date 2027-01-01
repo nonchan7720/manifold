@@ -191,7 +191,13 @@ Anything of a different shape, or longer than that, is dropped without an `error
 
 Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. `data` is recorded only when `audit.includeArguments` is `true` (default `false`), and even then not when it is larger than 16 KiB.
 
-It accepts up to 60 events a minute from each device, counting those of the wrong shape, and drops the rest. It also drops events (and logs a warning) while the output of the audit log is stalled and 256 events from all devices are waiting to be written. Events are not resent across reconnections.
+It accepts up to 60 events a minute from each device, counting those of the wrong shape, and drops the rest. The following events are also missing from the audit log and are not written again later (a warning or an error is logged):
+
+- Events that arrive while writes are behind and 256 events from all devices are already waiting, for example because the output of the audit log is stalled.
+- Events whose write fails, for example because the disk is full. A partial line can remain.
+- Events that arrive after Manifold has started to close on shutdown, and those not written within 5 seconds of waiting at shutdown.
+
+Events are not resent across reconnections.
 
 ### Keeping the app safe
 
