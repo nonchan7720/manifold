@@ -575,3 +575,24 @@ func TestEdgePairHandler_Unpair(t *testing.T) {
 	require.ErrorIs(t, err, edgeservices.ErrInvalidToken)
 	require.Equal(t, http.StatusNoContent, unpair(valid, ""), "unknown token")
 }
+
+// デバイス用のコードを拡張に入力しても、使えない token でペアリング済みにしない。コードは残す。
+func TestEdgePairHandler_Pair_DeviceCodeFromExtension_IsRefused(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	code, err := pairing.IssueDeviceCode(t.Context(), domainedge.StaticIdentityKey)
+	require.NoError(t, err)
+	pair := func(origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/edge/pair",
+			strings.NewReader(`{"code":"`+code+`"}`))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		handler.Pair(rec, req)
+		return rec
+	}
+	rec := pair("chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"device_code"}`, rec.Body.String())
+	require.Equal(t, http.StatusOK, pair("").Code)
+}
