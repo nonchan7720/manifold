@@ -361,19 +361,67 @@ func TestPairingService_ExchangeCode_RecordNotExtended_KeepsToken(t *testing.T) 
 	require.Equal(t, before, after)
 }
 
-// 記録は、一覧に載せてから残す。
-func TestPairingService_RecordDevice_ListFails_LeavesNoRecord(t *testing.T) {
+// 記録を残せなければ、一覧は変えない。足してしまうと、上限に達した一覧から別のデバイスが落ちる。
+func TestPairingService_RecordDevice_RecordFails_KeepsList(t *testing.T) {
 	s := newTestPairingService(t)
-	token := pairDevice(t, s, "oauth:alice")
-	inner := s.store
-	s.store = &failingGetStore{
-		Client: inner, keyPrefix: identityDevicesKey("oauth:alice"), err: errors.New("down"),
-	}
 	keys := []domainedge.IdentityKey{"oauth:alice"}
-	require.Error(t, s.RecordDevice(t.Context(), token, keys, "", ""))
-	recorded, err := s.DeviceRecorded(t.Context(), token, nil)
+	for i := range maxDevicesPerIdentity {
+		require.NoError(t, s.RecordDevice(t.Context(), fmt.Sprintf("token-%d", i), keys, "", ""))
+	}
+	before, err := s.identityDevices(t.Context(), keys[0])
+	require.NoError(t, err)
+	require.Len(t, before, maxDevicesPerIdentity)
+
+	inner := s.store
+	s.store = &failingSetStore{Client: inner, key: deviceKey(DeviceID("new"))}
+	require.Error(t, s.RecordDevice(t.Context(), "new", keys, "", ""))
+	after, err := s.identityDevices(t.Context(), keys[0])
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+type failingSetStore struct {
+	store.Client
+	key string
+}
+
+func (s *failingSetStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if key == s.key {
+		return errors.New("OOM")
+	}
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+// 一覧に載せられなければ、記録済みとは扱わない。
+func TestPairingService_RecordDevice_ListFails_IsNotRecorded(t *testing.T) {
+	s := newTestPairingService(t)
+	keys := []domainedge.IdentityKey{"oauth:alice"}
+	s.store = &failingSetStore{Client: s.store, key: identityDevicesKey(keys[0])}
+	require.Error(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
+	recorded, err := s.DeviceRecorded(t.Context(), "token", keys)
 	require.NoError(t, err)
 	require.False(t, recorded)
+}
+
+// 上限を超えるデバイスが同時につながっていても、使っている token は期限切れにならない。
+func TestPairingService_Authenticate_BeyondListLimit_ExtendsToken(t *testing.T) {
+	s := newTestPairingService(t)
+	const user domainedge.IdentityKey = "static"
+	keys := []domainedge.IdentityKey{user}
+	token := addDeviceUser(t, s, "", user)
+	require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+	for i := range maxDevicesPerIdentity {
+		require.NoError(t, s.RecordDevice(t.Context(), fmt.Sprintf("token-%d", i), keys, "", ""))
+	}
+	ids, err := s.identityDevices(t.Context(), user)
+	require.NoError(t, err)
+	require.NotContains(t, ids, DeviceID(token))
+
+	st := &expireStore{Client: s.store}
+	s.store = st
+	_, err = s.Authenticate(t.Context(), token)
+	require.NoError(t, err)
+	require.Contains(t, st.keys, edgeTokenKey(token))
 }
 
 type slowGetStore struct{ store.Client }

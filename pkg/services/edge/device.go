@@ -86,12 +86,21 @@ func (s *PairingService) RecordDevice(
 	ctx = trace.StartSpan(ctx, "edge/PairingService/RecordDevice")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	id := DeviceID(token)
+	// 一覧はあとに書く。上限に達した一覧に足すと、最も古いデバイスが落ちる。先に足すと、記録を残せずに
+	// 接続を断ったデバイスが、ほかのデバイスを一覧から落としてしまう。
+	if err := s.storeDevice(ctx, token, platform, model); err != nil {
+		return err
+	}
 	for _, identityKey := range identityKeys {
-		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
+		if err := s.addIdentityDevice(ctx, identityKey, DeviceID(token)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (s *PairingService) storeDevice(ctx context.Context, token, platform, model string) error {
+	id := DeviceID(token)
 	defer s.deviceLocks.lock(deviceKey(id))()
 	if platform == "" || model == "" {
 		// 読めなくても、記録そのものは作る。機種などは表示だけに使う。
@@ -123,6 +132,10 @@ func (s *PairingService) RecordDevice(
 //
 // token の期限を延ばす前に呼ぶこと。記録を書けない状態が続いても（Redis のメモリ不足など）、token が
 // 記録より長く残らないようにする。
+//
+// 一覧にこのデバイスが載っているかは見ない。1 人の利用者（static ではすべてのデバイス）が上限を超えて
+// 同時につないでいると、つながっていても一覧から落ちている時間があり、token が期限切れになってしまう。
+// 載っていなくても、deviceId での失効はできる。
 func (s *PairingService) extendDeviceRecord(
 	ctx context.Context,
 	token string,
@@ -233,7 +246,9 @@ func (s *PairingService) Devices(
 	for _, id := range slices.Backward(ids) {
 		data, err := s.getDevice(ctx, id)
 		if errors.Is(err, ErrUnknownDevice) {
-			continue // 期限が切れた（token はそれより先に切れている）か、残せずに接続を断った
+			// 期限が切れた。token は先に切れているが、記録を延ばさない旧バージョンで使い続けた
+			// デバイスでは、まだ使えることがある。
+			continue
 		}
 		if err != nil {
 			return nil, err

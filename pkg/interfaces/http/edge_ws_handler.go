@@ -236,7 +236,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // useToken は、token を確かめ直す処理と、token のデバイスを記録する処理を session に持たせる。
 func (h *EdgeWSHandler) useToken(session *edgeConnSession, token string) {
-	// 接続している間に利用者を足すと、token の期限はその利用者の一覧にも載るまで延びない。つなぎ直さない
+	// 接続している間に利用者を足すと、その利用者の一覧ができるまで token の期限は延びない。つなぎ直さない
 	// アプリでも載せるように、最後に確かめたときの利用者で記録する。
 	var identityKeys atomic.Pointer[[]domainedge.IdentityKey]
 	identityKeys.Store(&session.bindings.Device)
