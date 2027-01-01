@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	customTransport = http.DefaultTransport.(*http.Transport).Clone() //nolint: errcheck,forcetypeassert
+	customTransport = http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert,forbidigo // ここから各クライアントを作る
 )
 
 func init() {
