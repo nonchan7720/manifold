@@ -185,7 +185,8 @@ const Count = () => {
           lineHeight: 1,
           color: tidy ? FLOW : STOP,
           textShadow: glow(tidy ? FLOW : STOP, 0.8),
-          scale: 1 + 0.28 * kick,
+          scale: 1 + 0.16 * kick,
+          margin: '0 14px',
           fontVariantNumeric: 'tabular-nums',
         }}
       >

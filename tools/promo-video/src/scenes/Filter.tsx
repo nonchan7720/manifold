@@ -20,7 +20,7 @@ const PARTS = RESULT.split(/[«»]/).map((text, i) => ({text, keep: i % 2 === 1}
 const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 
 const Json = ({filtered}: {readonly filtered: boolean}) => (
-  <div style={{position: 'absolute', left: 130, top: 236, fontFamily: 'IBM Plex Mono', fontWeight: 500, fontSize: 50, lineHeight: 1.56, whiteSpace: 'pre', color: SOFT}}>
+  <div style={{position: 'absolute', left: 130, top: 222, fontFamily: 'IBM Plex Mono', fontWeight: 500, fontSize: 48, lineHeight: 1.5, whiteSpace: 'pre', color: SOFT}}>
     {PARTS.map(({text, keep}, i) => (
       <span key={i} style={filtered ? (keep ? {color: FLOW, textShadow: glow(FLOW, 0.9)} : {opacity: 0.13}) : undefined}>
         {text}
