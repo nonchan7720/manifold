@@ -1,8 +1,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +100,64 @@ func TestRecordDeviceEvent_StalledAudit_DoesNotBlock(t *testing.T) {
 	require.Contains(t, w.lines[deviceMaxEventsPerMinute], "dev_b")
 }
 
+// data には個人情報が入りうるので、includeArguments が false なら大きさも含めて残さない。
+// type と at も、アプリが決める値なので伏せる対象にする。
+func TestRecordDeviceEvent_Privacy(t *testing.T) {
+	for name, tt := range map[string]struct {
+		includeArguments bool
+		data             string
+		want             map[string]any
+	}{
+		"data is left out":               {false, `{"body":"hello"}`, map[string]any{}},
+		"size of large data is left out": {false, `"` + strings.Repeat("x", 20<<10) + `"`, map[string]any{}},
+		"data is recorded with arguments": {true, `{"body":"hello"}`, map[string]any{
+			"data": map[string]any{"body": "hello"},
+		}},
+		"size of large data is recorded": {true, `"` + strings.Repeat("x", 20<<10) + `"`, map[string]any{
+			"data_omitted_bytes": float64(20<<10 + 2),
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := newAuditLoggerTo(&out, config.AuthzHeaders{}, tt.includeArguments)
+			redactor, err := newAuditRedactor(
+				config.AuditRedactConfig{Patterns: []string{`sk-\w+`}},
+			)
+			require.NoError(t, err)
+			logger.redactor = redactor
+			g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil, WithDeviceEventAudit(logger))
+			g.RecordDeviceEvent(
+				t.Context(), []domainedge.IdentityKey{"someone"}, &EdgeDevice{id: "dev_1"},
+				json.RawMessage(`{"type":"t sk-abc","at":"now sk-abc","data":`+tt.data+`}`),
+			)
+			g.Close(t.Context())
+
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+			for _, key := range []string{"time", "level", "msg"} {
+				delete(got, key)
+			}
+			want := map[string]any{
+				"event": "device_event", "device": "dev_1", "identity": "someone",
+				"type": "t " + config.AuditRedactReplacement,
+				"at":   "now " + config.AuditRedactReplacement,
+			}
+			maps.Copy(want, tt.want)
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+// 1 件の書き込みで panic しても、プロセスも後の書き込みも止めない。
+func TestDeviceEventQueue_PanickingWrite_DoesNotStopOthers(t *testing.T) {
+	var q deviceEventQueue
+	written := false
+	require.True(t, q.push(func() { panic("boom") }))
+	require.True(t, q.push(func() { written = true }))
+	require.Zero(t, q.close(t.Context()))
+	require.True(t, written)
+}
+
 // 終了時は、受け付けたイベントを書き終えてから戻る。出力先が詰まっていれば期限で諦める。
 func TestDeviceEventQueue_Close(t *testing.T) {
 	var q deviceEventQueue
@@ -150,7 +210,7 @@ func TestDeviceCall_ReplacedAfterCheck_ChecksNewDevice(t *testing.T) {
 				IdentityKey: domainedge.StaticIdentityKey, Origin: domainedge.DeviceOrigin,
 			}
 			connect := func(deviceID, connID, state string) *deviceHandle {
-				device, err := NewEdgeDevice(t.Context(), EdgeEnvelope{
+				device, err := NewEdgeDevice(EdgeEnvelope{
 					DeviceID: deviceID, AppSession: "s", State: json.RawMessage(state),
 					Packs: json.RawMessage(
 						`[{"name":"browser","enabled":true,"requires":["foreground"]}]`,

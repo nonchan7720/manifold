@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -85,6 +86,16 @@ mcpServers:
 	require.Equal(t, []string{"device", "files"}, cfg.MCPServer["phone"].Packs)
 	require.Nil(t, cfg.MCPServer["tablet"].Packs)
 
+	// 1 つの環境変数で、カンマ区切りでも JSON の配列でも渡せる。
+	for _, packs := range []string{`device,files`, `["device","files"]`} {
+		t.Setenv("MANIFOLD_TEST_PACKS", packs)
+		cfg, err = loadFromYAML(t, head+`
+  phone: {description: d, transport: reverse, provider: device, packs: "${MANIFOLD_TEST_PACKS}"}
+`)
+		require.NoError(t, err, packs)
+		require.Equal(t, []string{"device", "files"}, cfg.MCPServer["phone"].Packs, packs)
+	}
+
 	// 空の一覧や、未設定の環境変数で空になった値を「すべて許可」にしない。
 	for _, packs := range []string{``, `null`, `~`, `[]`, `""`, `[""]`, `${MANIFOLD_TEST_UNSET_PACKS}`} {
 		_, err = loadFromYAML(t, head+`
@@ -92,4 +103,21 @@ mcpServers:
 `)
 		require.Error(t, err, packs)
 	}
+
+	// mcpServers 全体を、環境変数の JSON で渡したときも同じ。
+	for _, packs := range []string{`null`, `[]`, `[""]`, `[null]`} {
+		server := `{"description":"d","transport":"reverse","provider":"device","packs":` + packs + `}`
+		t.Setenv("MANIFOLD_TEST_SERVERS", `{"phone":`+server+`}`)
+		_, err = loadFromYAML(t, strings.TrimSuffix(head, "\n")+" ${MANIFOLD_TEST_SERVERS}\n")
+		require.ErrorContains(t, err, "Packs", packs)
+	}
+	t.Setenv(
+		"MANIFOLD_TEST_SERVERS",
+		`{"phone":{"description":"d","transport":"reverse","provider":"device","packs":["device"]},`+
+			`"tablet":{"description":"d","transport":"reverse","provider":"device"}}`,
+	)
+	cfg, err = loadFromYAML(t, strings.TrimSuffix(head, "\n")+" ${MANIFOLD_TEST_SERVERS}\n")
+	require.NoError(t, err)
+	require.Equal(t, []string{"device"}, cfg.MCPServer["phone"].Packs)
+	require.Nil(t, cfg.MCPServer["tablet"].Packs)
 }

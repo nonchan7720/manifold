@@ -105,6 +105,8 @@ type EdgeDevice struct {
 	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。同じ appSession の device.up を
 	// 送り直したときは、前のものと共有する（Replaces）。
 	gone *atomic.Bool
+	// info は、つながったときにログに残す、申告された情報。
+	info []any
 
 	mu    sync.Mutex
 	state deviceState
@@ -113,7 +115,6 @@ type EdgeDevice struct {
 // NewEdgeDevice は device.up フレームからデバイスセッションを作る。disconnect は、別の接続の
 // デバイスに置き換えられたときに、この接続を切るために呼ぶ。
 func NewEdgeDevice(
-	ctx context.Context,
 	frame EdgeEnvelope,
 	connID string,
 	disconnect func(),
@@ -163,19 +164,24 @@ func NewEdgeDevice(
 	}
 	// 表示用の情報なので、読めなくても接続は受け付ける。
 	_ = json.Unmarshal(frame.Device, &info)
-	slog.InfoContext(ctx, "edge: device is up",
+	d.info = []any{
 		slog.String("deviceId", d.id),
 		slog.String("platform", truncateDeviceLabel(info.Platform)),
 		slog.String("model", truncateDeviceLabel(info.Model)),
 		slog.String("osVersion", truncateDeviceLabel(info.OSVersion)),
 		slog.String("appVersion", truncateDeviceLabel(info.AppVersion)),
-		slog.Any("packs", summary))
+		slog.Any("packs", summary),
+	}
 	return d, nil
 }
 
 // Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
 // でも、以後に d を止めれば previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
 func (d *EdgeDevice) Replaces(previous *EdgeDevice) { d.gone = previous.gone }
+
+// Stop は、d がもう戻らないことを伝える。処理中の device.up は、まだ公開していなければ公開せず、公開した
+// あとなら後始末（ReleaseDevice）で一覧も消す。すでにつながっているデバイスには HandleDeviceDown を使う。
+func (d *EdgeDevice) Stop() { d.gone.Store(true) }
 
 func truncateDeviceLabel(s string) string {
 	if len(s) > deviceMaxLabelLen {
@@ -268,6 +274,9 @@ func (g *ReverseGateway) HandleDeviceUp(
 	})
 	if errors.Is(err, errDeviceSuperseded) && device.disconnect != nil {
 		device.disconnect()
+	}
+	if err == nil {
+		slog.InfoContext(ctx, "edge: device is up", device.info...)
 	}
 	return err
 }

@@ -40,7 +40,7 @@ func IsWebPageOrigin(r *http.Request) bool {
 
 // RejectWebPageOrigin は r が Web ページから送られていれば 403 を書いて true を返す。
 // 利用者のブラウザが開いた任意のサイトから、ループバックや社内網のゲートウェイへ
-// 届いてはならないエンドポイント（拡張専用の /edge/*、未認証の reverse サーバー）で使う。
+// 届いてはならないエンドポイント（拡張とデバイスのアプリ専用の /edge/*、未認証の reverse サーバー）で使う。
 func RejectWebPageOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if !IsWebPageOrigin(r) {
 		return false

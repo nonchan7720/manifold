@@ -318,7 +318,7 @@ mcpServer:
 Validation:
 
 - Add `reverse` to the `transport` enum
-- With `reverse`, `origin` is required: scheme + host (+ port) only, no path; normalized, and unique across all servers
+- With `reverse`, `origin` is required (and not accepted with [`provider: device`](../device-tools.md)): scheme + host (+ port) only, no path; normalized, and unique across all servers
 - With `reverse`, an `identity` profile reference is required (may be omitted if a single global default is configured); referenced profiles must exist. Not required when `edge.pairing.type: static`
 - With `reverse`, setting `authValue` / `oauth2` / `tokenExchange` / `command` / `url` is a configuration error (backend auth is carried by the page's own session)
 
@@ -346,7 +346,7 @@ The tab-not-connected and not-paired messages are phrased so the agent can relay
 - **Token handling**: edge tokens are sent via first-message auth, never in query strings. Raw values under `hash: true` are never stored. Edge tokens and pairing codes live in the existing store and are revocable; their store keys never contain the value itself, only its SHA-256
 - **Opaque to the page**: agent credentials are never forwarded to the page. Page tools run under the page's own session (cookies, etc.)
 - **Rate and size limits**: caps on pairing-code exchange attempts, WS frame size, and per-connection message rate
-- **Requests from web pages are rejected**: `/edge/ws`, `/edge/pair`, and `/edge/unpair` are for the extension only, and `/mcp/{name}` of a reverse server under `pairing.type: static` does not authenticate its caller. A gateway on loopback or an internal network is reachable from any site the user's browser has open, so these endpoints answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). A request without `Origin` (an MCP client or a CLI) and one with an extension's `Origin` (such as `chrome-extension://`) pass. Same-origin requests are rejected too: the gateway serves no pages, and comparing against Host would not stop DNS rebinding
+- **Requests from web pages are rejected**: `/edge/ws`, `/edge/pair`, and `/edge/unpair` are for the extension and device apps (`provider: device`) only, and `/mcp/{name}` of a reverse server under `pairing.type: static` does not authenticate its caller. A gateway on loopback or an internal network is reachable from any site the user's browser has open, so these endpoints answer `403 forbidden_origin` to a request carrying a web page's `Origin` (`http` / `https`, `null`, and so on). A request without `Origin` (an MCP client, a CLI, or a device app) and one with an extension's `Origin` (such as `chrome-extension://`) pass. Same-origin requests are rejected too: the gateway serves no pages, and comparing against Host would not stop DNS rebinding
 
 ## Out of scope for v1
 

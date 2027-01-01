@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -502,6 +503,24 @@ func (s Server) validateProvider(any) error {
 	}
 	if s.IsDeviceBackend() && s.Origin != "" {
 		return fmt.Errorf("device does not support origin (devices are identified by pairing)")
+	}
+	return nil
+}
+
+// UnmarshalJSON は、packs の null を空の一覧として読む。mcpServers を環境変数の JSON で渡したときに、
+// 値の無い packs を未設定（すべて許可）と取り違えないようにするため。YAML の null は markEmptyPacks が
+// 扱う。
+func (s *Server) UnmarshalJSON(raw []byte) error {
+	type plain Server
+	if err := json.Unmarshal(raw, (*plain)(s)); err != nil {
+		return err
+	}
+	var present struct{ Packs json.RawMessage }
+	if err := json.Unmarshal(raw, &present); err != nil {
+		return err
+	}
+	if present.Packs != nil && s.Packs == nil {
+		s.Packs = []string{}
 	}
 	return nil
 }
