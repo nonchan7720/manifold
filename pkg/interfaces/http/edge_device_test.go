@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1867,24 +1868,22 @@ func TestEdgeDevice_StoppedBetweenPublishAndBind_LeavesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			bindHook, binding, releaseBind := blockFirst()
-			unbindHook, _, releaseUnbind := blockFirst()
+			cleanupHook, cleaning, releaseCleanup := blockFirst()
 			noop := func() {}
-			var stopped atomic.Bool
 			registry := &hookedRegistry{
 				Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
 				beforeBind: bindHook, afterUnbind: noop,
 			}
-			// 止める側が先に 1 回外そうとする。そのあとの、device.up の後始末を止めておく。
-			var unbinds atomic.Int64
+			// device.up の後始末だけを止めておく。止める側も、そのあと g.mu を持ったまま外すので、
+			// 呼ばれた回数では見分けられない。
+			var once sync.Once
 			unbinding := make(chan struct{})
 			registry.beforeUnbind = func() {
-				if unbinds.Add(1) == 1 {
-					close(unbinding)
+				if bytes.Contains(debug.Stack(), []byte(").bringAppUp(")) {
+					cleanupHook()
 					return
 				}
-				if !stopped.Load() {
-					unbindHook()
-				}
+				once.Do(func() { close(unbinding) })
 			}
 			f := newDeviceFixtureWithRegistry(t, registry)
 			token := issueDeviceToken(t, f.pairing)
@@ -1900,14 +1899,14 @@ func TestEdgeDevice_StoppedBetweenPublishAndBind_LeavesNothing(t *testing.T) {
 			<-unbinding
 			time.Sleep(20 * time.Millisecond) // 止める側が、公開の終わりを待つところまで進める
 			releaseBind()
+			<-cleaning
 			<-done
 			_, bound := registry.Resolve(
 				t.Context(), domainedge.StaticIdentityKey, domainedge.DeviceOrigin)
 			assert.False(t, bound)
 			assert.False(t, f.gateway.HasDeviceCatalog(d.ready.DeviceID))
 			assert.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
-			stopped.Store(true)
-			releaseUnbind()
+			releaseCleanup()
 		})
 	}
 }

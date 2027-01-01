@@ -418,6 +418,9 @@ func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice)
 	}
 }
 
+// edgeFrameBuffers は、フレームを読むバッファを使い回す。毎回作ると、大きなフレームのたびに広げ直す。
+var edgeFrameBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
 var errEdgeTokenRevoked = errors.New("edge token revoked")
 
 // readEdgeFrame は 1 フレームを読む。データが idle の間まったく届かなければ、接続を閉じてエラーを返す。
@@ -443,7 +446,12 @@ func readEdgeFrame(
 	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
+	// 読み取ったものは下の Unmarshal がコピーするので、バッファは使い回せる（wsjson.Read と同じ）。
+	buf, _ := edgeFrameBuffers.Get().(*bytes.Buffer)
+	defer func() {
+		buf.Reset()
+		edgeFrameBuffers.Put(buf)
+	}()
 	_, err = buf.ReadFrom(readerFunc(func(p []byte) (int, error) {
 		n, err := r.Read(p)
 		timer.Reset(idle)
