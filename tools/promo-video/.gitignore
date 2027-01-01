@@ -1,0 +1,4 @@
+node_modules/
+out/
+# scripts/generate-audio.ts が作る
+public/soundtrack.wav

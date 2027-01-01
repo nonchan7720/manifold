@@ -1,0 +1,3 @@
+# esbuild は postinstall なしでも動く（プラットフォーム別のパッケージにバイナリが入っている）
+allowBuilds:
+  esbuild: false
