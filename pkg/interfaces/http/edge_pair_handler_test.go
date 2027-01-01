@@ -520,7 +520,7 @@ func TestEdgePairHandler_Pair_RateLimit_TrustCloudflareIgnoresSpoofedXForwardedF
 			"create separate rate-limit buckets")
 }
 
-// /edge/pair は拡張専用。利用者のブラウザが開いた Web ページからの要求は、有効なコードを
+// /edge/pair は拡張とデバイスのアプリ専用。利用者のブラウザが開いた Web ページからの要求は、有効なコードを
 // 持っていても拒否し、コードもレート制限の枠も消費しない。
 func TestEdgePairHandler_Pair_WebPageOrigin_Forbidden(t *testing.T) {
 	handler, pairing := newTestEdgePairHandler(t)

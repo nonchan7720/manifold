@@ -318,7 +318,7 @@ mcpServer:
 バリデーション:
 
 - `transport` の enum に `reverse` を追加
-- `reverse` のとき `origin` 必須。scheme + host（+ port）のみで path 禁止。正規化して保持し、全サーバー間で一意
+- `reverse` のとき `origin` 必須（[`provider: device`](../device-tools_ja.md) では逆に指定できない）。scheme + host（+ port）のみで path 禁止。正規化して保持し、全サーバー間で一意
 - `reverse` のとき `identity` のプロファイル参照必須（グローバル既定を 1 つ指定できる場合は省略可）。参照先の存在チェック。ただし `edge.pairing.type: static` のときは不要
 - `reverse` では `authValue` / `oauth2` / `tokenExchange` / `command` / `url` は設定エラー（バックエンドへの認証はページ自身のセッションが担うため不要）
 
@@ -346,7 +346,7 @@ mcpServer:
 - **トークンの扱い**: edge token はクエリ文字列に載せず first-message で送る。`hash: true` の生値は保存しない。edge token・ペアリングコードは既存 store で管理し失効可能。ストアのキーには値そのものを含めず、SHA-256 にして使う
 - **ページへの非透過**: エージェントのクレデンシャルをページへ転送しない。ページのツールはページ自身のセッション（cookie 等）で動作する
 - **レート制限・サイズ制限**: ペアリングコード交換の試行、WS フレームサイズ、接続あたりのメッセージレートに上限を設ける
-- **Web ページからの要求の拒否**: `/edge/ws`・`/edge/pair`・`/edge/unpair` は拡張専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアントや CLI）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
+- **Web ページからの要求の拒否**: `/edge/ws`・`/edge/pair`・`/edge/unpair` は拡張とデバイスのアプリ（`provider: device`）専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアント、CLI、デバイスのアプリ）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
 
 ## v1 のスコープ外
 

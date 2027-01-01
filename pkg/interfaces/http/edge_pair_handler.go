@@ -104,7 +104,7 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 	}
 
-	// /edge/pair は拡張専用。Web ページからの要求は、レート制限の枠を消費させずに拒否する
+	// /edge/pair は拡張とデバイスのアプリ専用。Web ページからの要求は、レート制限の枠を消費させずに拒否する
 	// （CORS の応答ヘッダーは読み取りを防ぐだけで、要求そのものは届く）。
 	if middleware.RejectWebPageOrigin(w, r) {
 		return

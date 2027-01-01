@@ -453,7 +453,7 @@ func staticEdgeConfigForWS() config.EdgeConfig {
 	}
 }
 
-// /edge/ws は拡張専用。Web ページからの接続は、WebSocket に切り替える前に拒否する
+// /edge/ws は拡張とデバイスのアプリ専用。Web ページからの接続は、WebSocket に切り替える前に拒否する
 // （WebSocket は CORS の対象外なので、サーバーが Origin を見ないと任意のサイトから届く）。
 func TestEdgeWSHandler_WebPageOrigin_Forbidden(t *testing.T) {
 	handler, _ := newTestEdgeWSHandler(t, staticEdgeConfigForWS())

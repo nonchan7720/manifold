@@ -52,7 +52,8 @@ const (
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
-	// closeStatusReplaced は、同じ利用者の別のデバイスに置き換えられた接続を閉じるコード。
+	// closeStatusReplaced は、同じ利用者があとから送った device.up（別のデバイスか、同じデバイスの新しい
+	// 接続）に置き換えられた接続を閉じるコード。
 	// 4401 と違い edge token は有効なまま。受け取ったアプリが自動で再接続すると、2 台が互いを
 	// 切り合い続けるので、ほかの切断と見分けられるようにする。
 	closeStatusReplaced websocket.StatusCode = 4409
@@ -156,7 +157,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// /edge/ws は拡張専用。利用者のブラウザが開いた Web ページからの接続は拒否する
+	// /edge/ws は拡張とデバイスのアプリ専用。利用者のブラウザが開いた Web ページからの接続は拒否する
 	// （WebSocket は CORS の対象外なので、ここで見ないと任意のサイトから届く）。
 	if middleware.RejectWebPageOrigin(w, r) {
 		return
@@ -313,6 +314,9 @@ type edgeConnSession struct {
 	// deviceStopped は、同じデバイスのあとから張った接続で device.down を受けたあと true。以後の
 	// device.up は受け付けない。
 	deviceStopped bool
+	// startingDevices は、device.up を処理中のデバイス。接続が切れて channels から消えたあとも、処理が
+	// 終わるまで残る。
+	startingDevices []*mcpsrv.EdgeDevice
 	// tokenRevoked は、この接続の edge token が失効したと分かっていれば true。
 	tokenRevoked bool
 }
@@ -494,6 +498,7 @@ func (s *edgeConnSession) markRevoked() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tokenRevoked = true
+	s.stopStartingDevicesLocked()
 }
 
 // stopDevice は、同じデバイスのあとから張った接続で device.down を受けたときに呼ぶ。この接続でデバイス
@@ -503,12 +508,21 @@ func (s *edgeConnSession) markRevoked() {
 func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	s.mu.Lock()
 	s.deviceStopped = true
+	s.stopStartingDevicesLocked()
 	running := s.hasDeviceLocked()
 	s.mu.Unlock()
 	if !running {
 		return // ブラウザのタブをつないでいる接続かもしれないので、device.up が届くまでは閉じない
 	}
 	s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
+}
+
+// stopStartingDevicesLocked は、処理中の device.up を止める。接続が切れたあとも処理中のものは channels に
+// 無い。止めないと、あとから一覧を公開して残し、使われているほかのデバイスも置き換える。s.mu を持って呼ぶこと。
+func (s *edgeConnSession) stopStartingDevicesLocked() {
+	for _, device := range s.startingDevices {
+		device.Stop()
+	}
 }
 
 // stop は、この接続での呼び出しをすぐに止め、code で接続を閉じる。別のゴルーチンから呼んでよい。
@@ -691,6 +705,9 @@ func (s *edgeConnSession) startUp(
 		}
 	}
 	s.channels[key] = tab
+	if device != nil {
+		s.startingDevices = append(s.startingDevices, device)
+	}
 	s.pendingAppUps++
 	s.appUps.Add(1)
 	previousReady := s.lastAppUp[serialKey]
@@ -708,6 +725,12 @@ func (s *edgeConnSession) startUp(
 			close(tab.ready)
 			s.mu.Lock()
 			s.pendingAppUps--
+			s.startingDevices = slices.DeleteFunc(
+				s.startingDevices,
+				func(d *mcpsrv.EdgeDevice) bool {
+					return d == device
+				},
+			)
 			if s.lastAppUp[serialKey] == tab.ready {
 				delete(s.lastAppUp, serialKey)
 			}
@@ -766,7 +789,7 @@ func (s *edgeConnSession) handleDeviceUp(ctx context.Context, frame mcpsrv.EdgeE
 		reject("appSession is too long")
 		return
 	}
-	device, err := mcpsrv.NewEdgeDevice(ctx, frame, s.connID, s.closeReplaced)
+	device, err := mcpsrv.NewEdgeDevice(frame, s.connID, s.closeReplaced)
 	if err != nil {
 		reject("device.up failed: " + err.Error())
 		return

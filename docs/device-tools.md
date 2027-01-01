@@ -47,7 +47,7 @@ mcpServers:
 | `provider` | string | Who provides the tools: `webmcp` (default, a browser tab) or `device` (an app on a device). Only for `transport: reverse` |
 | `packs` | []string | Packs that may be exposed (letters, digits and `-`). Every pack is allowed when omitted; an empty list, or `packs:` with no value, is an error. Only for `provider: device` |
 | `identity` | string | The `identities` profile that identifies the caller. Not needed with `gateway.edge.pairing.type: static` (see [User identification](design/webmcp-reverse-gateway.md#user-identification-identity-profiles)) |
-| `callTimeout` | duration | Limit for `tools/call` and `tools/list` (default `60s`) |
+| `callTimeout` | duration | Limit for `tools/call` and `tools/list` (default `60s`). With several `provider: device` servers, `tools/list` uses the longest one |
 
 `origin` is not accepted. [`tools`](tool-selection.md) filtering, [authorization](authorization.md), [guardrails](guardrails.md) and the [audit log](audit-log.md) work as on any other server.
 
@@ -55,23 +55,25 @@ mcpServers:
 - **Each user has one device.** When another device connects, it takes over and the earlier connection is closed. With `pairing.type: static` everyone is the same user, so there is one device for the whole gateway.
 - One device serves every server with `provider: device`. Give the servers different `packs` to expose the same device's tools separately.
 - Connections live in the process's memory, so run a [single replica](kubernetes.md), as for WebMCP.
+- **Before rolling back to 1.33.x or earlier, remove the `provider: device` servers from the configuration.** Those versions do not know `provider` and fail to start, reporting that `origin` is missing.
 
 ### Who can operate the device
 
 Anyone who can call `/mcp/{name}` as a user can call the tools of that user's device. Devices connect from another machine, so check the following before you expose the gateway to a network.
 
 - **Use `pairing.type: remote` (the default).** `static` does not authenticate callers: anyone who can reach the gateway can operate the paired device, or replace it with their own. Use it only where nobody but trusted clients can reach the gateway, such as with an app on the same machine. Combining `static` with `provider: device` logs a warning at startup.
+- **`source: header` of an `identity` does not verify the header's value.** If the header carries a user ID, anyone who can reach the gateway directly can send someone else's ID and operate that person's device. Let only requests through a proxy that sets the header itself reach the gateway, or use `jwt` or `introspection`.
 - **Set `packs` to only the packs you need.** When omitted, every tool the app has enabled is exposed.
 
 ## Pairing
 
 1. The agent calls the server's `create_pairing_code` and shows the 8-digit code to the user.
 2. The user enters the code in the app.
-3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`.
+3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`. An invalid code is answered with `400` (`invalid_code`), and too many attempts from one IP address with `429` (`rate_limited`).
 
 An edge token works only for the kind of server that issued its code. A token received with a code from a `provider: device` server cannot publish the tools of a browser tab (WebMCP), and the token of a browser extension cannot publish the tools of a device. Entering a code from a `provider: device` server in the browser extension is refused with `400` (`device_code`). The code is not used up, so it can still be entered in the app.
 
-To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
+To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. If the current token was revoked or has expired, a new token is issued instead, so always store the `token` and `deviceId` of the response. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every connection that uses the same edge token is closed. Every pairing has its own edge token, so devices and browser extensions that were paired separately are unaffected. A token to which codes of both kinds were added works for both, but revoking it also applies to both.
 
@@ -115,7 +117,7 @@ Calling a tool that `packs` does not allow is an "unknown tool" error instead, c
 
 ## Protocol for apps
 
-Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries `"v": 1`. Do not send an `Origin` header: connections and `/edge/pair` requests with a web page's `Origin` (`http` / `https`) are refused with `403`. Some WebSocket libraries add one on their own.
+Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries `"v": 1`. Do not send an `Origin` header: `/edge/ws`, `/edge/pair` and `/edge/unpair` answer `403` to a request with any `Origin` other than a browser extension's (`http` / `https`, and also `null`, `file://`, `capacitor://localhost` and so on). Some WebSocket libraries add one on their own.
 
 | Frame | Direction | Contents |
 | ----- | --------- | -------- |
@@ -156,7 +158,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | Code | Reason | What the app does |
 | ---- | ------ | ----------------- |
 | `4401` | The edge token is invalid or was revoked | Do not reconnect; ask the user to pair again |
-| `4409` | Replaced by another device of the same user (one that sent `device.up` later), or `device.down` was sent on a newer connection of the same device | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
+| `4409` | Replaced by a later `device.up`, from another device of the same user or from a newer connection of the same device. Or `device.down` was sent on a newer connection of the same device | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks. If the app opened a new connection itself and the old one closes with this code, keep using the new one |
 | Others | Network loss, Manifold restarting, ... | Reconnect with exponential backoff (1 s → 30 s, with jitter) and send `device.up` with a new `appSession` |
 
 Calls in progress fail when the connection is lost.
