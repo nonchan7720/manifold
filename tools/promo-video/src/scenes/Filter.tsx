@@ -1,171 +1,118 @@
-import {AbsoluteFill, Easing, Interactive, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import {CARD, FLOW, glow, MAIN, MAIN_LIGHT, SOFT} from '../parts/colors';
 import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
-import {Flange, Fuel, PipeBody} from '../parts/Pipe';
-import {FILTER} from '../parts/timeline';
-import {CARD, FLOW, INK, MAIN, PAPER, SHADOW, SOFT} from '../parts/colors';
+import {Stage} from '../parts/Stage';
+import {FILTER, SCENES} from '../parts/timeline';
 
-// 公開の Petstore API を Manifold 経由で呼んだ結果（抜粋）。
-const FULL = `{"items":[
- {"id":939988939,
-  "category":{"id":1,"name":"Dogs"},
-  "name":"bella",
-  "photoUrls":["https://example…"],
-  "tags":[{"id":1,"name":"con…"}],
-  "status":"available"},
- {"id":448206731,
-  "category":{"id":1,"name":"Dogs"},
-  "name":"rex", …`;
+// 公開の Petstore API を Manifold 経由で呼んだ結果（抜粋）。« » で囲んだところが、絞り込みで残る。
+const RESULT = `{"items":[
+  {«"id":939988939»,
+   "category":{"id":1,"name":"Dogs"},
+   «"name":"bella"»,
+   "photoUrls":["https://example…"],
+   "tags":[{"id":1,"name":"con…"}],
+   "status":"available"},
+  {«"id":448206731»,
+   "category":{"id":1,"name":"Dogs"},
+   «"name":"rex"», …`;
+const PARTS = RESULT.split(/[«»]/).map((text, i) => ({text, keep: i % 2 === 1}));
+const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 
-const SLIM = `[{"id":939988939,
-  "name":"bella"},
- {"id":448206731,
-  "name":"rex"}, …`;
-
-// 結果はバックエンド（右）から呼び出し元（左）へ流れる。
-const PIPE = 'M 1920 560 H 0';
-
-// 絞り込みで減っていくサイズ。
-const Bytes = () => {
-  const frame = useCurrentFrame();
-  const value = interpolate(frame, [FILTER.slim + 10, FILTER.slim + 44], [1241, 173], {
-    easing: Easing.bezier(0.3, 0, 0.1, 1),
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  return <span style={{fontVariantNumeric: 'tabular-nums'}}>{Math.round(value).toLocaleString('en-US')}</span>;
-};
+const Json = ({filtered}: {readonly filtered: boolean}) => (
+  <div style={{position: 'absolute', left: 130, top: 236, fontFamily: 'IBM Plex Mono', fontWeight: 500, fontSize: 50, lineHeight: 1.56, whiteSpace: 'pre', color: SOFT}}>
+    {PARTS.map(({text, keep}, i) => (
+      <span key={i} style={filtered ? (keep ? {color: FLOW, textShadow: glow(FLOW, 0.9)} : {opacity: 0.13}) : undefined}>
+        {text}
+      </span>
+    ))}
+  </div>
+);
 
 export const Filter = () => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
+  // 光の帯が左から右へ通ると、要らない項目が消える。
+  const scan = interpolate(frame, [FILTER.valve, FILTER.slim - 4], [-4, 104], {...clamp, easing: Easing.bezier(0.5, 0, 0.5, 1)});
+  const away = interpolate(frame, [FILTER.slim, FILTER.slim + 16], [0, 1], {...clamp, easing: Easing.bezier(0.5, 0, 0.1, 1)});
+  const bytes = Math.round(interpolate(frame, [FILTER.slim + 10, FILTER.slim + 44], [1241, 173], {...clamp, easing: Easing.bezier(0.3, 0, 0.1, 1)}));
+  const big = spring({frame: frame - FILTER.slim - 2, fps, config: {damping: 16, stiffness: 120}});
+  const landed = interpolate(frame, [FILTER.slim + 42, FILTER.slim + 46, FILTER.slim + 64], [0, 1, 0], clamp);
 
   return (
-    <AbsoluteFill style={{backgroundColor: PAPER}}>
-      <Headline name="Filter headline" enter="wipe">
-        返すのは、必要なフィールドだけ。
-      </Headline>
-      <svg width={1920} height={1080} style={{position: 'absolute'}}>
-        <PipeBody d={PIPE} />
-        <Fuel d={PIPE} />
-        <Flange x={720} y={560} />
-        <Flange x={1080} y={560} />
-      </svg>
-      <Interactive.Div
-        name="Full result"
-        style={{
-          position: 'absolute',
-          left: 1130,
-          top: 290,
-          width: 670,
-          height: 540,
-          boxSizing: 'border-box',
-          padding: '26px 32px',
-          background: INK,
-          color: SOFT,
-          borderRadius: 24,
-          fontFamily: 'IBM Plex Mono',
-          fontWeight: 500,
-          fontSize: 28,
-          lineHeight: 1.7,
-          whiteSpace: 'pre',
-          overflow: 'hidden',
-          translate: interpolate(frame, [FILTER.full, FILTER.full + 24], ['900px 0px', '0px 0px'], {
-            easing: Easing.bezier(0.16, 1, 0.3, 1),
-            extrapolateLeft: 'clamp',
-            extrapolateRight: 'clamp',
-          }),
-        }}
-      >
-        {FULL}
-      </Interactive.Div>
-      <div
-        style={{
-          position: 'absolute',
-          left: 655,
-          top: 478,
-          width: 440,
-          height: 164,
-          boxSizing: 'border-box',
-          background: MAIN,
-          color: CARD,
-          boxShadow: SHADOW,
-          borderRadius: 24,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontFamily: 'IBM Plex Mono',
-          fontWeight: 500,
-          scale: spring({frame: frame - FILTER.valve, fps, config: {damping: 14, stiffness: 180}}),
-        }}
-      >
-        <div style={{fontSize: 30, lineHeight: 1.5}}>_jmespath: items[]</div>
-        <div style={{fontSize: 30, lineHeight: 1.5}}>{'.{id: id, name: name}'}</div>
-      </div>
-      <Interactive.Div
-        name="Filtered result"
-        style={{
-          position: 'absolute',
-          left: 120,
-          top: 440,
-          width: 500,
-          height: 240,
-          boxSizing: 'border-box',
-          padding: '24px 32px',
-          background: INK,
-          color: FLOW,
-          borderRadius: 24,
-          fontFamily: 'IBM Plex Mono',
-          fontWeight: 500,
-          fontSize: 28,
-          lineHeight: 1.7,
-          whiteSpace: 'pre',
-          scale: spring({frame: frame - FILTER.slim, fps, config: {damping: 22, stiffness: 160}}),
-          transformOrigin: 'right center',
-        }}
-      >
-        {SLIM}
-      </Interactive.Div>
-      <FadeIn
-        name="Full size"
-        at={FILTER.full + 16}
-        style={{
-          left: 1130,
-          top: 856,
-          fontFamily: 'Barlow',
-          fontWeight: 700,
-          fontSize: 76,
-        }}
-      >
-        1,241 bytes
-      </FadeIn>
-      <FadeIn
-        name="Filtered size"
-        at={FILTER.slim + 8}
-        style={{
-          left: 120,
-          top: 712,
-          fontFamily: 'Barlow',
-          fontWeight: 800,
-          fontSize: 150,
-          lineHeight: 1,
-        }}
-      >
-        <Bytes /> bytes
-      </FadeIn>
-      <FadeIn
-        name="Measurement note"
-        at={FILTER.slim + 44}
-        style={{
-          left: 126,
-          top: 890,
-          fontWeight: 700,
-          fontSize: 34,
-        }}
-      >
-        Petstore API の findpetsbystatus で実測
-      </FadeIn>
+    <AbsoluteFill>
+      <Stage from={SCENES.filter.from} light={[960, 620]} push={0.07}>
+        <AbsoluteFill
+          style={{
+            transform: `perspective(1600px) translateZ(${-900 * away}px) rotateX(${14 * away}deg) rotateY(${-6 + frame * 0.05}deg)`,
+            opacity: interpolate(frame, [FILTER.full - 10, FILTER.full], [0, 1], clamp) * (1 - away * 0.78),
+            filter: away > 0 ? `blur(${away * 7}px)` : undefined,
+            translate: `0 ${interpolate(frame, [FILTER.full - 10, FILTER.full + 20], [260, 0], {...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1)})}px`,
+          }}
+        >
+          <AbsoluteFill style={{clipPath: `inset(0 0 0 ${Math.max(0, scan)}%)`}}>
+            <Json filtered={false} />
+          </AbsoluteFill>
+          <AbsoluteFill style={{clipPath: `inset(0 ${Math.max(0, 100 - scan)}% 0 0)`}}>
+            <Json filtered />
+          </AbsoluteFill>
+          {scan > -4 && scan < 104 && (
+            <div style={{position: 'absolute', left: `${scan}%`, top: 210, bottom: 30, width: 8, background: CARD, boxShadow: `0 0 50px 14px ${FLOW}, 0 0 140px 50px ${MAIN}`}} />
+          )}
+        </AbsoluteFill>
+        <Headline name="Filter headline" lines={['返すのは、必要なフィールドだけ。']} accent="必要なフィールドだけ" style={{fontSize: 104, top: 60}} />
+        <div
+          style={{
+            position: 'absolute',
+            right: 110,
+            top: 236,
+            padding: '20px 34px 24px',
+            borderRadius: 24,
+            background: MAIN,
+            border: `2px solid ${MAIN_LIGHT}`,
+            boxShadow: glow(MAIN, 1, 90),
+            color: CARD,
+            fontFamily: 'IBM Plex Mono',
+            fontWeight: 500,
+            fontSize: 42,
+            lineHeight: 1.5,
+            whiteSpace: 'pre',
+            transformOrigin: 'right top',
+            scale: spring({frame: frame - FILTER.valve + 8, fps, config: {damping: 13, stiffness: 180}}),
+          }}
+        >
+          {'_jmespath: items[]\n  .{id: id, name: name}'}
+        </div>
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: 396,
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'baseline',
+            gap: 34,
+            fontFamily: 'Barlow',
+            fontWeight: 800,
+            color: CARD,
+            fontSize: 120,
+            opacity: Math.min(1, big * 1.4),
+            scale: 0.5 + 0.5 * big + 0.06 * landed,
+          }}
+        >
+          <span style={{fontSize: 430, lineHeight: 0.9, letterSpacing: '-0.03em', fontVariantNumeric: 'tabular-nums', color: bytes === 173 ? FLOW : CARD, textShadow: glow(FLOW, 0.5 + 0.5 * landed, 120)}}>
+            {bytes.toLocaleString('en-US')}
+          </span>
+          bytes
+        </div>
+        <FadeIn name="Ratio" at={FILTER.slim + 46} style={{left: 0, right: 0, top: 800, textAlign: 'center', color: CARD, fontSize: 60, fontWeight: 900}}>
+          1,241 bytes から、およそ 1/7 に。
+        </FadeIn>
+        <FadeIn name="Measurement note" at={FILTER.slim + 46} style={{left: 0, right: 0, top: 892, textAlign: 'center', color: SOFT, fontSize: 30, fontWeight: 700}}>
+          Petstore API の findpetsbystatus で実測
+        </FadeIn>
+      </Stage>
     </AbsoluteFill>
   );
 };

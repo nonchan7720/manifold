@@ -1,5 +1,5 @@
 import {Easing, interpolate, useCurrentFrame} from 'remotion';
-import {CARD} from './colors';
+import {CARD, MAIN} from './colors';
 
 // 上の入口から入った溝が、2 つの門を回り込んで 3 本に分かれる。残った溝が m の形になる。
 // 単位は 256 四方。溝の幅は 24、門の幅は 46 で、円弧の半径は 23（門と入口の角）と 47（溝の外側）、80（外形）。
@@ -18,13 +18,29 @@ const LETTERS: readonly {readonly char: string; readonly x: number; readonly d: 
   {char: 'd', x: 816, d: 'M104 60A44 44 0 1 1 16 60A44 44 0 1 1 104 60ZM104 -60V120'},
 ];
 
+// マークだけを角丸の板に載せたもの。x, y は中心。svg の中に置く。
+export const Emblem = ({x, y, size}: {readonly x: number; readonly y: number; readonly size: number}) => (
+  <g transform={`translate(${x - size / 2} ${y - size / 2}) scale(${size / 360})`}>
+    <rect x={-20} y={-20} width={400} height={400} rx={110} fill={MAIN} opacity={0.3} />
+    <rect width={360} height={360} rx={92} fill={MAIN} />
+    <g transform="translate(52 52)" fill={CARD}>
+      <path d={HALF} />
+      <path d={HALF} transform="translate(256 0) scale(-1 1)" />
+      {GATES.map((d) => (
+        <path key={d} d={d} />
+      ))}
+    </g>
+  </g>
+);
+
 type Props = {
   readonly height: number;
   // 組み上がり始めるフレーム（シーンの先頭から）。省くと、最初から完成した形で置く。
   readonly drawAt?: number;
+  readonly color?: string;
 };
 
-export const Logo = ({height, drawAt}: Props) => {
+export const Logo = ({height, drawAt, color = CARD}: Props) => {
   const frame = useCurrentFrame();
   const progress = (from: number, to: number) =>
     drawAt === undefined
@@ -37,7 +53,7 @@ export const Logo = ({height, drawAt}: Props) => {
   const shell = (1 - progress(0, 16)) * 140;
 
   return (
-    <svg height={height} viewBox="16 16 1210 224" fill={CARD} role="img" aria-label="manifold" style={{display: 'block', overflow: 'visible'}}>
+    <svg height={height} viewBox="16 16 1210 224" fill={color} role="img" aria-label="manifold" style={{display: 'block', overflow: 'visible'}}>
       <g opacity={progress(0, 5)}>
         <path d={HALF} transform={`translate(${-shell} 0)`} />
         <path d={HALF} transform={`translate(${256 + shell} 0) scale(-1 1)`} />
@@ -45,13 +61,13 @@ export const Logo = ({height, drawAt}: Props) => {
       {GATES.map((d, i) => (
         <path key={d} d={d} style={{clipPath: `inset(${(1 - progress(6 + i * 4, 20 + i * 4)) * 100}% 0 0 0)`}} />
       ))}
-      <g transform="translate(290 120)" fill="none" stroke={CARD} strokeWidth={32}>
+      <g transform="translate(290 120)" fill="none" stroke={color} strokeWidth={32}>
         {LETTERS.map(({char, x, d, dot}, i) => {
           const shown = progress(12 + i * 1.5, 26 + i * 1.5);
           return (
             <g key={char} transform={`translate(${x} ${(1 - shown) * 40})`} opacity={shown}>
               <path d={d} />
-              {dot && <circle cx={16} cy={-38} r={20} fill={CARD} stroke="none" />}
+              {dot && <circle cx={16} cy={-38} r={20} fill={color} stroke="none" />}
             </g>
           );
         })}

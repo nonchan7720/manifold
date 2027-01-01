@@ -10,9 +10,11 @@ import {Scopes} from './scenes/Scopes';
 import {Spec} from './scenes/Spec';
 import {Tangle} from './scenes/Tangle';
 import {Title} from './scenes/Title';
+import {Captions} from './parts/Captions';
 import {Sound} from './parts/Sound';
 import {SCENES, TRANSITION} from './parts/timeline';
-import {INK, PAPER} from './parts/colors';
+import {CARD, NIGHT} from './parts/colors';
+import {zoomThrough} from './parts/zoomThrough';
 
 const timing = linearTiming({
   durationInFrames: TRANSITION,
@@ -22,8 +24,8 @@ const timing = linearTiming({
 export const Promo = () => (
   <AbsoluteFill
     style={{
-      backgroundColor: PAPER,
-      color: INK,
+      backgroundColor: NIGHT,
+      color: CARD,
       fontFamily: '"Zen Kaku Gothic New"',
       fontFeatureSettings: '"palt"',
     }}
@@ -35,8 +37,8 @@ export const Promo = () => (
       <TransitionSeries.Sequence name="Title" durationInFrames={SCENES.title.duration}>
         <Title />
       </TransitionSeries.Sequence>
-      {/* ここから Backends までは、1 本の配管に沿って右へ進む。隣り合うシーンの端で配管の高さを揃えてある。 */}
-      <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      {/* 奥へ突っ込む転換と、横・縦へ振る転換を交互に使う。 */}
+      <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Spec" durationInFrames={SCENES.spec.duration}>
         <Spec />
       </TransitionSeries.Sequence>
@@ -44,7 +46,7 @@ export const Promo = () => (
       <TransitionSeries.Sequence name="Scopes" durationInFrames={SCENES.scopes.duration}>
         <Scopes />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Gates" durationInFrames={SCENES.gates.duration}>
         <Gates />
       </TransitionSeries.Sequence>
@@ -52,19 +54,20 @@ export const Promo = () => (
       <TransitionSeries.Sequence name="Backends" durationInFrames={SCENES.backends.duration}>
         <Backends />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Transition presentation={slide({direction: 'from-bottom'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Filter" durationInFrames={SCENES.filter.duration}>
         <Filter />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Transition presentation={slide({direction: 'from-left'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Transition presentation={slide({direction: 'from-bottom'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Compare" durationInFrames={SCENES.compare.duration}>
         <Compare />
       </TransitionSeries.Sequence>
-      <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Outro" durationInFrames={SCENES.outro.duration}>
         <Outro />
       </TransitionSeries.Sequence>
     </TransitionSeries>
+    <Captions />
     <Sound />
   </AbsoluteFill>
 );

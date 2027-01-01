@@ -1,58 +1,66 @@
-import type {CSSProperties, ReactNode} from 'react';
+import type {CSSProperties} from 'react';
 import {Easing, Interactive, interpolate, useCurrentFrame} from 'remotion';
-import {FLOW} from './colors';
-
-type Enter = 'rise' | 'letters' | 'wipe';
+import {CARD, FLOW, NIGHT} from './colors';
 
 type Props = {
-  // 入り方。続けて同じものを使うと単調になるので、シーンごとに変える。letters は文字列だけを渡せる。
-  readonly enter: Enter;
-  readonly children?: ReactNode;
+  // 1 文字ずつ起き上がって現れる。行は配列で分ける。
+  readonly lines: readonly string[];
+  // この語だけ色を変えて光らせる。
+  readonly accent?: string;
   readonly style?: CSSProperties;
 };
 
 const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 const arrive = {...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1)};
 
-const Letters = ({text, frame}: {readonly text: string; readonly frame: number}) =>
-  [...text].map((letter, i) => (
-    <span
-      key={i}
-      style={{
-        opacity: interpolate(frame, [6 + i, 11 + i], [0, 1], clamp),
-        filter: `blur(${interpolate(frame, [6 + i, 11 + i], [10, 0], clamp)}px)`,
-      }}
-    >
-      {letter}
-    </span>
-  ));
-
-// 見出し。着いたあとは動かさない。
-const HeadlineInner = ({enter, children, style}: Props) => {
+const HeadlineInner = ({lines, accent, style}: Props) => {
   const frame = useCurrentFrame();
+  let order = 0;
 
   return (
     <div
       style={{
         position: 'absolute',
-        left: 120,
-        top: 88,
-        fontSize: 104,
+        left: 110,
+        top: 76,
+        color: CARD,
+        fontSize: 116,
         fontWeight: 900,
-        lineHeight: 1.3,
+        lineHeight: 1.22,
         whiteSpace: 'nowrap',
-        overflow: enter === 'rise' ? 'hidden' : undefined,
-        clipPath: enter === 'wipe' ? `inset(0 ${interpolate(frame, [6, 30], [100, 0], arrive)}% 0 0)` : undefined,
+        perspective: 900,
+        textShadow: `0 6px 40px ${NIGHT}`,
         ...style,
       }}
     >
-      {enter === 'letters' && typeof children === 'string' ? (
-        <Letters text={children} frame={frame} />
-      ) : (
-        <div style={{translate: enter === 'rise' ? interpolate(frame, [4, 24], ['0px 140px', '0px 0px'], arrive) : undefined}}>
-          {children}
-        </div>
-      )}
+      {lines.map((line) => {
+        const start = accent ? line.indexOf(accent) : -1;
+        return (
+          <div key={line}>
+            {[...line].map((letter, i) => {
+              const at = 4 + order++ * 0.9;
+              const shown = interpolate(frame, [at, at + 16], [0, 1], arrive);
+              const lit = start >= 0 && i >= start && i < start + (accent?.length ?? 0);
+              return (
+                <span
+                  key={i}
+                  style={{
+                    display: 'inline-block',
+                    whiteSpace: 'pre',
+                    transformOrigin: 'center bottom',
+                    opacity: interpolate(frame, [at, at + 5], [0, 1], clamp),
+                    transform: `translateY(${(1 - shown) * 70}px) rotateX(${(1 - shown) * -80}deg)`,
+                    color: lit ? FLOW : undefined,
+                    textShadow: lit ? `0 0 44px ${FLOW}` : undefined,
+                  }}
+                >
+                  {letter}
+                </span>
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -60,31 +68,5 @@ const HeadlineInner = ({enter, children, style}: Props) => {
 export const Headline = Interactive.create({
   Component: HeadlineInner,
   layout: 'none',
-  schema: {
-    ...Interactive.textSchema,
-    ...Interactive.childrenSchema,
-  },
+  schema: {...Interactive.textSchema},
 });
-
-// 見出しの中の 1 語に引くマーカー。
-export const Mark = ({at, children}: {readonly at: number; readonly children: ReactNode}) => {
-  const frame = useCurrentFrame();
-
-  return (
-    <span style={{position: 'relative', display: 'inline-block'}}>
-      <span
-        style={{
-          position: 'absolute',
-          left: -8,
-          right: -8,
-          top: '16%',
-          bottom: '8%',
-          background: FLOW,
-          scale: `${interpolate(frame, [at, at + 14], [0, 1], arrive)} 1`,
-          transformOrigin: 'left center',
-        }}
-      />
-      <span style={{position: 'relative'}}>{children}</span>
-    </span>
-  );
-};

@@ -1,8 +1,9 @@
-import {AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import {Easing, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
 import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
-import {CARD, INK, MAIN, PAPER, SOFT} from '../parts/colors';
-import {COMPARE} from '../parts/timeline';
+import {CARD, EDGE, FLOW, MAIN, SOFT} from '../parts/colors';
+import {Stage} from '../parts/Stage';
+import {COMPARE, SCENES} from '../parts/timeline';
 
 type Level = 'yes' | 'partial' | 'none';
 type Cell = {readonly level?: Level; readonly note?: string};
@@ -68,13 +69,12 @@ const COLUMNS = '366px 254px repeat(5, 212px)';
 
 // own は Manifold の列（地が青）。記号の意味は全製品で同じ。
 const LevelIcon = ({level, own, pop}: {readonly level: Level; readonly own: boolean; readonly pop: number}) => {
-  const ink = own ? CARD : INK;
   return (
-    <svg width={48} height={48} viewBox="0 0 48 48" fill="none" stroke={ink} strokeWidth={5} style={{scale: pop, overflow: 'visible'}}>
+    <svg width={48} height={48} viewBox="0 0 48 48" fill="none" stroke={CARD} strokeWidth={5} style={{scale: pop, overflow: 'visible'}}>
       {level === 'yes' && (
         <>
           <circle cx={24} cy={24} r={20} fill={own ? CARD : 'none'} />
-          <path d="M 14.5 24.5 L 21.5 31.5 L 34 17.5" stroke={own ? MAIN : INK} strokeWidth={5.5} strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M 14.5 24.5 L 21.5 31.5 L 34 17.5" stroke={own ? MAIN : CARD} strokeWidth={5.5} strokeLinecap="round" strokeLinejoin="round" />
         </>
       )}
       {level === 'partial' && <path d="M 24 9 L 41 39 H 7 Z" strokeWidth={4.5} strokeLinejoin="round" />}
@@ -106,12 +106,12 @@ const Row = ({index}: {readonly index: number}) => {
         display: 'grid',
         gridTemplateColumns: COLUMNS,
         height: 122,
-        borderTop: `2px solid ${SOFT}`,
+        borderTop: `2px solid ${EDGE}`,
         boxSizing: 'border-box',
         clipPath: `inset(-3px ${(1 - reveal) * 100}% 0 0)`,
       }}
     >
-      <div style={{alignSelf: 'center', fontSize: 34, fontWeight: 900, lineHeight: 1.25, whiteSpace: 'pre'}}>{row.label}</div>
+      <div style={{alignSelf: 'center', fontSize: 34, fontWeight: 900, lineHeight: 1.25, whiteSpace: 'pre', color: CARD}}>{row.label}</div>
       {row.cells.map((cell, i) => (
         <div
           key={PRODUCTS[i]}
@@ -126,7 +126,7 @@ const Row = ({index}: {readonly index: number}) => {
             fontSize: 27,
             lineHeight: 1.3,
             fontWeight: i === 0 ? 900 : 700,
-            color: i === 0 ? CARD : INK,
+            color: i === 0 ? CARD : SOFT,
             translate: i === 0 ? `0px ${-10 * hop}px` : undefined,
           }}
         >
@@ -153,7 +153,7 @@ const Ripple = ({delay}: {readonly delay: number}) => {
         position: 'absolute',
         inset: -44 * t,
         borderRadius: 24 + 44 * t,
-        border: `6px solid ${MAIN}`,
+        border: `6px solid ${FLOW}`,
         opacity: t > 0 ? 0.7 * (1 - t) : 0,
       }}
     />
@@ -168,21 +168,19 @@ export const Compare = () => {
   const sweep = interpolate(frame, [COMPARE.sweep, COMPARE.done], [130, -40], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
 
   return (
-    <AbsoluteFill style={{backgroundColor: PAPER}}>
-      <Headline name="Compare headline" enter="rise" style={{top: 52, fontSize: 92}}>
-        Manifold が力を入れているところ。
-      </Headline>
+    <Stage from={SCENES.compare.from} light={[613, 560]} push={0.02}>
+      <Headline name="Compare headline" lines={['Manifold が力を入れているところ。']} accent="Manifold" style={{top: 24, fontSize: 92}} />
       {/* Manifold の列の地の色 */}
       <div
         style={{
           position: 'absolute',
           left: 486,
-          top: 206,
+          top: 172,
           width: 254,
           height: 712,
           borderRadius: 24,
           background: `linear-gradient(to bottom, transparent ${sweep - 22}%, rgba(255, 255, 255, 0.45) ${sweep}%, transparent ${sweep + 22}%), ${MAIN}`,
-          boxShadow: `0 ${10 + 20 * lift}px ${30 + 50 * lift}px rgba(52, 87, 255, ${0.2 + 0.28 * lift})`,
+          boxShadow: `0 0 ${60 + 110 * lift}px ${4 + 16 * lift}px rgba(52, 87, 255, ${0.5 + 0.4 * lift}), 0 0 0 ${3 * lift}px ${FLOW}`,
           transformOrigin: 'center top',
           scale: `1 ${interpolate(frame, [COMPARE.row - 16, COMPARE.row + 8], [0, 1], {
             easing: Easing.bezier(0.16, 1, 0.3, 1),
@@ -199,7 +197,7 @@ export const Compare = () => {
         at={COMPARE.row - 10}
         style={{
           left: 120,
-          top: 206,
+          top: 172,
           display: 'grid',
           gridTemplateColumns: COLUMNS,
           height: 90,
@@ -214,21 +212,21 @@ export const Compare = () => {
       >
         <span />
         {PRODUCTS.map((product, i) => (
-          <span key={product} style={{fontSize: i === 0 ? 46 : 31, fontWeight: i === 0 ? 800 : 700, color: i === 0 ? CARD : INK}}>
+          <span key={product} style={{fontSize: i === 0 ? 46 : 31, fontWeight: i === 0 ? 800 : 700, color: CARD}}>
             {product}
           </span>
         ))}
       </FadeIn>
-      <div style={{position: 'absolute', left: 120, top: 300, width: 1680}}>
+      <div style={{position: 'absolute', left: 120, top: 266, width: 1680}}>
         {ROWS.map((row, i) => (
           <Row key={row.label} index={i} />
         ))}
       </div>
-      <FadeIn name="Notes" at={COMPARE.row + 6} style={{left: 120, top: 938, fontSize: 28, fontWeight: 700, lineHeight: 1.5}}>
+      <FadeIn name="Notes" at={COMPARE.row + 6} style={{left: 120, top: 902, fontSize: 28, fontWeight: 700, lineHeight: 1.5, color: SOFT}}>
         ✓ 対応　△ 条件つき、または別の方式　— 文書に記載が見つからない（機能がないという意味ではありません）
         <br />
         2027年1月時点の各製品の公式文書で確認。製品を動かした比較ではありません。
       </FadeIn>
-    </AbsoluteFill>
+    </Stage>
   );
 };

@@ -64,12 +64,17 @@ const clunk = (at: number, gain = 0.4, pan = 0) =>
     0.22 * Math.sin(2 * Math.PI * 1480 * t) * Math.exp(-t * 46) +
     0.3 * noise() * Math.exp(-t * 130));
 
+// 見せ場に置く、低く落ちる衝撃音。
+const boom = (at: number, gain = 0.55) =>
+  play(at, 1.3, gain, 0, (t) =>
+    Math.sin(2 * Math.PI * (38 * t + 3.2 * (1 - Math.exp(-t * 14)))) * Math.exp(-t * 3.4) + 0.16 * noise() * Math.exp(-t * 22));
+
 const buzz = (at: number) =>
   play(at, 0.34, 0.16, 0, (t) =>
     (Math.sign(Math.sin(2 * Math.PI * 110 * t)) + Math.sign(Math.sin(2 * Math.PI * 116.5 * t))) * 0.5 * Math.exp(-t * 7));
 
 // --- 効果音 ---
-const {tangle, spec, scopes, gates, backends, filter, compare, outro} = SCENES;
+const {tangle, title, spec, scopes, gates, backends, filter, compare, outro} = SCENES;
 
 // 線が増えるたびに、音も上がっていく。
 for (const [i, midi] of [60, 62, 65, 67, 71, 74].entries()) {
@@ -90,6 +95,7 @@ buzz(scopes.from + SCOPES.servers + 2 * SCOPES.serverStep + 1);
 for (let i = 0; i < 4; i++) {
   pluck(scopes.from + SCOPES.tools + Math.floor(i / 2) * 15 + (i % 2) * 5, [74, 77, 77, 81][i]!, 0.1, i * 0.25 - 0.4);
 }
+for (const at of [title.from, gates.from + GATES.blocked, filter.from + FILTER.slim + 43, compare.from + COMPARE.done, outro.from + 16]) boom(at);
 for (const [i, at] of GATES.drop.entries()) clunk(gates.from + at, 0.42, i * 0.4 - 0.4);
 buzz(gates.from + GATES.blocked);
 for (const [i, at] of BACKENDS.arrive.entries()) {
