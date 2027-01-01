@@ -38,5 +38,6 @@ func init() {
 		newGatewayCmd(),
 		newOpenAPICmd(),
 		newGuardrailCmd(),
+		newEdgeCmd(),
 	)
 }

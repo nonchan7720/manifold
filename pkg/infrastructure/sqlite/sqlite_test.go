@@ -1,6 +1,9 @@
 package sqlite_test
 
 import (
+	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -62,4 +65,34 @@ func TestStartCleanup(t *testing.T) {
 
 	_, err := c.Get(ctx, "cleanup_key")
 	require.Error(t, err)
+}
+
+// ほかのプロセスが書いている間は、すぐに失敗せずに待つ。
+func TestSQLiteClient_Set_WaitsForAnotherWriter(t *testing.T) {
+	for name, query := range map[string]string{"plain path": "", "path with query": "?mode=rwc"} {
+		t.Run(name, func(t *testing.T) {
+			// 待ち時間を指定したと見なすのは、クエリにあるときだけ。
+			path := filepath.Join(t.TempDir(), "busy_timeout.db")
+			c, err := sqlite.NewClient(t.Context(), path+query)
+			require.NoError(t, err)
+			defer c.Close()
+
+			other, err := sql.Open("sqlite", path)
+			require.NoError(t, err)
+			defer other.Close()
+			other.SetMaxOpenConns(1)
+			_, err = other.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+			require.NoError(t, err)
+			released := make(chan error, 1)
+			go func() {
+				time.Sleep(200 * time.Millisecond)
+				_, err := other.ExecContext(context.Background(), "COMMIT")
+				released <- err
+			}()
+
+			require.NoError(t, c.Set(t.Context(), "k", "v", time.Minute))
+			require.NoError(t, <-released)
+			require.FileExists(t, path)
+		})
+	}
 }

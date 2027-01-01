@@ -18,6 +18,10 @@ var (
 	// revoked.
 	ErrInvalidToken = errors.New("edge: invalid or expired edge token")
 
+	// ErrUnknownDevice is returned when no device with the given deviceId has
+	// connected (or its record has expired, which its edge token does first).
+	ErrUnknownDevice = errors.New("edge: no device with this deviceId has connected")
+
 	// ErrRevokeIncomplete は、edge token は失効した（もう認証されない）が、古いエントリを消せなかった
 	// ときに返す。同じ token で Revoke をやり直すと、残りを消せる。
 	ErrRevokeIncomplete = errors.New("edge: the edge token is revoked, but its entries remain")

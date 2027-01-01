@@ -89,6 +89,34 @@ To add a server that uses another `identity` profile, send `{"code": "...", "pro
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every connection that uses the same edge token is closed. Success is answered with `204` (also for an unknown token). On `500` the token may not have been revoked, so keep it and send the request again. Every pairing has its own edge token, so devices and browser extensions that were paired separately are unaffected. A token to which codes of both kinds were added works for both, but revoking it also applies to both.
 
+### Revoking a lost device
+
+When the device is not at hand, an operator revokes it with `manifold edge`, one device at a time. The command uses the gateway's config file and store, so run it where the gateway runs (on Kubernetes, `kubectl exec deploy/manifold -- manifold edge ...`).
+
+```bash
+# List the devices a user has connected, most recently seen first
+manifold edge devices -c config --profile oauth --user alice
+
+# Revoke one device
+manifold edge revoke -c config dev_0123456789abcdef0123456789abcdef
+```
+
+```text
+DEVICE ID                             PLATFORM  MODEL    LAST SEEN             STATUS
+dev_0123456789abcdef0123456789abcdef  android   SC-54G   2027-01-01T04:10:00Z  active
+```
+
+- `--user` is the value the `identity` profile resolves (`sub` by default with `source: jwt`). You can pass the `identity` value of the [audit log](audit-log.md) (recorded when `audit.enabled: true`) to `--identity` instead, which is required for a profile with `hash: true`. With `pairing.type: static`, neither `--user` nor `--identity` is needed.
+- If you know the `deviceId`, for example from the application log, you can revoke the device without using `devices`.
+- A revoked device cannot connect until it is paired again. If it is connected, it is disconnected with `4401` within 2 minutes (while the gateway cannot read the store it stays connected, and is disconnected within 2 minutes after the store is readable again). Other devices are unaffected.
+- Every pairing gets its own `deviceId`, so a device that was paired again can have several rows. When a device is lost, revoke all of its `active` rows.
+- The `STATUS` `expired` means that the device was not revoked with this command but its edge token no longer works: it has not connected for 30 days, or an operator deleted the key from the store.
+- `PLATFORM` and `MODEL` are what the device reported. Devices seen in the last 60 days are listed, up to 100 per user. The record is updated when a device connects and about once a minute while it stays connected. When updates for devices of the same user overlap on different pods, one can be missing from the list. It returns with the next update, but a device that disconnects before that is not listed until it connects again (it can still be revoked if you know its `deviceId`).
+- Only a device that has connected, after pairing, to a gateway version with this feature can be listed or revoked. While you are back on a version without this feature, connecting does not extend the record, so a device that last connected to a version with this feature more than 60 days ago cannot be listed or revoked either until it connects again. A device whose token gained another user is not listed for that user until it next connects (or, if it is connected, until it is updated within 2 minutes).
+- To stop a device that is not listed and whose `deviceId` you do not know, revoke every edge token. Make sure no pod on 1.32.x or earlier is left, then delete from the store the keys starting with `edge:token:` first and those starting with `sha256/edge:token:` second (with `redis.key_prefix` set on Redis, both start with that value). Connected devices are disconnected within 2 minutes, as with a revocation above. Everything, browser extensions included, then has to be paired again. Even if you do not, the device stops working once it has not connected for 30 days.
+- It needs a `redis` or `sqlite` store. Other processes cannot use the in-memory store, so restart the gateway instead, which revokes every device.
+- There is no HTTP API for this, because the gateway has no way to authenticate an administrator.
+
 ## Errors
 
 In these cases the agent gets a tool error (`isError: true`) whose text it can pass on to the user. The text is in Japanese, like the WebMCP gateway's.
@@ -100,7 +128,7 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 | A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
 | The device was switched to another one during the call | The device has been switched. Fetch the tool list again |
 
-When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device by deleting its store key, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
+When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device, or the device disconnects after being revoked while the gateway cannot read the store, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
 
 Calling a tool that `packs` does not allow is an "unknown tool" error instead, connected or not.
 

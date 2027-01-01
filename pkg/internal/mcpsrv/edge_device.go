@@ -135,6 +135,9 @@ type EdgeDevice struct {
 	// info は、つながったときにログに残す、申告された情報。
 	info []any
 
+	// platform と model は、デバイスが申告した表示用の情報（切り詰め済み）。
+	platform, model string
+
 	mu    sync.Mutex
 	state deviceState
 }
@@ -196,16 +199,23 @@ func NewEdgeDevice(
 	}
 	// 表示用の情報なので、読めなくても接続は受け付ける。
 	_ = json.Unmarshal(frame.Device, &info)
+	d.platform, d.model = truncateDeviceLabel(info.Platform), truncateDeviceLabel(info.Model)
 	d.info = []any{
 		slog.String("deviceId", d.id),
-		slog.String("platform", truncateDeviceLabel(info.Platform)),
-		slog.String("model", truncateDeviceLabel(info.Model)),
+		slog.String("platform", d.platform),
+		slog.String("model", d.model),
 		slog.String("osVersion", truncateDeviceLabel(info.OSVersion)),
 		slog.String("appVersion", truncateDeviceLabel(info.AppVersion)),
 		slog.Any("packs", summary),
 	}
 	return d, nil
 }
+
+// Platform は、デバイスが申告した OS の名前を返す。信用できないので、表示にだけ使うこと。
+func (d *EdgeDevice) Platform() string { return d.platform }
+
+// Model は、デバイスが申告した機種を返す。信用できないので、表示にだけ使うこと。
+func (d *EdgeDevice) Model() string { return d.model }
 
 // Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
 // でも、以後に d を止めるか接続が閉じれば、previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。

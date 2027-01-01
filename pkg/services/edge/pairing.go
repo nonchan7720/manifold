@@ -151,6 +151,10 @@ type PairingService struct {
 	// vs. pairing code) and serializing one must not block the other.
 	rateLimitMu sync.Mutex
 	failureMu   sync.Mutex
+
+	// deviceLocks は、デバイスの記録と、利用者ごとの一覧の Get-modify-Set を、キーごとに直列にする。
+	// ほかのレプリカとは直列にならない（appendMu と同じ制約）。
+	deviceLocks keyLocks
 }
 
 // NewPairingService creates a PairingService backed by storeClient.
@@ -465,6 +469,11 @@ func (s *PairingService) appendBinding(
 	if err != nil {
 		return "", err
 	}
+	// まだ接続していないデバイスには記録が無い。新しい token を発行したときと同じ。
+	deviceKeys := newBindings(data.IdentityKeys).Device
+	if _, err := s.extendDeviceRecord(ctx, token, deviceKeys); err != nil {
+		return "", err
+	}
 	if err := s.store.Set(ctx, key, tokenRaw, edgeTokenSlidingTTL); err != nil {
 		return "", fmt.Errorf("edge: store edge token: %w", err)
 	}
@@ -550,6 +559,16 @@ func (s *PairingService) Authenticate(
 	if len(data.IdentityKeys) == 0 {
 		return Bindings{}, ErrNotPaired
 	}
+	bindings := newBindings(data.IdentityKeys)
+	if len(bindings.Device) > 0 {
+		extended, err := s.extendDeviceRecord(ctx, token, bindings.Device)
+		if err != nil {
+			return Bindings{}, err
+		}
+		if !extended {
+			return bindings, nil // 記録はこのあとに作られるので、token は次の認証で延ばす
+		}
+	}
 	// Expire (not Set) so this doesn't overwrite the payload with what was
 	// read here, which would silently drop a binding appendBinding wrote
 	// concurrently.
@@ -564,7 +583,7 @@ func (s *PairingService) Authenticate(
 		return Bindings{}, fmt.Errorf("edge: slide edge token ttl: %w", err)
 	}
 
-	return newBindings(data.IdentityKeys), nil
+	return bindings, nil
 }
 
 // getEdgeToken は edge token のエントリを引く。ハッシュ済みキーに無ければ、旧形式
