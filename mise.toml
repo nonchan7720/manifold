@@ -13,6 +13,8 @@ runn = "1.11.1"
 buf = "1.76.0"
 actionlint = "1.7.12"
 zizmor = "1.34.0"
+# actionlint が run のスクリプトの検査に使う（無いと黙って省かれるので、版を固定して入れる）
+shellcheck = "0.12.0"
 # go.mod の google.golang.org/protobuf と揃える
 protoc-gen-go = "1.36.12"
 # tests/upgrade/kubernetes.sh が使う。kubectl は、そこで動かす k3s と同じ版にする（renovate.json で揃えて上げる）。

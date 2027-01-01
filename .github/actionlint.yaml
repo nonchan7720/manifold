@@ -3,3 +3,5 @@ paths:
     ignore:
       # ステップの並列実行（parallel）を、actionlint 1.7.12 はまだ知らない
       - 'step must run script with "run" section or run action with "uses" section'
+      # printf の書式に Markdown のバッククォートをそのまま渡していて、展開するつもりの式ではない
+      - 'shellcheck reported issue in this script: SC2016:.+'
