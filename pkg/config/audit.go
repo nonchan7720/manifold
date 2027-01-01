@@ -16,15 +16,16 @@ const (
 )
 
 // AuditConfig writes one JSON line per tools/call (who called which tool on
-// which server, how long it took and how it ended) to Output.
+// which server, how long it took and how it ended), resources/read and device
+// event to Output.
 type AuditConfig struct {
 	Enabled bool `mapstructure:"enabled"`
 	// Output は stdout / stderr / ファイルパス。未設定は stderr。
 	Output string `mapstructure:"output"`
-	// IncludeArguments が true なら tools/call の引数も記録する。引数には
+	// IncludeArguments が true なら、tools/call の引数とデバイスのイベントの data も記録する。
 	// 個人情報や秘密情報が含まれうるため既定では記録しない。
 	IncludeArguments bool `mapstructure:"includeArguments"`
-	// Redact は記録する引数とエラーメッセージから秘密情報を伏せる設定。
+	// Redact は記録する引数、リソースの URI、エラーメッセージ、イベントから秘密情報を伏せる設定。
 	Redact AuditRedactConfig `mapstructure:"redact"`
 }
 

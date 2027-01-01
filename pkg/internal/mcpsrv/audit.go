@@ -140,7 +140,7 @@ func (l *AuditLogger) target(method string, req mcp.Request) (auditTarget, bool)
 		}
 	case authzMethodResourcesRead:
 		if params, ok := req.GetParams().(*mcp.ReadResourceParams); ok && params != nil {
-			logged := l.redactor.redactString(resourceURIForLog(params.URI))
+			logged := l.redactor.redactResourceURI(params.URI)
 			target := auditTarget{
 				event: "resource_read", name: slog.String("resource", logged),
 			}

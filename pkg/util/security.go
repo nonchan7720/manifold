@@ -3,6 +3,7 @@ package util
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
 	"strings"
 )
 
@@ -60,13 +61,20 @@ func isSensitiveQueryParam(name string) bool {
 // そのまま残す（値が絶対 URL なら、その中の機密値もマスクする）。クエリが解析できない場合はクエリ全体を
 // マスクする。
 func RedactRequestURI(requestURI string) string {
-	path, rawQuery, found := strings.Cut(requestURI, "?")
-	path = redactMediaPath(path)
+	rawPath, rawQuery, found := strings.Cut(requestURI, "?")
+	path := redactMediaPath(rawPath)
 	if !found {
 		return SanitizeLog(path)
 	}
-	redacted, _ := redactQuery(RedactMediaID(rawQuery), 0)
-	return SanitizeLog(path + "?" + redacted)
+	query, _ := redactQuery(RedactMediaID(rawQuery), 0)
+	// パスの末尾の ID は、クエリとつなげないと、署名付き URL のものと分からない。また、パスとクエリの
+	// 一方の URL にある ID が、もう一方にも書かれていることがあるので、伏せる前の形でも ID を調べる。
+	redacted := path + "?" + query
+	sources := []string{requestURI}
+	if unescaped, err := url.PathUnescape(rawPath); err == nil {
+		sources = append(sources, unescaped)
+	}
+	return SanitizeLog(RedactRanges(redacted, MediaIDs(redacted, sources...)))
 }
 
 // Fingerprint は機密値そのものを記録せずにログ上で相関を取るための識別子を返す。

@@ -35,6 +35,7 @@ import (
 
 // deviceFixture は、provider: device のサーバーを持つゲートウェイ。
 type deviceFixture struct {
+	servers config.Servers
 	store   *memory.Client
 	pairing *edgeservices.PairingService
 	gateway *mcpsrv.ReverseGateway
@@ -83,6 +84,7 @@ func newDeviceFixtureWithRegistry(
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return &deviceFixture{
+		servers: servers,
 		store:   storeClient,
 		pairing: pairing,
 		gateway: gateway,
@@ -401,7 +403,7 @@ func TestEdgeDevice_State_GatesPacksThatRequireForeground(t *testing.T) {
 		Type: mcpsrv.EdgeFrameDeviceState, AppSession: "s1",
 		State: json.RawMessage(`{"foreground":"no"}`),
 	})
-	require.Equal(t, "device.state failed: invalid state", <-d.errors)
+	require.Equal(t, "device.state failed: invalid state", d.nextError())
 }
 
 // 別のデバイスがつながると後勝ちになり、前の接続は 4409 で切れる。新しい接続は影響を受けない。
@@ -466,7 +468,7 @@ func TestEdgeDevice_Up_Rejected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tc.frame.Type = mcpsrv.EdgeFrameDeviceUp
 			d.send(tc.frame)
-			require.Contains(t, <-d.errors, tc.want)
+			require.Contains(t, d.nextError(), tc.want)
 		})
 	}
 
@@ -475,8 +477,24 @@ func TestEdgeDevice_Up_Rejected(t *testing.T) {
 	d.send(mcpsrv.EdgeEnvelope{
 		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: id, AppSession: "s2",
 	})
-	require.Contains(t, <-d.errors, "another device session is up")
+	require.Contains(t, d.nextError(), "another device session is up")
 	f.requireCall(t, "device_info", "called device_info", false)
+}
+
+// 動いているものと appSession の違う device.down は、効かなかったことをアプリに知らせる。
+func TestEdgeDevice_DownWithAnotherAppSession_ReportsError(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueDeviceToken(t, f.pairing), "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	for _, appSession := range []string{"", "s0"} {
+		d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: appSession})
+		require.Contains(t, d.nextError(), "device.down ignored")
+		f.requireCall(t, "device_info", "called device_info", false)
+	}
+	d.down("s1")
+	f.eventuallyTools(t, "phone", "create_pairing_code")
 }
 
 func TestEdgeDevice_NoDeviceServer_RejectsDeviceUp(t *testing.T) {
@@ -488,7 +506,7 @@ func TestEdgeDevice_NoDeviceServer_RejectsDeviceUp(t *testing.T) {
 	require.Empty(t, d.ready.Servers)
 	require.Empty(t, d.ready.DeviceID)
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceUp, AppSession: "s1"})
-	require.Contains(t, <-d.errors, "no server with provider: device")
+	require.Contains(t, d.nextError(), "no server with provider: device")
 }
 
 // デバイスのイベントは監査ログに残り、セッションはそのまま使える。
@@ -592,12 +610,19 @@ func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
 // unpair は /edge/unpair で token を失効させる。
 func (f *deviceFixture) unpair(t *testing.T, token string) {
 	t.Helper()
-	handler := NewEdgePairHandler(f.pairing, staticEdgeConfigForWS(),
+	require.Equal(t, http.StatusNoContent, f.requestUnpair(t.Context(), f.pairing, token))
+}
+
+// requestUnpair は、pairing を使う /edge/unpair の応答の状態コードを返す。
+func (f *deviceFixture) requestUnpair(
+	ctx context.Context, pairing *edgeservices.PairingService, token string,
+) int {
+	handler := NewEdgePairHandler(pairing, staticEdgeConfigForWS(),
 		WithOnUnpair(f.handler.DisconnectRevoked))
 	rec := httptest.NewRecorder()
-	handler.Unpair(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+	handler.Unpair(rec, httptest.NewRequestWithContext(ctx, http.MethodPost,
 		"/edge/unpair", strings.NewReader(`{"token":"`+token+`"}`)))
-	require.Equal(t, http.StatusNoContent, rec.Code)
+	return rec.Code
 }
 
 // waitDisconnected は、デバイスのバインドが外れるまで待つ。
@@ -688,20 +713,27 @@ func TestEdgeDevice_DownWhileReconnecting_ClearsCatalog(t *testing.T) {
 	}
 }
 
-// sendUpOnly は device.up だけを送り、initialize が届くまで待つ。アプリはまだ応答しない。
+// nextError は、次に届く error フレームの message を返す。
+func (d *fakeDevice) nextError() string {
+	d.t.Helper()
+	select {
+	case message := <-d.errors:
+		return message
+	case <-time.After(5 * time.Second):
+		require.Fail(d.t, "no error frame arrived")
+		return ""
+	}
+}
+
 // down は device.down を送り、ゲートウェイが処理し終えるまで待つ。
 func (d *fakeDevice) down(appSession string) {
 	d.t.Helper()
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: appSession})
 	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-	select {
-	case message := <-d.errors:
-		require.Contains(d.t, message, "unknown frame type")
-	case <-time.After(5 * time.Second):
-		require.Fail(d.t, "device.down was not processed")
-	}
+	require.Contains(d.t, d.nextError(), "unknown frame type")
 }
 
+// sendUpOnly は device.up だけを送り、initialize が届くまで待つ。アプリはまだ応答しない。
 func (d *fakeDevice) sendUpOnly() {
 	d.t.Helper()
 	d.send(mcpsrv.EdgeEnvelope{
@@ -821,7 +853,7 @@ func TestEdgeDevice_AppDown_DoesNotTouchDevice(t *testing.T) {
 	}
 	// error の応答が返れば、その前に送った app.down は処理済み。
 	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-	require.Contains(t, <-d.errors, "unknown frame type")
+	require.Contains(t, d.nextError(), "unknown frame type")
 	f.requireCall(t, "device_info", "called device_info", false)
 
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
@@ -843,7 +875,7 @@ func TestEdgeDevice_DownFromAnotherDevice_KeepsCatalog(t *testing.T) {
 	down := func(d *fakeDevice) {
 		d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: d.appSession})
 		d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-		require.Contains(t, <-d.errors, "unknown frame type")
+		require.Contains(t, d.nextError(), "unknown frame type")
 	}
 	b := f.dialDevice(t, "b", "s2")
 	down(b)
@@ -875,7 +907,7 @@ func TestEdgeDevice_DownWhilePreviousConnectionLives_StopsBoth(t *testing.T) {
 			}
 			second.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
 			second.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-			require.Contains(t, <-second.errors, "unknown frame type")
+			require.Contains(t, second.nextError(), "unknown frame type")
 			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 			f.requireCall(t, "device_info", deviceNotConnected, true)
 			first.requireReplaced()
@@ -922,7 +954,7 @@ func TestEdgeDevice_DownOnOlderConnection_KeepsNewer(t *testing.T) {
 
 	older.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
 	older.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-	require.Contains(t, <-older.errors, "unknown frame type")
+	require.Contains(t, older.nextError(), "unknown frame type")
 	require.Equal(t, published, f.tools(t, "phone"))
 	f.requireCall(t, "device_info", "called device_info", false)
 	require.Empty(t, newer.closed)
@@ -970,7 +1002,7 @@ func TestEdgeDevice_StoppedDuringUp_KeepsOtherDevice(t *testing.T) {
 		) {
 			d.up(`[]`, `null`)
 			d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-			require.Contains(t, <-d.errors, "unknown frame type") // 送り直した device.up は受け取り済み
+			require.Contains(t, d.nextError(), "unknown frame type") // 送り直した device.up は受け取り済み
 			disconnect(t, f, d)
 		},
 		"unpair after disconnect": func(
@@ -1040,7 +1072,7 @@ func TestEdgeDevice_DownAfterResentUp_StopsEarlierUp(t *testing.T) {
 	})
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
 	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-	require.Contains(t, <-d.errors, "unknown frame type")
+	require.Contains(t, d.nextError(), "unknown frame type")
 	close(release)
 
 	// require.Never は、期限が来ると実行中の確認を待たずに戻るので使わない。
@@ -1133,7 +1165,7 @@ func TestEdgeDevice_LateUpOnEarlierConnectionAfterDown_IsRefused(t *testing.T) {
 	newer := f.dialDevice(t, token, "s2")
 	newer.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
 	newer.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-	require.Contains(t, <-newer.errors, "unknown frame type")
+	require.Contains(t, newer.nextError(), "unknown frame type")
 
 	earlier.up(`[]`, `null`)
 	earlier.requireReplaced()
@@ -1209,7 +1241,7 @@ func TestEdgeDevice_TokenKinds_AreNotInterchangeable(t *testing.T) {
 
 			tt.frame.DeviceID = edgeservices.DeviceID(token)
 			d.send(tt.frame)
-			require.Contains(t, <-d.errors, tt.want)
+			require.Contains(t, d.nextError(), tt.want)
 			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, webmcp))
 		})
@@ -1288,7 +1320,7 @@ func TestEdgeDevice_RevokedAfterDisconnectDuringUp_ClearsCatalog(t *testing.T) {
 					Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s1",
 				})
 				d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
-				require.Contains(t, <-d.errors, "unknown frame type")
+				require.Contains(t, d.nextError(), "unknown frame type")
 			}
 			require.NoError(t, d.conn.CloseNow())
 			require.Eventually(t, func() bool {
@@ -1351,8 +1383,7 @@ func (r *hookedRegistry) DropConnection(
 }
 
 // 公開してよいと判定したあと、バインドする前に接続が切れると、切断の後始末には外すものが無い。その
-// バインドが残っている間に失効すると、失効させた側もつながっているとみなして一覧を残す。それでも、
-// device.up の後始末が一覧を消す。
+// バインドが残っている間に失効しても、一覧を残さない。ほかで失効したときは、device.up の後始末が消す。
 func TestEdgeDevice_DisconnectBeforeBind_RevokedAroundUnbind_ClearsCatalog(t *testing.T) {
 	for name, tt := range map[string]struct{ afterUnbind, elsewhere bool }{
 		"unpair while still bound":           {},
@@ -1377,7 +1408,11 @@ func TestEdgeDevice_DisconnectBeforeBind_RevokedAroundUnbind_ClearsCatalog(t *te
 			// 失効させ、その時点でバインドが残っていたか、一覧が残っていたかを記録する。
 			type observation struct{ bound, before, after bool }
 			observed := make(chan observation, 1)
+			var revoked atomic.Bool
 			revoke := func() {
+				if !revoked.CompareAndSwap(false, true) {
+					return // 失効の処理がバインドを外すときにも呼ばれる
+				}
 				var o observation
 				_, o.bound = registry.Resolve(
 					t.Context(), domainedge.StaticIdentityKey, domainedge.DeviceOrigin)
@@ -1397,9 +1432,9 @@ func TestEdgeDevice_DisconnectBeforeBind_RevokedAroundUnbind_ClearsCatalog(t *te
 
 			select {
 			case o := <-observed:
-				// 狙った順序になっていること。失効させた側が消せるのは、外れたあとだけ。
+				// 狙った順序になっていること。
 				require.Equal(t, observation{
-					bound: !tt.afterUnbind, before: true, after: !tt.afterUnbind || tt.elsewhere,
+					bound: !tt.afterUnbind, before: true, after: tt.elsewhere,
 				}, o)
 			case <-time.After(5 * time.Second):
 				require.Fail(t, "device.up was not released after the disconnect")
@@ -1419,6 +1454,7 @@ func TestEdgeDevice_Event_DoesNotUseResponseBuffer(t *testing.T) {
 	device, err := mcpsrv.NewEdgeDevice(
 		mcpsrv.EdgeEnvelope{DeviceID: "dev_1", AppSession: "s1"},
 		"conn-1",
+		0,
 		nil,
 	)
 	require.NoError(t, err)
@@ -1545,7 +1581,7 @@ func TestEdgeDevice_Up_LogsOnlyWhenConnected(t *testing.T) {
 	d.send(mcpsrv.EdgeEnvelope{
 		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s2",
 	})
-	require.Contains(t, <-d.errors, "another device session is up")
+	require.Contains(t, d.nextError(), "another device session is up")
 	require.Eventually(t, func() bool {
 		return strings.Contains(logs.String(), "edge: device is up")
 	}, 5*time.Second, 5*time.Millisecond)
@@ -1818,4 +1854,288 @@ func TestEdgeDevice_DownWhilePending_ClearsLaterCatalog(t *testing.T) {
 	require.True(t, f.gateway.HasDeviceCatalog(d.ready.DeviceID))
 	pending.down("s1")
 	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+}
+
+// 公開してよいと判定したあと、バインドする前に /edge/unpair や device.down を受けても、それらが戻った時点で
+// バインドも一覧も残っていない。
+func TestEdgeDevice_StoppedBetweenPublishAndBind_LeavesNothing(t *testing.T) {
+	for name, stop := range map[string]func(*deviceFixture, string){
+		"unpair": func(f *deviceFixture, token string) { f.unpair(t, token) },
+		"device.down on a newer connection": func(f *deviceFixture, token string) {
+			f.dialDevice(t, token, "s2").down("s2")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bindHook, binding, releaseBind := blockFirst()
+			unbindHook, _, releaseUnbind := blockFirst()
+			noop := func() {}
+			var stopped atomic.Bool
+			registry := &hookedRegistry{
+				Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
+				beforeBind: bindHook, afterUnbind: noop,
+			}
+			// 止める側が先に 1 回外そうとする。そのあとの、device.up の後始末を止めておく。
+			var unbinds atomic.Int64
+			unbinding := make(chan struct{})
+			registry.beforeUnbind = func() {
+				if unbinds.Add(1) == 1 {
+					close(unbinding)
+					return
+				}
+				if !stopped.Load() {
+					unbindHook()
+				}
+			}
+			f := newDeviceFixtureWithRegistry(t, registry)
+			token := issueDeviceToken(t, f.pairing)
+			d := f.dialDevice(t, token, "s1")
+			d.up(`[]`, `null`)
+			<-binding
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				stop(f, token)
+			}()
+			<-unbinding
+			time.Sleep(20 * time.Millisecond) // 止める側が、公開の終わりを待つところまで進める
+			releaseBind()
+			<-done
+			_, bound := registry.Resolve(
+				t.Context(), domainedge.StaticIdentityKey, domainedge.DeviceOrigin)
+			assert.False(t, bound)
+			assert.False(t, f.gateway.HasDeviceCatalog(d.ready.DeviceID))
+			assert.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+			stopped.Store(true)
+			releaseUnbind()
+		})
+	}
+}
+
+// 準備の遅れた古い device.up は、あとから公開した別のデバイスの一覧を、そのデバイスが切れたあとでも
+// 上書きしない。
+func TestEdgeDevice_LateOlderUp_KeepsCatalogOfDisconnectedNewer(t *testing.T) {
+	var armed atomic.Bool
+	hook, building, release := blockFirst()
+	f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(
+		func(string) []mcp.Middleware {
+			if armed.Load() {
+				hook()
+			}
+			return nil
+		}))
+	keys := []domainedge.IdentityKey{domainedge.StaticIdentityKey}
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{"older": keys, "newer": keys}, nil)
+	older := f.dialDevice(t, "older", "s1")
+	armed.Store(true)
+	older.up(`[]`, `null`)
+	<-building
+
+	newer := f.dialDevice(t, "newer", "s2")
+	newer.app.RemoveTools("browser_navigate")
+	newer.up(`[]`, `null`)
+	want := []string{"create_pairing_code", "device_info"}
+	f.eventuallyTools(t, "phone", want...)
+	require.NoError(t, newer.conn.CloseNow())
+	f.waitDisconnected(t)
+
+	release()
+	older.requireReplaced()
+	require.Equal(t, want, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+}
+
+// initialize に答えないアプリには、edge の ping が続いていても期限でエラーを返す。答えたものは、期限を
+// 過ぎても使える。
+func TestEdgeDevice_Initialize_HasDeadline(t *testing.T) {
+	const timeout = 300 * time.Millisecond
+	f := newDeviceFixture(t)
+	f.servers["phone"].CallTimeout = timeout
+	f.servers["tablet"].CallTimeout = timeout / 10 // 最も長いものを使う
+	d := f.dialDevice(t, issueDeviceToken(t, f.pairing), "s1")
+	silent := mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "silent",
+	}
+	started := time.Now()
+	d.send(silent)
+	ping := time.NewTicker(timeout / 10)
+	defer ping.Stop()
+	deadline := time.After(10 * timeout)
+	for failed := false; !failed; {
+		select {
+		case message := <-d.errors:
+			require.Contains(t, message, "connect to device")
+			failed = true
+		case <-ping.C:
+			d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
+		case <-deadline:
+			t.Fatal("device.up must fail when the app does not answer initialize")
+		}
+	}
+	require.GreaterOrEqual(t, time.Since(started), timeout)
+	for len(d.inbound) > 0 {
+		<-d.inbound // 答えなかった initialize を、次のセッションに渡さない
+	}
+
+	d.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	time.Sleep(2 * timeout)
+	f.requireCall(t, "device_info", "called device_info", false)
+}
+
+// 同じデバイスの接続どうしは、張った順で新しさが決まる。切れかけた前の接続に残っていた device.up が
+// あとから届いても、使っている接続を切らない。
+func TestEdgeDevice_LateUpOnEarlierConnection_KeepsNewer(t *testing.T) {
+	for name, newerIsPending := range map[string]bool{
+		"newer is connected": false, "newer is being prepared": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			token := issueDeviceToken(t, f.pairing)
+			older := f.dialDevice(t, token, "s1")
+			older.app.RemoveTools("browser_navigate")
+			newer := f.dialDevice(t, token, "s2")
+			newerTools := []string{"browser_navigate", "create_pairing_code", "device_info"}
+			if newerIsPending {
+				newer.sendUpOnly()
+				older.up(`[]`, `null`)
+				f.eventuallyTools(t, "phone", "create_pairing_code", "device_info")
+				_, err := newer.app.Connect(t.Context(), deviceTransport{newer}, nil)
+				require.NoError(t, err)
+			} else {
+				newer.up(`[]`, `null`)
+				f.eventuallyTools(t, "phone", newerTools...)
+				older.up(`[]`, `null`)
+			}
+
+			older.requireReplaced()
+			f.eventuallyTools(t, "phone", newerTools...)
+			f.requireCall(t, "device_info", "called device_info", false)
+			require.Empty(t, newer.closed)
+		})
+	}
+}
+
+// 新しい接続が切れていれば、残っている前の接続で使い続けられる。
+func TestEdgeDevice_UpOnEarlierConnection_AfterNewerDisconnected(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	older := f.dialDevice(t, token, "s1")
+	older.app.RemoveTools("browser_navigate")
+	newer := f.dialDevice(t, token, "s2")
+	newer.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	require.NoError(t, newer.conn.CloseNow())
+	f.waitDisconnected(t)
+
+	older.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	require.Equal(t, []string{"create_pairing_code", "device_info"}, f.tools(t, "phone"))
+	require.Empty(t, older.closed)
+}
+
+// failingDelStore は、fail が true の間、Del を失敗させる。cancel があれば、失効の印を書いたところで呼ぶ。
+type failingDelStore struct {
+	store.Client
+	fail   atomic.Bool
+	cancel func()
+}
+
+func (s *failingDelStore) Set(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	err := s.Client.Set(ctx, key, value, ttl)
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return err
+}
+
+func (s *failingDelStore) Del(ctx context.Context, key string) error {
+	if s.fail.Load() {
+		return errors.New("store down")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Client.Del(ctx, key)
+}
+
+// 失効したあとの後片付けに失敗しても、接続はその場で切る。やり直せば片付く。
+func TestEdgeDevice_Unpair_CleanupFails_DisconnectsImmediately(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	d := f.dialDevice(t, token, "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+
+	failing := &failingDelStore{Client: f.store}
+	failing.fail.Store(true)
+	pairing := edgeservices.NewPairingService(failing)
+	require.Equal(t, http.StatusInternalServerError, f.requestUnpair(t.Context(), pairing, token))
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+	require.Equal(t, closeStatusUnauthorized, <-d.closed)
+
+	failing.fail.Store(false)
+	require.Equal(t, http.StatusNoContent, f.requestUnpair(t.Context(), pairing, token))
+}
+
+// 応答を待たずに切ったアプリの要求も、途中で止めない。
+func TestEdgeDevice_Unpair_CanceledRequest_IsFinished(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	ctx, cancel := context.WithCancel(t.Context())
+	pairing := edgeservices.NewPairingService(&failingDelStore{Client: f.store, cancel: cancel})
+	require.Equal(t, http.StatusNoContent, f.requestUnpair(ctx, pairing, token))
+	require.Error(t, ctx.Err())
+}
+
+// 失効などで止めた接続に、閉じ切るまでの間に届いた device.up は受け付けない。
+func TestEdgeDevice_UpAfterStop_IsIgnored(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueDeviceToken(t, f.pairing), "s1")
+	session := f.handler.conns.all(d.ready.DeviceID)[0]
+	session.closeAllChannels()
+	d.up(`[]`, `null`)
+	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+	require.Contains(t, d.nextError(), "unknown frame type")
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	require.Empty(t, session.channels)
+}
+
+// 動いているものと違う appSession の device.down は、前の接続も止めない。
+func TestEdgeDevice_DownWithAnotherAppSession_KeepsEarlierConnection(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	idle := f.dialDevice(t, token, "s0")
+	d := f.dialDevice(t, token, "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "old"})
+	require.Contains(t, d.nextError(), "device.down ignored")
+	session := f.handler.conns.all(idle.ready.DeviceID)[0]
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	require.False(t, session.deviceStopped)
+}
+
+// 別のプロセスで失効したときは、device.up を送っていない接続が切れたときにも、前の接続が残した一覧を消す。
+func TestEdgeDevice_RevokedElsewhere_IdleConnectionCloses_ClearsCatalog(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	d := f.dialDevice(t, token, "s1")
+	id := d.ready.DeviceID
+	d.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	require.NoError(t, d.conn.CloseNow())
+	f.waitConns(t, id, 0)
+	idle := f.dialDevice(t, token, "s2")
+	require.True(t, f.gateway.HasDeviceCatalog(id))
+
+	require.NoError(t, f.pairing.Revoke(t.Context(), token))
+	require.NoError(t, idle.conn.CloseNow())
+	require.Eventually(t, func() bool { return !f.gateway.HasDeviceCatalog(id) },
+		5*time.Second, 10*time.Millisecond)
 }

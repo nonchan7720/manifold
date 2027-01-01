@@ -162,6 +162,7 @@ func (s *PairingService) Devices(
 
 // RevokeDevice は、deviceID のデバイスの edge token を失効させる。token を知らなくてもよい。
 // 接続したことの無いデバイスは ErrUnknownDevice。すでに失効していてもエラーにしない。
+// 失効の印を残せたあとの失敗は、Revoke と同じく ErrRevokeIncomplete になる。
 //
 // 動いているゲートウェイとは別のプロセスから呼べる。接続中のデバイスは、ゲートウェイが次に
 // token を確かめ直したときに切れる。
@@ -183,7 +184,7 @@ func (s *PairingService) RevokeDevice(
 	}
 	err = s.store.Del(ctx, store.SecretKeyPrefix(edgeTokenKeyPrefix)+data.TokenHash)
 	if err != nil {
-		return Device{}, fmt.Errorf("edge: delete edge token: %w", err)
+		return Device{}, fmt.Errorf("%w: %w", ErrRevokeIncomplete, err)
 	}
 	device := data.device(deviceID)
 	device.Revoked = true

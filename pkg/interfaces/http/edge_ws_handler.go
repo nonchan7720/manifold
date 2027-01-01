@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,8 @@ type EdgeWSHandler struct {
 type edgeDeviceConns struct {
 	mu       sync.Mutex
 	byDevice map[string][]*edgeConnSession
+	// lastSeq は、最後に加えた接続の connSeq。
+	lastSeq uint64
 }
 
 func (c *edgeDeviceConns) add(s *edgeConnSession) {
@@ -91,6 +94,8 @@ func (c *edgeDeviceConns) add(s *edgeConnSession) {
 	if c.byDevice == nil {
 		c.byDevice = map[string][]*edgeConnSession{}
 	}
+	c.lastSeq++
+	s.connSeq = c.lastSeq
 	c.byDevice[s.deviceID] = append(c.byDevice[s.deviceID], s)
 }
 
@@ -137,6 +142,8 @@ func (h *EdgeWSHandler) DisconnectRevoked(ctx context.Context, deviceID string) 
 	for _, session := range h.conns.all(deviceID) {
 		session.markRevoked()
 		session.stop(ctx, closeStatusUnauthorized, "edge token revoked")
+		// 先に閉じかけていた接続では stop は何もしない。処理中の device.up があれば、ここで止める。
+		h.gateway.ForgetDevice(ctx, deviceID, session.deviceAtClose())
 	}
 	// 接続が無くても、前の接続が残した一覧がありうる。
 	h.gateway.ForgetDevice(ctx, deviceID, nil)
@@ -279,6 +286,8 @@ func isEdgeTokenRejected(err error) bool {
 // "ペアリングのプロファイル対応" in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 type edgeConnSession struct {
 	connID string
+	// connSeq は、接続を張った順の番号（edgeDeviceConns.add）。
+	connSeq uint64
 	// deviceID は、この接続の edge token に対応するデバイスの識別子。
 	deviceID string
 	conn     *websocket.Conn
@@ -409,29 +418,81 @@ func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice)
 	}
 }
 
+var errEdgeTokenRevoked = errors.New("edge token revoked")
+
+// readEdgeFrame は 1 フレームを読む。データが idle の間まったく届かなければ、接続を閉じてエラーを返す。
+//
+// 期限は、フレーム全体ではなくデータが届くたびに数え直す。全体に掛けると、遅い回線で大きな結果を
+// 送っているデバイスが、送っている途中で切れる。つなぎ直しても同じ結果でまた切れるので、先へ進めない。
+//
+// check は、データが届くたびに（最後まで読み終えたときを含む）呼び、エラーなら読むのをやめて返す。
+// フレームの間だけで確かめると、少しずつ送り続ける相手の失効に気づけない。
+func readEdgeFrame(
+	ctx context.Context,
+	conn *websocket.Conn,
+	idle time.Duration,
+	check func() error,
+	frame *mcpsrv.EdgeEnvelope,
+) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(idle, cancel)
+	defer timer.Stop()
+
+	_, r, err := conn.Reader(ctx)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	_, err = buf.ReadFrom(readerFunc(func(p []byte) (int, error) {
+		n, err := r.Read(p)
+		timer.Reset(idle)
+		if checkErr := check(); checkErr != nil {
+			return n, checkErr
+		}
+		return n, err
+	}))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(buf.Bytes(), frame); err != nil {
+		_ = conn.Close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
+		return err
+	}
+	return nil
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 func bindingChanKey(origin, appSession string) string {
 	return origin + "|" + appSession
 }
 
-// run reads frames until the connection closes or goes quiet for longer than
+// run reads frames until the connection closes or no data arrives for
 // edgeHeartbeatTimeout, then drops every binding this connection owned.
 func (s *edgeConnSession) run(ctx context.Context) {
 	// 失効と切断の後始末は、接続の ctx が終わっていても行う。
 	cleanupCtx := context.WithoutCancel(ctx)
-	for {
-		readCtx, cancel := context.WithTimeout(ctx, edgeHeartbeatTimeout)
-		var frame mcpsrv.EdgeEnvelope
-		err := wsjson.Read(readCtx, s.conn, &frame)
-		cancel()
-		if err != nil {
-			break
-		}
+	checkToken := func() error {
 		if s.revoked(ctx) {
+			return errEdgeTokenRevoked
+		}
+		return nil
+	}
+	for {
+		var frame mcpsrv.EdgeEnvelope
+		err := readEdgeFrame(ctx, s.conn, edgeHeartbeatTimeout, checkToken, &frame)
+		if errors.Is(err, errEdgeTokenRevoked) {
 			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
 			device := s.closeAllChannels()
 			s.gateway.DropConnection(cleanupCtx, s.connID)
 			s.gateway.ForgetDevice(cleanupCtx, s.deviceID, device)
 			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
+			break
+		}
+		if err != nil {
 			break
 		}
 		s.dispatch(ctx, frame)
@@ -479,9 +540,9 @@ func (s *edgeConnSession) forgetIfStopped(ctx context.Context, device *mcpsrv.Ed
 }
 
 // closeAllChannels closes and forgets every channel this connection still
-// owns. s is the sole closer of any channel it holds (handleAppUp closes a
-// replaced entry itself, handleAppDown closes on app.down), so this cannot
-// double-close.
+// owns. s is the sole closer of any channel it holds: whoever closes one removes
+// it from s.channels under s.mu in the same step (closeTabLocked's callers and
+// this method), so a channel is never closed twice.
 //
 // 動いていた（準備中を含む）デバイスセッションを返す。無ければ nil。
 func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
@@ -802,7 +863,7 @@ func (s *edgeConnSession) handleDeviceUp(ctx context.Context, frame mcpsrv.EdgeE
 		reject("appSession is too long")
 		return
 	}
-	device, err := mcpsrv.NewEdgeDevice(frame, s.connID, s.closeReplaced)
+	device, err := mcpsrv.NewEdgeDevice(frame, s.connID, s.connSeq, s.closeReplaced)
 	if err != nil {
 		reject("device.up failed: " + err.Error())
 		return
@@ -822,7 +883,13 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 	tab, ok := s.channels[key]
 	if !ok && s.hasDeviceLocked() {
 		s.mu.Unlock()
-		return // 別の appSession のデバイスセッションが動いている。遅れて届いた古いもの
+		// 別の appSession のデバイスセッションが動いている。遅れて届いた古いものかもしれないので
+		// 止めない。キルスイッチが効いたと誤解されないように知らせる。
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "device.down ignored: appSession does not match the running device session",
+		})
+		return
 	}
 	// device.up が無いか失敗していても、このデバイスの前の接続が残した一覧は消す。
 	var device *mcpsrv.EdgeDevice
@@ -961,7 +1028,7 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 }
 
 // routeMCPFrame sends under s.mu so it can never race with the close calls in
-// handleAppUp/handleAppDown/closeAllChannels; a full buffer (by frame count
+// closeTabLocked/closeAllChannelsLocked; a full buffer (by frame count
 // for the tab, or by total bytes for the connection) drops the frame rather
 // than blocking the read loop that every dispatch runs on.
 func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {

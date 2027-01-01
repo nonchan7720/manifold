@@ -2,7 +2,7 @@
 
 [← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
 
-Every `tools/call`, `resources/read` and [device event](device-tools.md#events) writes one JSON line, separate from the application log. Device events are [dropped over the rate limit and while the output is stalled](device-tools.md#events), so a missing line does not prove that no event occurred.
+Every `tools/call`, `resources/read` and [device event](device-tools.md#events) writes one JSON line, separate from the application log. An event of a device paired for several `identity` profiles writes one line per profile. Device events are [dropped when they have the wrong shape, over the rate limit, and while the output is stalled](device-tools.md#events), so a missing line does not prove that no event occurred.
 
 ```yaml
 audit:
@@ -25,10 +25,11 @@ A record looks like this:
 
 ## Redacting secrets (`audit.redact`)
 
-Before a record is written, secrets are replaced with `[REDACTED]` in-process (no external call), in the recorded `arguments`, `resource`, and `error`:
+Before a record is written, secrets are replaced with `[REDACTED]` in-process (no external call), in the recorded `arguments`, `resource`, and `error`, and in the `type`, `at`, and `data` of device events:
 
-- **Key names**: the value of any argument key — at any depth — whose name ends with one of `password`, `passwd`, `secret`, `token`, `apikey`, `authorization`, `cookie`, `privatekey`, `credential`, `credentials` is redacted, comparing case-insensitively and ignoring `-`, `_` and `.` (so `githubToken`, `client_secret` and `X-Api-Key` match, `max_tokens` does not). `redact.keys` adds names to this list.
-- **Patterns**: `redact.patterns` are regular expressions (Go RE2); every match inside a string argument value, the resource URI, or the error message is redacted.
+- **Key names**: the value of any key in the arguments or in an event's `data` — at any depth — whose name ends with one of `password`, `passwd`, `secret`, `token`, `apikey`, `authorization`, `cookie`, `privatekey`, `credential`, `credentials` is redacted, comparing case-insensitively and ignoring `-`, `_` and `.` (so `githubToken`, `client_secret` and `X-Api-Key` match, `max_tokens` does not). `redact.keys` adds names to this list.
+- **Patterns**: `redact.patterns` are regular expressions (Go RE2); every match inside a string argument value, the resource URI, the error message, or an event's `type`, `at`, or `data` is redacted.
+- **URLs of saved files**: in download URLs and pre-signed URLs of files saved to [`storage`](files.md#storing-binary-responses-storage), the file ID is replaced with `REDACTED`, in argument names as well as values, because anyone who knows the ID can download the file without authenticating. This cannot be turned off. `redact.patterns` match against the value before the ID is replaced. For how pre-signed URLs are recognized and which IDs are not replaced, see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs).
 
 ```yaml
 audit:
@@ -45,8 +46,8 @@ audit:
 
 | Field              | Type   | Description |
 | ------------------ | ------ | ----------- |
-| `enabled`          | bool   | Write one JSON line per `tools/call` and `resources/read` (see [Audit log](#audit-log-audit)) |
+| `enabled`          | bool   | Write a JSON line for every `tools/call`, `resources/read`, and device event (see [Audit log](#audit-log-audit)) |
 | `output`           | string | `stdout`, `stderr` (default) or a file path (appended to) |
-| `includeArguments` | bool   | Also record the call's arguments (default: `false`) |
-| `redact.keys`      | []string | Argument key names whose values are redacted, in addition to the defaults (see [Redacting secrets](#redacting-secrets-auditredact)) |
-| `redact.patterns`  | []string | Regular expressions redacted from string argument values and the error message |
+| `includeArguments` | bool   | Also record the call's arguments and the `data` of device events (default: `false`). `data` can contain personal information such as the text of notifications |
+| `redact.keys`      | []string | Key names, in arguments and in the `data` of device events, whose values are redacted, in addition to the defaults (see [Redacting secrets](#redacting-secrets-auditredact)) |
+| `redact.patterns`  | []string | Regular expressions redacted from string argument values, the resource URI, the error message, and the `type`, `at`, and `data` of device events |

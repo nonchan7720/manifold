@@ -38,6 +38,14 @@ make test
 
 The ConfigMap spec-loading tests run against a real `kube-apiserver` and `etcd` via [envtest](https://book.kubebuilder.io/reference/envtest.html). `make test` downloads these binaries with `setup-envtest` before running the tests, and the tests find them in setup-envtest's default location without `KUBEBUILDER_ASSETS`. If you run `go test` directly, fetch the binaries once first with `setup-envtest use 1.36.2`; the tests fail if they are missing.
 
+CI runs the tests with the race detector. When you change concurrent code, run them the same way (it needs cgo and a C compiler):
+
+```bash
+make test GOTESTFLAGS=-race
+```
+
+The tests also check the documentation: the YAML examples must not contain keys the configuration does not have, and the relative links and heading anchors must exist.
+
 ### End-to-end tests (runn)
 
 ```bash
@@ -59,7 +67,8 @@ These compare the working tree with the latest release: responses, logins, store
 ### Linting
 
 ```bash
-make lint
+make lint            # golangci-lint
+make lint-workflows  # actionlint and zizmor, when you change .github/workflows
 ```
 
 ### Protocol Buffers

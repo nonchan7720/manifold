@@ -182,13 +182,18 @@ func (h *EdgePairHandler) Unpair(w http.ResponseWriter, r *http.Request) {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if err = h.pairing.Revoke(ctx, req.Token); err != nil {
+	// アプリは、終了の間際に送って応答を待たずに切ることがある。途中で止めずに済ませる。
+	revokeCtx := context.WithoutCancel(ctx)
+	err = h.pairing.Revoke(revokeCtx, req.Token)
+	// 後片付けだけが残ったときも、token はもう使えないので接続を切る。応答は 500 にして、アプリに
+	// やり直させる。
+	if h.onUnpair != nil && (err == nil || errors.Is(err, edgeservices.ErrRevokeIncomplete)) {
+		h.onUnpair(revokeCtx, edgeservices.DeviceID(req.Token))
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "edge: could not revoke the edge token", slog.Any("error", err))
 		writeError(http.StatusInternalServerError, "internal_error")
 		return
-	}
-	if h.onUnpair != nil {
-		h.onUnpair(ctx, edgeservices.DeviceID(req.Token))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

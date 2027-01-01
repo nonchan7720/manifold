@@ -36,7 +36,8 @@ func TestRunGatewayServer_Device_UnpairDisconnectsAndEventsAreAudited(t *testing
 		Gateway: config.Gateway{
 			Port:               port,
 			MaxRequestBodySize: 1 << 20,
-			Shutdown:           config.ShutdownConfig{DrainDelay: -1, Timeout: 5 * time.Second},
+			// http.Server.Shutdown は、要求がまだ来ていない接続を 5 秒ほど使用中とみなす。
+			Shutdown: config.ShutdownConfig{DrainDelay: -1, Timeout: 15 * time.Second},
 			Edge: config.EdgeConfig{
 				Pairing: config.PairingConfig{Type: config.PairingTypeStatic},
 			},

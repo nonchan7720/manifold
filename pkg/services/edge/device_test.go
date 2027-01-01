@@ -1,11 +1,13 @@
 package edge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,6 +85,22 @@ func TestPairingService_RevokeDevice_UnknownDevice_Error(t *testing.T) {
 	_, err = s.RevokeDevice(t.Context(), DeviceID("never connected"))
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrUnknownDevice, "a store outage is not an unknown device")
+}
+
+type failingDelStore struct{ store.Client }
+
+func (failingDelStore) Del(context.Context, string) error { return errors.New("down") }
+
+// 後片付けに失敗しても失効は済んでいることを、運用者が見分けられる。
+func TestPairingService_RevokeDevice_CleanupFails_IsStillRevoked(t *testing.T) {
+	s := newTestPairingService(t)
+	token := pairDevice(t, s, "oauth:alice")
+	require.NoError(t, s.RecordDevice(t.Context(), token, nil, "", ""))
+
+	_, err := NewPairingService(failingDelStore{s.store}).RevokeDevice(t.Context(), DeviceID(token))
+	require.ErrorIs(t, err, ErrRevokeIncomplete)
+	_, err = s.Authenticate(t.Context(), token)
+	require.ErrorIs(t, err, ErrInvalidToken)
 }
 
 func TestPairingService_RecordDevice_StoresNoToken(t *testing.T) {

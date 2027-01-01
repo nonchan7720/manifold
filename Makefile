@@ -1,4 +1,4 @@
-.PHONY: test lint test-guardrails lint-guardrails serve runn upgrade upgrade-kubernetes upgrade-webmcp proto proto-lint proto-breaking
+.PHONY: test lint lint-workflows test-guardrails lint-guardrails serve runn upgrade upgrade-kubernetes upgrade-webmcp proto proto-lint proto-breaking
 
 # setup-envtest は、インストール済みなら通信しない。初回の取得は配布元の一時的な 503 で落ちることが
 # あるので、間を空けて 3 回までやり直す。
@@ -7,11 +7,15 @@ test: ## Run all tests with coverage
 		setup-envtest use 1.36.2 -p path > /dev/null && exit 0; \
 		[ $$wait = 0 ] || { echo "setup-envtest failed; retrying in $${wait}s"; sleep $$wait; }; \
 	done; exit 1
-	go test -coverprofile=coverage.out ./pkg/...
+	go test $(GOTESTFLAGS) -coverprofile=coverage.out ./pkg/...
 	go tool cover -func=coverage.out | tail -1
 
 lint: ## Run golangci-lint
 	golangci-lint run ./...
+
+lint-workflows: ## Check the GitHub Actions workflows with actionlint and zizmor
+	actionlint
+	zizmor --offline --min-severity medium .github/workflows
 
 # guardrails は本体とは別の Go モジュール（guardrails/go.mod）。上の test / lint は入れ子の
 # モジュールを見ないので、別のターゲットにしている。
