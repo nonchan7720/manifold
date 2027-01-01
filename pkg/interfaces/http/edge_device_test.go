@@ -46,6 +46,13 @@ func newDeviceFixture(
 	t *testing.T, opts ...mcpsrv.ReverseGatewayOption,
 ) *deviceFixture {
 	t.Helper()
+	return newDeviceFixtureWithRegistry(t, edgeservices.NewInMemoryRegistry(), opts...)
+}
+
+func newDeviceFixtureWithRegistry(
+	t *testing.T, registry domainedge.Registry, opts ...mcpsrv.ReverseGatewayOption,
+) *deviceFixture {
+	t.Helper()
 	storeClient, err := memory.NewClient(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = storeClient.Close() })
@@ -67,7 +74,7 @@ func newDeviceFixture(
 
 	pairing := edgeservices.NewPairingService(storeClient)
 	gateway := mcpsrv.NewReverseGateway(
-		edgeservices.NewInMemoryRegistry(), pairing, staticEdgeConfigForWS(), servers,
+		registry, pairing, staticEdgeConfigForWS(), servers,
 		append(opts, mcpsrv.WithDeviceEventAudit(audit))...,
 	)
 	gateway.Init(t.Context())
@@ -1136,6 +1143,99 @@ func TestEdgeDevice_RevokedAfterDisconnectDuringUp_ClearsCatalog(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return len(conns()) == 0
 			}, 5*time.Second, 5*time.Millisecond)
+			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+		})
+	}
+}
+
+// hookedRegistry は、デバイスのバインドとその解除の前後に処理を挟む Registry。
+type hookedRegistry struct {
+	domainedge.Registry
+
+	beforeBind, beforeUnbind, afterUnbind func()
+	dropped                               chan struct{}
+}
+
+func (r *hookedRegistry) Bind(
+	ctx context.Context, binding domainedge.Binding, handle any,
+) (any, bool) {
+	r.beforeBind()
+	return r.Registry.Bind(ctx, binding, handle)
+}
+
+func (r *hookedRegistry) Unbind(
+	ctx context.Context, identityKey domainedge.IdentityKey, origin, appSession, connID string,
+) (any, bool) {
+	r.beforeUnbind()
+	defer r.afterUnbind()
+	return r.Registry.Unbind(ctx, identityKey, origin, appSession, connID)
+}
+
+func (r *hookedRegistry) DropConnection(
+	ctx context.Context, connID string,
+) []domainedge.DroppedBinding {
+	defer close(r.dropped)
+	return r.Registry.DropConnection(ctx, connID)
+}
+
+// 公開してよいと判定したあと、バインドする前に接続が切れると、切断の後始末には外すものが無い。その
+// バインドが残っている間に失効すると、失効させた側もつながっているとみなして一覧を残す。それでも、
+// device.up の後始末が一覧を消す。
+func TestEdgeDevice_DisconnectBeforeBind_RevokedAroundUnbind_ClearsCatalog(t *testing.T) {
+	for name, tt := range map[string]struct{ afterUnbind, elsewhere bool }{
+		"unpair while still bound":           {},
+		"revoked elsewhere while bound":      {elsewhere: true},
+		"unpair after the unbind":            {afterUnbind: true},
+		"revoked elsewhere after the unbind": {afterUnbind: true, elsewhere: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registry := &hookedRegistry{
+				Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
+			}
+			f := newDeviceFixtureWithRegistry(t, registry)
+			token := issueDeviceToken(t, f.pairing)
+			d := f.dialDevice(t, token, "s1")
+			deviceID := d.ready.DeviceID
+
+			registry.beforeBind = func() {
+				_ = d.conn.CloseNow()
+				<-registry.dropped
+				time.Sleep(20 * time.Millisecond) // 切断の後始末を、失効の確認まで済ませる
+			}
+			// 失効させ、その時点でバインドが残っていたか、一覧が残っていたかを記録する。
+			type observation struct{ bound, before, after bool }
+			observed := make(chan observation, 1)
+			revoke := func() {
+				var o observation
+				_, o.bound = registry.Resolve(
+					t.Context(), domainedge.StaticIdentityKey, domainedge.DeviceOrigin)
+				o.before = f.gateway.HasDeviceCatalog(deviceID)
+				assert.NoError(t, f.pairing.Revoke(t.Context(), token))
+				if !tt.elsewhere {
+					f.handler.DisconnectRevoked(t.Context(), deviceID)
+				}
+				o.after = f.gateway.HasDeviceCatalog(deviceID)
+				observed <- o
+			}
+			registry.beforeUnbind, registry.afterUnbind = revoke, func() {}
+			if tt.afterUnbind {
+				registry.beforeUnbind, registry.afterUnbind = func() {}, revoke
+			}
+			d.up(`[]`, `null`)
+
+			select {
+			case o := <-observed:
+				// 狙った順序になっていること。失効させた側が消せるのは、外れたあとだけ。
+				require.Equal(t, observation{
+					bound: !tt.afterUnbind, before: true, after: !tt.afterUnbind || tt.elsewhere,
+				}, o)
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "device.up was not released after the disconnect")
+			}
+			require.Eventually(t, func() bool {
+				return len(f.handler.conns.all(deviceID)) == 0
+			}, 5*time.Second, 5*time.Millisecond)
+			require.False(t, f.gateway.HasDeviceCatalog(deviceID))
 			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 		})
 	}
