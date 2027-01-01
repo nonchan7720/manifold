@@ -56,13 +56,15 @@ func NewClient(ctx context.Context, path string) (*Client, error) {
 }
 
 // withBusyTimeout は、ほかのプロセス（manifold edge など）が書いている間、すぐに SQLITE_BUSY で
-// 失敗せずに待つ設定を path に足す。
+// 失敗せずに待つ設定を path に足す。運用者が指定していれば（_pragma=busy_timeout、_busy_timeout、
+// その別名の _timeout）、それを使う。
 func withBusyTimeout(path string) string {
-	if strings.Contains(path, "busy_timeout") {
+	_, query, hasQuery := strings.Cut(path, "?")
+	if strings.Contains(query, "busy_timeout") || strings.Contains(query, "_timeout=") {
 		return path
 	}
 	separator := "?"
-	if strings.Contains(path, "?") {
+	if hasQuery {
 		separator = "&"
 	}
 	return path + separator + "_pragma=busy_timeout(5000)"

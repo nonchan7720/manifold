@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -196,9 +197,8 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, err := h.pairing.Authenticate(ctx, token)
 		return err
 	}
-	session.recordDevice = func(ctx context.Context, device *mcpsrv.EdgeDevice) error {
-		return h.pairing.RecordDevice(
-			ctx, token, bindings.Device, device.Platform(), device.Model())
+	session.recordDevice = func(ctx context.Context, platform, model string) error {
+		return h.pairing.RecordDevice(ctx, token, bindings.Device, platform, model)
 	}
 	// ready より前に加える。あとにすると、ready を受けたアプリがすぐ次の接続を張ったときに、
 	// 張られた順と入れ替わることがある。
@@ -225,6 +225,10 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if servers := h.gateway.DeviceServers(); len(servers) > 0 && len(bindings.Device) > 0 {
 		ready.DeviceID, ready.Servers = deviceID, servers
+		if err = h.ensureRecorded(ctx, session, token); err != nil {
+			h.closeUnauthenticated(ctx, conn, err)
+			return
+		}
 	}
 	err = writeEdgeFrame(ctx, conn, ready)
 	if err != nil {
@@ -257,6 +261,28 @@ func (h *EdgeWSHandler) authenticate(
 		return "", edgeservices.Bindings{}, false
 	}
 	return frame.Token, bindings, true
+}
+
+// ensureRecorded は、つないできたデバイスを記録する。device.up を送らなくても、つないでいるだけで
+// token は有効なままなので、ここで記録する。
+//
+// 記録の無いデバイスは運用者が失効させられないので、エラーを返して受け付けない。前の記録があれば
+// 失効させられるので、更新に失敗しても受け付ける。
+func (h *EdgeWSHandler) ensureRecorded(
+	ctx context.Context, session *edgeConnSession, token string,
+) error {
+	recordErr := session.record(ctx, nil)
+	if recordErr == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
+	defer cancel()
+	recorded, err := h.pairing.DeviceRecorded(ctx, token)
+	if err != nil || !recorded {
+		return errors.Join(fmt.Errorf("record the device: %w", recordErr), err)
+	}
+	session.warnRecordNotUpdated(ctx, recordErr)
+	return nil
 }
 
 func (h *EdgeWSHandler) closeUnauthenticated(
@@ -300,9 +326,9 @@ type edgeConnSession struct {
 
 	// reauthenticate は、この接続の edge token がまだ有効かを確かめる。
 	reauthenticate func(context.Context) error
-	// recordDevice は、動いているデバイスをストアに記録する。運用者が deviceId で失効させられる
+	// recordDevice は、この接続のデバイスをストアに記録する。運用者が deviceId で失効させられる
 	// ようにするため。nil なら記録しない。
-	recordDevice func(context.Context, *mcpsrv.EdgeDevice) error
+	recordDevice func(ctx context.Context, platform, model string) error
 	// authenticatedAt は最後に確かめた時刻。run のゴルーチンだけが触る。
 	authenticatedAt time.Time
 
@@ -398,24 +424,37 @@ func (s *edgeConnSession) revoked(ctx context.Context) bool {
 		return false
 	}
 	if err == nil {
-		s.record(ctx, s.runningDevice())
+		s.refreshRecord(ctx, s.runningDevice())
 	}
 	return err != nil
 }
 
-// record は device をストアに記録する。失敗しても接続は続け、次に token を確かめ直すときに
-// 記録し直す。
-func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice) {
-	if s.recordDevice == nil || device == nil {
-		return
+// record は、この接続のデバイスをストアに記録する。device は動いているデバイスで、nil なら機種などは
+// 前の記録のままにする。
+func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice) error {
+	if s.recordDevice == nil || len(s.bindings.Device) == 0 {
+		return nil
+	}
+	var platform, model string
+	if device != nil {
+		platform, model = device.Platform(), device.Model()
 	}
 	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
 	defer cancel()
-	if err := s.recordDevice(ctx, device); err != nil {
-		slog.WarnContext(ctx, "edge: could not record the device; it cannot be revoked by its "+
-			"deviceId until it is recorded", slog.String("deviceId", s.deviceID),
-			slog.Any("error", err))
+	return s.recordDevice(ctx, platform, model)
+}
+
+// refreshRecord は、接続したときの記録を新しくする。失敗しても、前の記録で失効させられるので接続は
+// 続け、次に token を確かめ直すときに記録し直す。
+func (s *edgeConnSession) refreshRecord(ctx context.Context, device *mcpsrv.EdgeDevice) {
+	if err := s.record(ctx, device); err != nil {
+		s.warnRecordNotUpdated(ctx, err)
 	}
+}
+
+func (s *edgeConnSession) warnRecordNotUpdated(ctx context.Context, err error) {
+	slog.WarnContext(ctx, "edge: could not update the device record",
+		slog.String("deviceId", s.deviceID), slog.Any("error", err))
 }
 
 // edgeFrameBuffers は、フレームを読むバッファを使い回す。毎回作ると、大きなフレームのたびに広げ直す。
@@ -959,8 +998,10 @@ func (s *edgeConnSession) bringAppUp(
 		s.discardTab(key, tab)
 		return
 	}
-	// 呼び出せるようになる前に記録する。記録の無いデバイスは、運用者が失効させられない。
-	s.record(ctx, tab.device)
+	if tab.device != nil {
+		// 接続したときの記録に、機種などを足す。
+		s.refreshRecord(ctx, tab.device)
+	}
 	err := s.runAppUp(ctx, frame, tab)
 	current := s.isCurrent(key, tab)
 	if err == nil && current {

@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,7 +24,11 @@ import (
 // edgeStoreTimeout は、edge のサブコマンドがストアの応答を待つ上限。
 const edgeStoreTimeout = 30 * time.Second
 
-var deviceIDRegex = regexp.MustCompile(`^dev_[0-9a-f]{32}$`)
+var (
+	deviceIDRegex  = regexp.MustCompile(`^dev_[0-9a-f]{32}$`)
+	percentEncoded = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	windowsDrive   = regexp.MustCompile(`^/[A-Za-z]:`)
+)
 
 // newEdgeCmd は、ペアリング済みのデバイスを運用者が管理するコマンドを返す。
 //
@@ -58,7 +64,11 @@ func newEdgeDevicesCmd() *cobra.Command {
 						return err
 					}
 					if len(devices) == 0 {
-						fmt.Fprintln(cmd.ErrOrStderr(), "no device has connected for this user")
+						fmt.Fprintln(
+							cmd.ErrOrStderr(),
+							"no device is recorded for this user; check "+
+								"the user, and that this config points to the store the gateway uses",
+						)
 						return nil
 					}
 					return printDevices(cmd.OutOrStdout(), devices)
@@ -79,8 +89,9 @@ func newEdgeRevokeCmd() *cobra.Command {
 		Use:   "revoke <deviceId>",
 		Short: "Revoke one device, e.g. a lost phone",
 		Long: "Revokes the edge token of one device. The device cannot connect again until it is " +
-			"paired anew, and a connected device is disconnected within 2 minutes. Other devices " +
-			"are unaffected. Find the deviceId with `manifold edge devices`.",
+			"paired anew. A connected device is disconnected when the gateway next checks its token: " +
+			"within 2 minutes, or later if the gateway cannot read the store. Other devices are " +
+			"unaffected. Find the deviceId with `manifold edge devices`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !deviceIDRegex.MatchString(args[0]) {
@@ -96,8 +107,11 @@ func newEdgeRevokeCmd() *cobra.Command {
 					if err != nil {
 						return err
 					}
-					fmt.Fprintln(cmd.OutOrStdout(),
-						"revoked; if the device is connected, it is disconnected within 2 minutes")
+					fmt.Fprintln(
+						cmd.OutOrStdout(),
+						"revoked; if the device is connected, it is disconnected within 2 minutes, or "+
+							"later if the gateway cannot read the store",
+					)
 					return printDevices(cmd.OutOrStdout(), []edgeservices.Device{device})
 				})
 		},
@@ -163,12 +177,32 @@ func openSharedStore(ctx context.Context) (store.Client, error) {
 	}
 	if usesSQLite {
 		// 無いファイルは新しく作られてしまう。相対パスを別のディレクトリで使ったときに起こる。
-		file, _, _ := strings.Cut(strings.TrimPrefix(sqlite.Path, "file:"), "?")
-		if _, err := os.Stat(file); err != nil {
+		if _, err := os.Stat(sqliteFile(sqlite.Path, runtime.GOOS)); err != nil {
 			return nil, fmt.Errorf("open the gateway's sqlite database: %w", err)
 		}
 	}
 	return newStoreClient(ctx)
+}
+
+// sqliteFile は、sqlite.path が指すファイルの名前を、SQLite と同じ規則で返す。file: で始まるものは
+// URI なので、% のエンコードを戻し、ホスト（空か localhost）を除く。
+func sqliteFile(path, goos string) string {
+	file, _, _ := strings.Cut(path, "?")
+	if uri, isURI := strings.CutPrefix(file, "file:"); isURI {
+		uri, _, _ = strings.Cut(uri, "#")
+		if rest, ok := strings.CutPrefix(uri, "//"); ok {
+			uri = strings.TrimPrefix(rest, "localhost")
+		}
+		// エンコードになっていない % は、そのまま残る。url.PathUnescape はエラーにする。
+		file = percentEncoded.ReplaceAllStringFunc(uri, func(s string) string {
+			b, _ := hex.DecodeString(s[1:])
+			return string(b)
+		})
+	}
+	if goos == "windows" && windowsDrive.MatchString(file) {
+		file = file[1:] // /C:/data/k.db は C:/data/k.db
+	}
+	return file
 }
 
 func printDevices(w io.Writer, devices []edgeservices.Device) error {
@@ -176,8 +210,11 @@ func printDevices(w io.Writer, devices []edgeservices.Device) error {
 	fmt.Fprintln(tw, "DEVICE ID\tPLATFORM\tMODEL\tLAST SEEN\tSTATUS")
 	for _, d := range devices {
 		status := "active"
-		if d.Revoked {
+		switch {
+		case d.Revoked:
 			status = "revoked"
+		case d.Expired:
+			status = "expired"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", d.ID, printableLabel(d.Platform),
 			printableLabel(d.Model), d.LastSeen.Format(time.RFC3339), status)

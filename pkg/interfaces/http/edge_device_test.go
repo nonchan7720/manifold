@@ -214,13 +214,23 @@ func (f *deviceFixture) dialDevice(t *testing.T, token, appSession string) *fake
 
 func (d *fakeDevice) up(packs, state string) {
 	d.t.Helper()
+	// 知らない項目や、想定と型の違う項目があっても受け付ける。
+	d.upAs(`{"platform":"android","model":42}`, packs, state)
+}
+
+func (d *fakeDevice) upAs(device, packs, state string) {
+	d.t.Helper()
 	_, err := d.app.Connect(d.t.Context(), deviceTransport{d}, nil)
 	require.NoError(d.t, err)
 	d.send(mcpsrv.EdgeEnvelope{
-		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: d.appSession,
-		// 知らない項目や、想定と型の違う項目があっても受け付ける。
-		Device: json.RawMessage(`{"platform":"android","model":42}`),
-		Packs:  json.RawMessage(packs), State: json.RawMessage(state),
+		Type:       mcpsrv.EdgeFrameDeviceUp,
+		DeviceID:   d.ready.DeviceID,
+		AppSession: d.appSession,
+		Device: json.RawMessage(
+			device,
+		),
+		Packs: json.RawMessage(packs),
+		State: json.RawMessage(state),
 	})
 }
 
@@ -1127,15 +1137,20 @@ func TestEdgeDevice_DownAfterResentUp_StopsEarlierUp(t *testing.T) {
 func TestEdgeDevice_RevokedByOperator_CannotReconnect(t *testing.T) {
 	f := newDeviceFixture(t)
 	token := issueDeviceToken(t, f.pairing)
-	d := f.dialDevice(t, token, "s1")
-	d.up(`[]`, `null`)
-	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
-
 	operator := edgeservices.NewPairingService(f.store)
+	d := f.dialDevice(t, token, "s1")
 	devices, err := operator.Devices(t.Context(), domainedge.StaticIdentityKey)
 	require.NoError(t, err)
-	require.Len(t, devices, 1, "a callable device must be listed")
+	require.Len(t, devices, 1, "a connected device must be listed before device.up")
+
+	d.upAs(`{"platform":"android","model":"SC-54G"}`, `[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+	f.dialDevice(t, token, "s2")
+	devices, err = operator.Devices(t.Context(), domainedge.StaticIdentityKey)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
 	require.Equal(t, "android", devices[0].Platform)
+	require.Equal(t, "SC-54G", devices[0].Model, "reconnecting keeps the model")
 	require.Equal(t, d.ready.DeviceID, devices[0].ID)
 	_, err = operator.RevokeDevice(t.Context(), devices[0].ID)
 	require.NoError(t, err)
@@ -1150,12 +1165,57 @@ func TestEdgeDevice_RevokedByOperator_CannotReconnect(t *testing.T) {
 	require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err))
 }
 
+// 記録の無いデバイスは、運用者が失効させられないのでつながせない。前の記録があれば、更新に失敗しても
+// つなげる。
+func TestEdgeDevice_RecordFails_IsRefusedUnlessRecordedBefore(t *testing.T) {
+	for _, keyPrefix := range []string{"edge:device:", "sha256/edge:identity_devices:"} {
+		t.Run(keyPrefix, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			token := issueDeviceToken(t, f.pairing)
+			pairing := edgeservices.NewPairingService(&failingSetStore{
+				Client: f.store, keyPrefix: keyPrefix, err: errors.New("down"),
+			})
+			server := httptest.NewServer(
+				NewEdgeWSHandler(staticEdgeConfigForWS(), pairing, f.gateway))
+			defer server.Close()
+			connect := func() (mcpsrv.EdgeEnvelope, error) {
+				conn, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+				require.NoError(t, err)
+				defer conn.CloseNow() //nolint: errcheck
+				require.NoError(t, wsjson.Write(t.Context(), conn,
+					mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameAuth, Token: token}))
+				var frame mcpsrv.EdgeEnvelope
+				err = wsjson.Read(t.Context(), conn, &frame)
+				return frame, err
+			}
+
+			_, err := connect()
+			require.Equal(t, websocket.StatusTryAgainLater, websocket.CloseStatus(err))
+
+			require.NoError(t, f.pairing.RecordDevice(t.Context(), token,
+				[]domainedge.IdentityKey{domainedge.StaticIdentityKey}, "android", "SC-54G"))
+			frame, err := connect()
+			require.NoError(t, err)
+			require.Equal(t, mcpsrv.EdgeFrameReady, frame.Type)
+		})
+	}
+}
+
+// 拡張だけの token は、デバイスとして記録しない。
+func TestEdgeConnSession_Record_SkipsTokenWithoutDevice(t *testing.T) {
+	session := &edgeConnSession{recordDevice: func(context.Context, string, string) error {
+		return errors.New("must not be called")
+	}}
+	require.NoError(t, session.record(t.Context(), nil))
+}
+
 // 接続中のデバイスは、次に token を確かめ直したときに記録を更新し、失効していれば切る。
 func TestEdgeDevice_RevokedByOperator_DisconnectsOnRecheck(t *testing.T) {
 	f := newDeviceFixture(t)
 	token := issueDeviceToken(t, f.pairing)
 	var recheck atomic.Bool
 	var recorded atomic.Int64
+	var toolsAtFirstRecord atomic.Value
 	f.serveSessions(t, map[string][]domainedge.IdentityKey{
 		"1": {domainedge.StaticIdentityKey},
 	}, func(session *edgeConnSession) {
@@ -1169,26 +1229,32 @@ func TestEdgeDevice_RevokedByOperator_DisconnectsOnRecheck(t *testing.T) {
 			_, err := f.pairing.Authenticate(ctx, token)
 			return err
 		}
-		session.recordDevice = func(ctx context.Context, device *mcpsrv.EdgeDevice) error {
-			recorded.Add(1)
-			return f.pairing.RecordDevice(
-				ctx,
-				token,
-				session.bindings.Device,
-				device.Platform(),
-				"",
-			)
+		session.recordDevice = func(ctx context.Context, platform, model string) error {
+			if recorded.Add(1) == 1 {
+				// 機種などは、呼び出せるようになる前に記録する。
+				toolsAtFirstRecord.Store(f.tools(t, "phone")) //nolint: contextcheck
+			}
+			return f.pairing.RecordDevice(ctx, token, session.bindings.Device, platform, model)
 		}
 	})
 	d := f.dialDevice(t, "1", "s1")
 	d.up(`[]`, `null`)
 	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
 	require.EqualValues(t, 1, recorded.Load())
+	require.Equal(t, []string{"create_pairing_code"}, toolsAtFirstRecord.Load())
 
 	recheck.Store(true)
 	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
 	require.Eventually(t, func() bool { return recorded.Load() > 1 },
 		5*time.Second, 10*time.Millisecond, "the record is refreshed while connected")
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
+	f.eventuallyTools(t, "phone", "create_pairing_code")
+	whenDown := recorded.Load()
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
+	require.Eventually(t, func() bool { return recorded.Load() >= whenDown+2 },
+		5*time.Second, 10*time.Millisecond,
+		"the token stays valid while connected, so the record must too")
 
 	_, err := f.pairing.RevokeDevice(t.Context(), edgeservices.DeviceID(token))
 	require.NoError(t, err)

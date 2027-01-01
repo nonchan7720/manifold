@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -20,6 +22,8 @@ const (
 	maxDevicesPerIdentity  = 100
 	deviceRecordSlidingTTL = revokedTokenTTL
 )
+
+var errCorruptDeviceList = errors.New("edge: decode the device list")
 
 // deviceKey は、デバイスの記録を置くキー。deviceID は秘匿値ではない（ログにも出す）。
 func deviceKey(deviceID string) string { return deviceKeyPrefix + deviceID }
@@ -41,6 +45,19 @@ type deviceData struct {
 	LastSeen  time.Time `json:"lastSeen"`
 }
 
+// keyLocks は、キーごとのロック。別のキーどうしも、まれに同じロックになる。1 つにまとめると、多くの
+// デバイスが一度につなぎ直したときに、関係の無い利用者まで待たせる。同じロックに当たって止まるので、
+// 2 つを同時に持たないこと。
+type keyLocks [64]sync.Mutex
+
+func (l *keyLocks) lock(key string) (unlock func()) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	mu := &l[h.Sum32()%uint32(len(l))]
+	mu.Lock()
+	return mu.Unlock
+}
+
 // Device は、接続したことのあるデバイス。Platform と Model はデバイスの申告で、信用できない。
 type Device struct {
 	ID       string
@@ -48,11 +65,20 @@ type Device struct {
 	Model    string
 	LastSeen time.Time
 	Revoked  bool
+	// Expired は、失効の操作をしていないが、edge token がもう使えないこと。長くつないでいないか、
+	// 運用者がストアのキーを消した。
+	Expired bool
 }
 
 // RecordDevice は、token で接続しているデバイスを、identityKeys の一覧に記録する。接続している間は
 // 繰り返し呼ぶこと。記録は、token の有効期間（最後の認証から edgeTokenSlidingTTL）より長く残す。
 // 先に消えると、まだ使える token を運用者が失効させられない。
+//
+// platform と model は、分からなければ空にする。前の記録にあれば、それを残す（別のレプリカの記録と
+// 重なると消えることがある。次にデバイスが申告したときに戻る）。
+//
+// 一覧を先に書く。途中で失敗しても、DeviceRecorded が true なら、少なくとも 1 人の利用者の一覧に
+// 載せたことがあり、deviceId で失効させられる。
 func (s *PairingService) RecordDevice(
 	ctx context.Context,
 	token string,
@@ -63,6 +89,17 @@ func (s *PairingService) RecordDevice(
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	id := DeviceID(token)
+	for _, identityKey := range identityKeys {
+		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
+			return err
+		}
+	}
+	defer s.deviceLocks.lock(deviceKey(id))()
+	if platform == "" && model == "" {
+		// 読めなくても、記録そのものは作る。機種などは表示だけに使う。
+		previous, _ := s.getDevice(ctx, id)
+		platform, model = previous.Platform, previous.Model
+	}
 	raw, err := json.Marshal(deviceData{
 		TokenHash: strings.TrimPrefix(
 			edgeTokenKey(token), store.SecretKeyPrefix(edgeTokenKeyPrefix),
@@ -77,27 +114,37 @@ func (s *PairingService) RecordDevice(
 	if err := s.store.Set(ctx, deviceKey(id), raw, deviceRecordSlidingTTL); err != nil {
 		return fmt.Errorf("edge: store device: %w", err)
 	}
-	for _, identityKey := range identityKeys {
-		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
-			return err
-		}
-	}
 	return nil
+}
+
+// DeviceRecorded は、token のデバイスの記録があり、運用者が失効させられるかを返す。
+func (s *PairingService) DeviceRecorded(ctx context.Context, token string) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "edge/PairingService/DeviceRecorded")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	_, err := s.getDevice(ctx, DeviceID(token))
+	if errors.Is(err, ErrUnknownDevice) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // addIdentityDevice は identityKey の一覧の末尾に id を置く。並びは最後に見た順なので、上限を
 // 超えたときは、最も長く見ていないものから落ちる。
+//
+// 別のレプリカの更新と重なると、片方の id が落ちることがある（deviceLocks）。つながっていれば次の記録で
+// 戻り、落ちている間も deviceId での失効はできる。
 func (s *PairingService) addIdentityDevice(
 	ctx context.Context,
 	identityKey domainedge.IdentityKey,
 	id string,
 ) error {
-	s.deviceMu.Lock()
-	defer s.deviceMu.Unlock()
+	defer s.deviceLocks.lock(identityDevicesKey(identityKey))()
 	ids, err := s.identityDevices(ctx, identityKey)
-	if err != nil {
+	if err != nil && !errors.Is(err, errCorruptDeviceList) {
 		return err
 	}
+	// 壊れた一覧は作り直す。残すと、この利用者のデバイスがどれもつなげなくなる。
 	ids = append(slices.DeleteFunc(ids, func(other string) bool { return other == id }), id)
 	ids = ids[max(0, len(ids)-maxDevicesPerIdentity):]
 	raw, err := json.Marshal(ids)
@@ -123,7 +170,7 @@ func (s *PairingService) identityDevices(
 		return nil, fmt.Errorf("edge: get the device list: %w", err)
 	}
 	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		return nil, fmt.Errorf("edge: decode the device list: %w", err)
+		return nil, fmt.Errorf("%w: %w", errCorruptDeviceList, err)
 	}
 	return ids, nil
 }
@@ -144,17 +191,24 @@ func (s *PairingService) Devices(
 	for _, id := range slices.Backward(ids) {
 		data, err := s.getDevice(ctx, id)
 		if errors.Is(err, ErrUnknownDevice) {
-			continue // 記録の期限が切れている。token はそれより先に切れている
+			continue // 期限が切れた（token はそれより先に切れている）か、残せずに接続を断った
 		}
 		if err != nil {
 			return nil, err
 		}
 		device := data.device(id)
+		// 失効は印を置いてから token を消す。逆の順に読めば、その間に失効しても見落とさない。
+		_, err = s.store.Get(ctx, store.SecretKeyPrefix(edgeTokenKeyPrefix)+data.TokenHash)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("edge: check edge token: %w", err)
+		}
+		gone := err != nil
 		_, err = s.store.Get(ctx, revokedTokenHashKey(data.TokenHash))
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, fmt.Errorf("edge: check edge token revocation: %w", err)
 		}
 		device.Revoked = err == nil
+		device.Expired = gone && !device.Revoked
 		devices = append(devices, device)
 	}
 	return devices, nil

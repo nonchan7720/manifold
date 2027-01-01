@@ -106,10 +106,13 @@ DEVICE ID                             PLATFORM  MODEL    LAST SEEN             S
 dev_0123456789abcdef0123456789abcdef  android   SC-54G   2027-01-01T04:10:00Z  active
 ```
 
-- `--user` is the value the `identity` profile resolves (`sub` by default with `source: jwt`). You can pass the `identity` value of the [audit log](audit-log.md) to `--identity` instead, which is required for a profile with `hash: true`. Neither is needed with `pairing.type: static`.
-- A revoked device cannot connect until it is paired again. If it is connected, it is disconnected with `4401` within 2 minutes. Other devices are unaffected.
-- `PLATFORM` and `MODEL` are what the device reported. Devices seen in the last 60 days are listed, up to 100 per user.
-- It needs a `redis` or `sqlite` store. Other processes cannot use the in-memory store; restarting the gateway revokes every device.
+- `--user` is the value the `identity` profile resolves (`sub` by default with `source: jwt`). You can pass the `identity` value of the [audit log](audit-log.md) (recorded when `audit.enabled: true`) to `--identity` instead, which is required for a profile with `hash: true`. With `pairing.type: static`, neither `--user` nor `--identity` is needed.
+- If you know the `deviceId`, for example from the application log, you can revoke the device without using `devices`.
+- A revoked device cannot connect until it is paired again. If it is connected, it is disconnected with `4401` within 2 minutes (while the gateway cannot read the store it stays connected, and is disconnected within 2 minutes after the store is readable again). Other devices are unaffected.
+- Every pairing gets its own `deviceId`, so a device that was paired again can have several rows. When a device is lost, revoke all of its `active` rows.
+- The `STATUS` `expired` means that the device was not revoked with this command but its edge token no longer works: it has not connected for 30 days, or an operator deleted the key from the store.
+- `PLATFORM` and `MODEL` are what the device reported. Devices seen in the last 60 days are listed, up to 100 per user. The record is updated when a device connects and about once a minute while it stays connected. When updates for devices of the same user overlap on different pods, one can be missing from the list. It returns with the next update, but a device that disconnects before that is not listed until it connects again (it can still be revoked if you know its `deviceId`).
+- It needs a `redis` or `sqlite` store. Other processes cannot use the in-memory store, so restart the gateway instead, which revokes every device.
 - There is no HTTP API for this, because the gateway has no way to authenticate an administrator.
 
 ## Errors

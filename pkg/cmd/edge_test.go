@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"database/sql"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nonchan7720/manifold/pkg/config"
@@ -118,6 +121,65 @@ func TestEdgeCmd_Errors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := execEdge(t, tt.args...)
 			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestEdgeCmd_Devices_ShowsExpiredToken(t *testing.T) {
+	pairing := edgeCmdFixture(t, config.PairingTypeStatic)
+	connectDevice(t, pairing, domainedge.StaticIdentityKey)
+	db, err := sql.Open("sqlite", globalConfig.SQLite.Path)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.ExecContext(t.Context(),
+		"DELETE FROM kv_store WHERE key LIKE 'sha256/edge:token:%'")
+	require.NoError(t, err)
+
+	stdout, _, err := execEdge(t, "devices")
+	require.NoError(t, err)
+	require.Regexp(t, `dev_\S+.* expired`, stdout)
+}
+
+// sqlite が実際に開くファイルと同じ名前になる。
+func TestSQLiteFile(t *testing.T) {
+	for path, want := range map[string]string{
+		"k%20.db?mode=rwc":        "k%20.db",
+		"a#b.db":                  "a#b.db",
+		"file:my%20data/k.db":     "my data/k.db",
+		"file:k%23.db#frag?x":     "k#.db",
+		"file:100%/my%20d.db?x=1": "100%/my d.db",
+	} {
+		require.Equal(t, want, sqliteFile(path, "linux"), path)
+	}
+	for _, path := range []string{
+		"file:///C:/data/k.db", "file:///C%3A/data/k.db", "file:C:/data/k.db", "/C:/data/k.db",
+		"C:/data/k.db",
+	} {
+		require.Equal(t, "C:/data/k.db", sqliteFile(path, "windows"), path)
+	}
+	require.Equal(t, "/C:/data/k.db", sqliteFile("file:///C:/data/k.db", "linux"))
+}
+
+func TestEdgeCmd_SQLiteURI(t *testing.T) {
+	for name, uri := range map[string]func(file string) string{
+		"no authority":        func(file string) string { return "file:" + file },
+		"empty authority":     func(file string) string { return "file://" + file },
+		"localhost and query": func(file string) string { return "file://localhost" + file + "?mode=rwc" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "my data")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			path := uri(strings.ReplaceAll(filepath.Join(dir, "k.db"), " ", "%20"))
+			cfg := &config.Config{SQLite: &config.SQLiteConfig{Path: path}}
+			cfg.Gateway.Edge.Pairing.Type = config.PairingTypeStatic
+			withGlobalConfig(t, cfg)
+			gatewayStore, err := sqlite.NewClient(t.Context(), path)
+			require.NoError(t, err)
+			defer gatewayStore.Close()
+			token := connectDevice(t, edgeservices.NewPairingService(gatewayStore),
+				domainedge.StaticIdentityKey)
+			_, _, err = execEdge(t, "revoke", edgeservices.DeviceID(token))
+			require.NoError(t, err)
 		})
 	}
 }

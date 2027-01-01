@@ -152,8 +152,9 @@ type PairingService struct {
 	rateLimitMu sync.Mutex
 	failureMu   sync.Mutex
 
-	// deviceMu は、利用者ごとのデバイスの一覧の Get-modify-Set を直列にする（appendMu と同じ制約）。
-	deviceMu sync.Mutex
+	// deviceLocks は、デバイスの記録と、利用者ごとの一覧の Get-modify-Set を、キーごとに直列にする。
+	// ほかのレプリカとは直列にならない（appendMu と同じ制約）。
+	deviceLocks keyLocks
 }
 
 // NewPairingService creates a PairingService backed by storeClient.

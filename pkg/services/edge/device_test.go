@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
@@ -101,6 +102,193 @@ func TestPairingService_RevokeDevice_CleanupFails_IsStillRevoked(t *testing.T) {
 	require.ErrorIs(t, err, ErrRevokeIncomplete)
 	_, err = s.Authenticate(t.Context(), token)
 	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// 失効の操作をしていなくても、token がもう使えない端末は、使える端末と見分けられる。
+func TestPairingService_Devices_ReportsExpiredToken(t *testing.T) {
+	s := newTestPairingService(t)
+	const alice domainedge.IdentityKey = "oauth:alice"
+	token := pairDevice(t, s, alice)
+	keys := []domainedge.IdentityKey{alice}
+	require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+	require.NoError(t, s.store.Del(t.Context(), edgeTokenKey(token)))
+
+	devices, err := s.Devices(t.Context(), alice)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	require.True(t, devices[0].Expired)
+	require.False(t, devices[0].Revoked)
+}
+
+// 壊れた一覧が残っていても、その利用者のデバイスはつなげて、一覧にも戻る。
+func TestPairingService_RecordDevice_ReplacesCorruptData(t *testing.T) {
+	s := newTestPairingService(t)
+	const alice domainedge.IdentityKey = "oauth:alice"
+	token := pairDevice(t, s, alice)
+	for _, key := range []string{identityDevicesKey(alice), deviceKey(DeviceID(token))} {
+		require.NoError(t, s.store.Set(t.Context(), key, "{broken", time.Minute))
+	}
+	require.NoError(t, s.RecordDevice(t.Context(), token, []domainedge.IdentityKey{alice}, "", ""))
+	devices, err := s.Devices(t.Context(), alice)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+}
+
+// interruptedStore は、key の最初の Get の直後に一度だけ interrupt を呼ぶ。
+type interruptedStore struct {
+	store.Client
+	key       string
+	interrupt func()
+}
+
+func (s *interruptedStore) Get(ctx context.Context, key string) (string, error) {
+	value, err := s.Client.Get(ctx, key)
+	if interrupt := s.interrupt; key == s.key && interrupt != nil {
+		s.interrupt = nil
+		interrupt()
+	}
+	return value, err
+}
+
+// 一覧を作っている間に失効しても、期限切れとは表示しない。両方を読んだあとの失効は、次に表示する。
+func TestPairingService_Devices_RevokedWhileListing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		key     func(string) string
+		revoked bool
+	}{
+		"after reading the token": {edgeTokenKey, true},
+		"after reading the mark":  {revokedTokenKey, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestPairingService(t)
+			token := pairDevice(t, s, "oauth:alice")
+			keys := []domainedge.IdentityKey{"oauth:alice"}
+			require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+			operator := NewPairingService(&interruptedStore{
+				Client: s.store, key: tt.key(token), interrupt: func() {
+					_, err := s.RevokeDevice(t.Context(), DeviceID(token))
+					require.NoError(t, err)
+				},
+			})
+			devices, err := operator.Devices(t.Context(), "oauth:alice")
+			require.NoError(t, err)
+			require.Len(t, devices, 1)
+			require.False(t, devices[0].Expired)
+			require.Equal(t, tt.revoked, devices[0].Revoked)
+		})
+	}
+}
+
+// 前の機種を引き継ぐ間に、同じデバイスの別の接続が機種を記録しても、消さない。
+func TestPairingService_RecordDevice_ConcurrentRecordKeepsModel(t *testing.T) {
+	s := newTestPairingService(t)
+	token := pairDevice(t, s, "oauth:alice")
+	done := make(chan error, 1)
+	s.store = &interruptedStore{
+		Client: s.store, key: deviceKey(DeviceID(token)), interrupt: func() {
+			go func() {
+				done <- s.RecordDevice(context.Background(), token, nil, "android", "SC-54G")
+			}()
+			select {
+			case err := <-done:
+				done <- err // 直列になっていない
+			case <-time.After(50 * time.Millisecond):
+			}
+		},
+	}
+	require.NoError(t, s.RecordDevice(t.Context(), token, nil, "", ""))
+	require.NoError(t, <-done)
+	data, err := s.getDevice(t.Context(), DeviceID(token))
+	require.NoError(t, err)
+	require.Equal(t, "SC-54G", data.Model)
+}
+
+// 記録は、一覧に載せてから残す。逆だと、一覧に載らないまま受け付けられるデバイスができる。
+func TestPairingService_RecordDevice_ListFails_LeavesNoRecord(t *testing.T) {
+	s := newTestPairingService(t)
+	token := pairDevice(t, s, "oauth:alice")
+	inner := s.store
+	s.store = &failingGetStore{
+		Client: inner, keyPrefix: identityDevicesKey("oauth:alice"), err: errors.New("down"),
+	}
+	keys := []domainedge.IdentityKey{"oauth:alice"}
+	require.Error(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+	recorded, err := s.DeviceRecorded(t.Context(), token)
+	require.NoError(t, err)
+	require.False(t, recorded)
+}
+
+type slowGetStore struct{ store.Client }
+
+func (s slowGetStore) Get(ctx context.Context, key string) (string, error) {
+	value, err := s.Client.Get(ctx, key)
+	time.Sleep(time.Millisecond)
+	return value, err
+}
+
+// 同じ利用者のデバイスが一度につなぎ直しても、一覧から漏れない。
+func TestPairingService_RecordDevice_ConcurrentDevicesAreAllListed(t *testing.T) {
+	s := newTestPairingService(t)
+	s.store = slowGetStore{s.store}
+	const devices = 30
+	errs := make(chan error, devices)
+	for i := range devices {
+		go func() {
+			errs <- s.RecordDevice(context.Background(), fmt.Sprintf("token%d", i),
+				[]domainedge.IdentityKey{"oauth:alice"}, "", "")
+		}()
+	}
+	for range devices {
+		require.NoError(t, <-errs)
+	}
+	listed, err := s.Devices(t.Context(), "oauth:alice")
+	require.NoError(t, err)
+	require.Len(t, listed, devices)
+}
+
+// 1 人の利用者の一覧の更新が止まっていても、別の利用者のデバイスは記録できる。
+func TestPairingService_RecordDevice_DoesNotWaitForAnotherUser(t *testing.T) {
+	s := newTestPairingService(t)
+	defer s.deviceLocks.lock(identityDevicesKey("oauth:alice"))()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.RecordDevice(context.Background(), "token",
+			[]domainedge.IdentityKey{"oauth:bob"}, "", "")
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("waited for another user's list")
+	}
+}
+
+type ttlStore struct {
+	store.Client
+	ttls map[string]time.Duration
+}
+
+func (s *ttlStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.ttls[key] = ttl
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+// 記録が token より先に消えると失効させられず、印が先に消えると、書き戻された token が生き返る。
+func TestPairingService_DeviceRecordAndRevocation_OutliveToken(t *testing.T) {
+	s := newTestPairingService(t)
+	recorder := &ttlStore{Client: s.store, ttls: map[string]time.Duration{}}
+	s.store = recorder
+	token := pairDevice(t, s, "oauth:alice")
+	keys := []domainedge.IdentityKey{"oauth:alice"}
+	require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+	_, err := s.RevokeDevice(t.Context(), DeviceID(token))
+	require.NoError(t, err)
+
+	for _, key := range []string{
+		deviceKey(DeviceID(token)), identityDevicesKey("oauth:alice"), revokedTokenKey(token),
+	} {
+		require.Greater(t, recorder.ttls[key], edgeTokenSlidingTTL, key)
+	}
 }
 
 func TestPairingService_RecordDevice_StoresNoToken(t *testing.T) {
