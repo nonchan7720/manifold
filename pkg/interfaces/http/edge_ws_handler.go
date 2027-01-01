@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
-	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
@@ -172,7 +171,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow() //nolint: errcheck
 
-	token, identityKeys, ok := h.authenticate(ctx, conn)
+	token, bindings, ok := h.authenticate(ctx, conn)
 	if !ok {
 		return
 	}
@@ -183,7 +182,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
 	deviceID := edgeservices.DeviceID(token)
-	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
+	session := newEdgeConnSession(uuid.NewString(), conn, bindings, h.gateway)
 	session.deviceID = deviceID
 	session.reauthenticate = func(ctx context.Context) error {
 		_, err := h.pairing.Authenticate(ctx, token)
@@ -194,14 +193,18 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	session.conns = &h.conns
 	h.conns.add(session)
 	defer h.conns.remove(session)
+	// 認証してから加えるまでの間に失効すると、DisconnectRevoked はこの接続を見つけられない。
+	if err = session.reauthenticate(ctx); err != nil {
+		h.closeUnauthenticated(ctx, conn, err)
+		return
+	}
 
-	// 相手が拡張かデバイスのアプリかは、この時点では分からないので両方の項目を送る。
 	ready := mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
 		Origins:      h.gateway.Origins(),
 	}
-	if servers := h.gateway.DeviceServers(); len(servers) > 0 {
+	if servers := h.gateway.DeviceServers(); len(servers) > 0 && len(bindings.Device) > 0 {
 		ready.DeviceID, ready.Servers = deviceID, servers
 	}
 	err = writeEdgeFrame(ctx, conn, ready)
@@ -219,22 +222,22 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *EdgeWSHandler) authenticate(
 	ctx context.Context,
 	conn *websocket.Conn,
-) (token string, _ []domainedge.IdentityKey, ok bool) {
+) (token string, _ edgeservices.Bindings, ok bool) {
 	authCtx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
 	defer cancel()
 
 	var frame mcpsrv.EdgeEnvelope
 	if err := wsjson.Read(authCtx, conn, &frame); err != nil || frame.Type != mcpsrv.EdgeFrameAuth {
 		_ = conn.Close(closeStatusUnauthorized, "auth required")
-		return "", nil, false
+		return "", edgeservices.Bindings{}, false
 	}
 
-	identityKeys, err := h.pairing.Authenticate(ctx, frame.Token)
+	bindings, err := h.pairing.Authenticate(ctx, frame.Token)
 	if err != nil {
 		h.closeUnauthenticated(ctx, conn, err)
-		return "", nil, false
+		return "", edgeservices.Bindings{}, false
 	}
-	return frame.Token, identityKeys, true
+	return frame.Token, bindings, true
 }
 
 func (h *EdgeWSHandler) closeUnauthenticated(
@@ -265,11 +268,12 @@ func isEdgeTokenRejected(err error) bool {
 type edgeConnSession struct {
 	connID string
 	// deviceID は、この接続の edge token に対応するデバイスの識別子。
-	deviceID     string
-	conn         *websocket.Conn
-	identityKeys []domainedge.IdentityKey
-	gateway      *mcpsrv.ReverseGateway
-	sender       mcpsrv.EdgeFrameSender
+	deviceID string
+	conn     *websocket.Conn
+	// bindings は、この接続の edge token に結び付いた identityKey。タブとデバイスで分かれている。
+	bindings edgeservices.Bindings
+	gateway  *mcpsrv.ReverseGateway
+	sender   mcpsrv.EdgeFrameSender
 	// conns は、同じデバイスの前の接続を引くためのもの。
 	conns *edgeDeviceConns
 
@@ -335,17 +339,17 @@ func (c *edgeTabChannel) bufferedBytes() int {
 func newEdgeConnSession(
 	connID string,
 	conn *websocket.Conn,
-	identityKeys []domainedge.IdentityKey,
+	bindings edgeservices.Bindings,
 	gateway *mcpsrv.ReverseGateway,
 ) *edgeConnSession {
 	return &edgeConnSession{
-		connID:       connID,
-		conn:         conn,
-		identityKeys: identityKeys,
-		gateway:      gateway,
-		sender:       newWSFrameSender(conn),
-		conns:        &edgeDeviceConns{},
-		channels:     map[string]*edgeTabChannel{},
+		connID:   connID,
+		conn:     conn,
+		bindings: bindings,
+		gateway:  gateway,
+		sender:   newWSFrameSender(conn),
+		conns:    &edgeDeviceConns{},
+		channels: map[string]*edgeTabChannel{},
 
 		authenticatedAt: time.Now(),
 	}
@@ -476,7 +480,7 @@ func (s *edgeConnSession) stopDevice(ctx context.Context) {
 // タブのバインドは、接続が閉じたときに run が外す。
 func (s *edgeConnSession) stop(ctx context.Context, code websocket.StatusCode, reason string) {
 	if device := s.closeAllChannels(); device != nil {
-		s.gateway.HandleDeviceDown(ctx, s.identityKeys, s.deviceID, device)
+		s.gateway.HandleDeviceDown(ctx, s.bindings.Device, s.deviceID, device)
 	}
 	// 切れかけた接続では Close も待たされるので、呼び出し元を待たせない。
 	go func() { _ = s.conn.Close(code, reason) }()
@@ -544,7 +548,7 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 		if device := s.deviceFor(frame); device != nil {
 			// イベントは MCP の応答と同じバッファに入れない。続けて届くと溢れ、応答まで捨てる。
 			if params, ok := mcpsrv.ParseDeviceEvent(frame.Payload); ok {
-				s.gateway.RecordDeviceEvent(ctx, s.identityKeys, device, params)
+				s.gateway.RecordDeviceEvent(ctx, s.bindings.Device, device, params)
 				return
 			}
 		}
@@ -569,6 +573,14 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
 			Message: "origin not allowed: " + frame.Origin,
+		})
+		return
+	}
+
+	if len(s.bindings.WebMCP) == 0 {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "this edge token is for a device; pair with a code from a WebMCP server",
 		})
 		return
 	}
@@ -693,6 +705,11 @@ func (s *edgeConnSession) handleDeviceUp(ctx context.Context, frame mcpsrv.EdgeE
 	case len(s.gateway.DeviceServers()) == 0:
 		reject("no server with provider: device is configured")
 		return
+	case len(s.bindings.Device) == 0:
+		reject(
+			"this edge token is not for a device; pair with a code from a provider: device server",
+		)
+		return
 	case frame.DeviceID != s.deviceID:
 		reject("deviceId does not match the paired device")
 		return
@@ -739,7 +756,7 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 	for _, previous := range s.conns.earlier(s) {
 		previous.stopDevice(ctx)
 	}
-	s.gateway.HandleDeviceDown(ctx, s.identityKeys, s.deviceID, device)
+	s.gateway.HandleDeviceDown(ctx, s.bindings.Device, s.deviceID, device)
 }
 
 // deviceFor は、frame の宛先のデバイスセッションを返す。無ければ nil。
@@ -791,10 +808,10 @@ func (s *edgeConnSession) bringAppUp(
 		return
 	}
 	if tab.device != nil {
-		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.identityKeys, tab.device)
+		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.bindings.Device, tab.device)
 	} else {
 		s.gateway.HandleAppDown(
-			context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
+			context.WithoutCancel(ctx), s.bindings.WebMCP, frame.Origin, frame.AppSession, s.connID,
 		)
 	}
 	s.discardTab(key, tab)
@@ -824,11 +841,11 @@ func (s *edgeConnSession) runAppUp(
 		}
 	}()
 	if tab.device != nil {
-		return s.gateway.HandleDeviceUp(ctx, s.identityKeys, tab.device, s.sender, tab.ch)
+		return s.gateway.HandleDeviceUp(ctx, s.bindings.Device, tab.device, s.sender, tab.ch)
 	}
 	return s.gateway.HandleAppUp(
 		ctx,
-		s.identityKeys,
+		s.bindings.WebMCP,
 		frame.Origin,
 		frame.AppSession,
 		s.connID,
@@ -851,7 +868,7 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 	}
 	s.mu.Unlock()
 
-	s.gateway.HandleAppDown(ctx, s.identityKeys, frame.Origin, frame.AppSession, s.connID)
+	s.gateway.HandleAppDown(ctx, s.bindings.WebMCP, frame.Origin, frame.AppSession, s.connID)
 }
 
 // routeMCPFrame sends under s.mu so it can never race with the close calls in

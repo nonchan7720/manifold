@@ -690,7 +690,11 @@ func (g *ReverseGateway) registerPairingTool(
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			result := &mcp.CallToolResult{}
-			code, err := g.pairing.IssueCode(ctx, identityKey)
+			issue := g.pairing.IssueCode
+			if isDevice {
+				issue = g.pairing.IssueDeviceCode
+			}
+			code, err := issue(ctx, identityKey)
 			if err != nil {
 				result.SetError(err)
 				return result, nil

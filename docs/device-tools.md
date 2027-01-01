@@ -62,7 +62,6 @@ Anyone who can call `/mcp/{name}` as a user can call the tools of that user's de
 
 - **Use `pairing.type: remote` (the default).** `static` does not authenticate callers: anyone who can reach the gateway can operate the paired device, or replace it with their own. Use it only where nobody but trusted clients can reach the gateway, such as with an app on the same machine. Combining `static` with `provider: device` logs a warning at startup.
 - **Set `packs` to only the packs you need.** When omitted, every tool the app has enabled is exposed.
-- **The edge token of a paired browser extension can also connect as a device.** Edge tokens are not separated by `provider`. Once you add a `provider: device` server, anyone holding the token of an extension paired under the same `identity` can publish tools to that server too.
 
 ## Pairing
 
@@ -70,9 +69,11 @@ Anyone who can call `/mcp/{name}` as a user can call the tools of that user's de
 2. The user enters the code in the app.
 3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`.
 
+An edge token works only for the kind of server that issued its code. A token received with a code from a `provider: device` server cannot publish the tools of a browser tab (WebMCP), and the token of a browser extension cannot publish the tools of a device.
+
 To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
-To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
+To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every connection that uses the same edge token is closed. Every pairing has its own edge token, so devices and browser extensions that were paired separately are unaffected.
 
 ## Errors
 
@@ -84,7 +85,7 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 | A pack that needs the foreground was called in the background | The app is not in the foreground. Open it |
 | A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
 
-When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left.
+When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device by deleting its store key, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
 
 Calling a tool that `packs` does not allow is an "unknown tool" error instead, connected or not.
 
@@ -95,7 +96,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | Frame | Direction | Contents |
 | ----- | --------- | -------- |
 | `auth` | app → Manifold | The first frame, within 5 seconds. `token` is the edge token |
-| `ready` | Manifold → app | Authenticated. `heartbeatSec`, `deviceId`, `servers` (`name` and `packs`; no `packs` means every pack is allowed). `origins` is for the extension; ignore it |
+| `ready` | Manifold → app | Authenticated. `heartbeatSec`, `deviceId`, `servers` (`name` and `packs`; no `packs` means every pack is allowed). The last two are present only when connected with an edge token for a device. `origins` is for the extension; ignore it |
 | `device.up` | app → Manifold | Starts the device session (below) |
 | `device.down` | app → Manifold | Ends the device session. `appSession`. Also stops an earlier connection of the same edge token that is still open, and refuses a `device.up` that arrives on it later (both are closed with `4409`) |
 | `device.state` | app → Manifold | A state change. `appSession`, `state`; only the changed fields are needed |
@@ -163,7 +164,7 @@ The app can report what happens on the device as a notification in an `mcp` fram
 }
 ```
 
-Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. It accepts up to 60 events a minute from each device and drops the rest, and does not record `data` larger than 16 KiB. Events are not resent across reconnections.
+Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. It accepts up to 60 events a minute from each device and drops the rest. It also drops events (and logs a warning) while the output of the audit log is stalled and 256 events from all devices are waiting to be written. It does not record `data` larger than 16 KiB. Events are not resent across reconnections.
 
 ### Keeping the app safe
 

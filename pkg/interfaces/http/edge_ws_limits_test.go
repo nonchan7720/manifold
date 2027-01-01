@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
+	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/stretchr/testify/require"
 )
 
@@ -227,7 +228,7 @@ func TestEdgeWSHandler_Disconnect_FailsInFlightCallPromptly(t *testing.T) {
 // タブが読み取らない間に溜まる payload は、接続全体で edgeMaxBufferedBytes までに抑える。
 // 件数だけで制限すると、1 タブあたり 16MiB × 32 件まで溜まる。
 func TestEdgeConnSession_RouteMCPFrame_BoundsBufferedBytes(t *testing.T) {
-	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	s := newEdgeConnSession("conn-1", nil, edgeservices.Bindings{}, nil)
 	newTab := func(appSession string) *edgeTabChannel {
 		tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
 		s.channels[bindingChanKey(edgeTestOrigin, appSession)] = tab
@@ -260,7 +261,7 @@ func TestEdgeConnSession_RouteMCPFrame_BoundsBufferedBytes(t *testing.T) {
 
 // 閉じたチャネルにも未読の payload が残る。読み終わるまでは、接続全体の上限に数える。
 func TestEdgeConnSession_RouteMCPFrame_CountsUnreadBytesOfClosedTabs(t *testing.T) {
-	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	s := newEdgeConnSession("conn-1", nil, edgeservices.Bindings{}, nil)
 	open := func() *edgeTabChannel {
 		tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
 		s.channels[bindingChanKey(edgeTestOrigin, "tab")] = tab
@@ -293,7 +294,7 @@ func TestEdgeConnSession_RouteMCPFrame_CountsUnreadBytesOfClosedTabs(t *testing.
 
 // 登録に失敗したタブの未読分は、読むセッションがいない。捨てないと、上限の枠が埋まったままになる。
 func TestEdgeConnSession_FailedAppUp_ReleasesUnreadBytes(t *testing.T) {
-	s := newEdgeConnSession("conn-1", nil, nil, nil)
+	s := newEdgeConnSession("conn-1", nil, edgeservices.Bindings{}, nil)
 	tab := &edgeTabChannel{ch: make(chan json.RawMessage, edgeIncomingBuffer)}
 	key := bindingChanKey(edgeTestOrigin, "tab")
 	s.channels[key] = tab
@@ -455,7 +456,9 @@ func TestEdgeConnSession_AppUpFlood_BoundsPendingWork(t *testing.T) {
 	defer conn.CloseNow()
 
 	sess := newEdgeConnSession(
-		"conn-1", conn, []domainedge.IdentityKey{domainedge.StaticIdentityKey}, handler.gateway,
+		"conn-1", conn, edgeservices.Bindings{
+			WebMCP: []domainedge.IdentityKey{domainedge.StaticIdentityKey},
+		}, handler.gateway,
 	)
 	sender := &blockingFrameSender{
 		blocked: make(chan struct{}, 1), release: make(chan struct{}),
@@ -487,7 +490,12 @@ func TestEdgeConnSession_AppUpFlood_BoundsPendingWork(t *testing.T) {
 func TestEdgeConnSession_AppUpAfterAppDown_WaitsForPrevious(t *testing.T) {
 	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
 	key := domainedge.StaticIdentityKey
-	sess := newEdgeConnSession("conn-1", nil, []domainedge.IdentityKey{key}, handler.gateway)
+	sess := newEdgeConnSession(
+		"conn-1",
+		nil,
+		edgeservices.Bindings{WebMCP: []domainedge.IdentityKey{key}},
+		handler.gateway,
+	)
 	sender := &blockingFrameSender{
 		blocked: make(chan struct{}, 1), release: make(chan struct{}),
 	}
@@ -520,7 +528,12 @@ func TestEdgeConnSession_AppUpAfterAppDown_WaitsForPrevious(t *testing.T) {
 func TestEdgeConnSession_AppDownDuringAppUp_LeavesNoBinding(t *testing.T) {
 	handler, _, registry, _ := newTestEdgeWSHandlerWithDeps(t, staticEdgeConfigForWS())
 	key := domainedge.StaticIdentityKey
-	sess := newEdgeConnSession("conn-1", nil, []domainedge.IdentityKey{key}, handler.gateway)
+	sess := newEdgeConnSession(
+		"conn-1",
+		nil,
+		edgeservices.Bindings{WebMCP: []domainedge.IdentityKey{key}},
+		handler.gateway,
+	)
 	bind := func(connID string) {
 		registry.Bind(t.Context(), domainedge.Binding{
 			IdentityKey: key, Origin: edgeTestOrigin, AppSession: "tab", ConnID: connID,
