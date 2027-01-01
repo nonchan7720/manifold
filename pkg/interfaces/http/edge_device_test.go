@@ -37,7 +37,9 @@ type deviceFixture struct {
 	audit   string
 }
 
-func newDeviceFixture(t *testing.T) *deviceFixture {
+func newDeviceFixture(
+	t *testing.T, opts ...mcpsrv.ReverseGatewayOption,
+) *deviceFixture {
 	t.Helper()
 	storeClient, err := memory.NewClient(t.Context())
 	require.NoError(t, err)
@@ -61,7 +63,7 @@ func newDeviceFixture(t *testing.T) *deviceFixture {
 	pairing := edgeservices.NewPairingService(storeClient)
 	gateway := mcpsrv.NewReverseGateway(
 		edgeservices.NewInMemoryRegistry(), pairing, staticEdgeConfigForWS(), servers,
-		mcpsrv.WithDeviceEventAudit(audit),
+		append(opts, mcpsrv.WithDeviceEventAudit(audit))...,
 	)
 	gateway.Init(t.Context())
 	server := httptest.NewServer(NewEdgeWSHandler(staticEdgeConfigForWS(), pairing, gateway))
@@ -168,6 +170,9 @@ func (f *deviceFixture) dialDevice(t *testing.T, token, appSession string) *fake
 				d.closed <- websocket.CloseStatus(err)
 				return
 			}
+			if frame.V != 1 {
+				d.errors <- "a frame without v: " + string(frame.Type)
+			}
 			if frame.Type == mcpsrv.EdgeFrameMCP {
 				d.inbound <- frame.Payload
 			}
@@ -247,6 +252,7 @@ func TestEdgeDevice_Ready_ListsServersAndDeviceID(t *testing.T) {
 	f := newDeviceFixture(t)
 	token := issueEdgeToken(t, f.pairing)
 	d := f.dialDevice(t, token, "s1")
+	require.Equal(t, 1, d.ready.V)
 	require.Equal(t, edgeservices.DeviceID(token), d.ready.DeviceID)
 	require.Equal(t, []mcpsrv.EdgeDeviceServer{
 		{Name: "phone", Packs: []string{"device", "browser"}}, {Name: "tablet"},
@@ -875,4 +881,34 @@ func TestEdgeDevice_DisallowedPack_IsUnknownTool(t *testing.T) {
 	text, isError := f.call(t, "tablet", "files_list")
 	require.Contains(t, text, "前景にありません")
 	require.True(t, isError)
+}
+
+// device.up を送り直したあとの device.down は、先の device.up の処理がまだ終わっていなくても
+// 効く。先の処理が、あとからツールを公開したままにしない。
+func TestEdgeDevice_DownAfterResentUp_StopsEarlierUp(t *testing.T) {
+	var armed atomic.Bool
+	building, release := make(chan struct{}), make(chan struct{})
+	// tools/list の応答を受けてから公開するまでの間で、先の device.up を止める。
+	f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(func(string) []mcp.Middleware {
+		if armed.CompareAndSwap(true, false) {
+			close(building)
+			<-release
+		}
+		return nil
+	}))
+	d := f.dialDevice(t, issueEdgeToken(t, f.pairing), "s1")
+	armed.Store(true)
+	d.up(`[]`, `null`)
+	<-building
+	d.send(mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s1",
+	})
+	d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
+	d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+	require.Contains(t, <-d.errors, "unknown frame type")
+	close(release)
+
+	require.Never(t, func() bool { return len(f.tools(t, "phone")) != 1 },
+		300*time.Millisecond, 10*time.Millisecond)
+	f.requireCall(t, "device_info", deviceNotConnected, true)
 }

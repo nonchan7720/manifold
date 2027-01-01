@@ -59,6 +59,8 @@ const (
 	// edgeDeviceSerialKey は、device.up を順に処理するための lastAppUp のキー。タブのキー
 	// （bindingChanKey）は必ず "|" を含むので重ならない。
 	edgeDeviceSerialKey = "device"
+	// edgeProtocolVersion は、送るフレームの v。
+	edgeProtocolVersion = 1
 )
 
 // EdgeWSHandler serves GET /edge/ws: the browser extension's outbound
@@ -583,6 +585,9 @@ func (s *edgeConnSession) startUp(
 	}
 	if replaced {
 		s.closeTabLocked(previous)
+		if device != nil && previous.device != nil {
+			device.Replaces(previous.device)
+		}
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
@@ -866,5 +871,6 @@ func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnve
 func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
 	ctx, cancel := context.WithTimeout(ctx, edgeWriteTimeout)
 	defer cancel()
+	frame.V = edgeProtocolVersion
 	return wsjson.Write(ctx, conn, frame)
 }

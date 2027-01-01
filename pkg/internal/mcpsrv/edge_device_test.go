@@ -21,6 +21,7 @@ func TestParseDeviceEvent(t *testing.T) {
 	}{
 		"event":          {`{"method":"notifications/device/event","params":{"a":1}}`, `{"a":1}`, true},
 		"escaped slash":  {`{"method":"notifications\/device\/event","params":{}}`, `{}`, true},
+		"escaped letter": {`{"method":"notifications/\u0064evice/event","params":{}}`, `{}`, true},
 		"no params":      {`{"method":"notifications/device/event"}`, ``, true},
 		"request":        {`{"id":1,"method":"notifications/device/event"}`, ``, false},
 		"another method": {`{"method":"notifications/device/events"}`, ``, false},

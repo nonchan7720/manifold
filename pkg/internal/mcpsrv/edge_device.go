@@ -101,8 +101,9 @@ type EdgeDevice struct {
 	requires   map[string]deviceRequirement
 	disconnect func()
 	// gone は、もう戻らない（device.down か失効）ことを表す。準備中の device.up が後から
-	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。
-	gone atomic.Bool
+	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。同じ appSession の device.up を
+	// 送り直したときは、前のものと共有する（Replaces）。
+	gone *atomic.Bool
 
 	mu    sync.Mutex
 	state deviceState
@@ -123,6 +124,7 @@ func NewEdgeDevice(
 		seq:        deviceSeq.Add(1),
 		requires:   map[string]deviceRequirement{},
 		disconnect: disconnect,
+		gone:       &atomic.Bool{},
 	}
 	if len(frame.Packs) > deviceMaxPacksBytes {
 		return nil, errors.New("packs is too large")
@@ -169,6 +171,10 @@ func NewEdgeDevice(
 		slog.Any("packs", summary))
 	return d, nil
 }
+
+// Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
+// でも、以後に d を止めれば previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
+func (d *EdgeDevice) Replaces(previous *EdgeDevice) { d.gone = previous.gone }
 
 func truncateDeviceLabel(s string) string {
 	if len(s) > deviceMaxLabelLen {
@@ -418,8 +424,10 @@ func (g *ReverseGateway) deviceGuardMiddleware(
 // ParseDeviceEvent は、payload がデバイスのイベントの通知なら、その params を返す。
 func ParseDeviceEvent(payload json.RawMessage) (params json.RawMessage, ok bool) {
 	// ほとんどのフレームはツールの結果で、大きいこともある。関係の無いものは読み解かない。
-	// JSON の書き手によっては "/" を "\/" にするので、メソッド名の全体では探さない。
-	if !bytes.Contains(payload, []byte("device")) || !bytes.Contains(payload, []byte("event")) {
+	// JSON の書き手によっては "/" を "\/" にするので、メソッド名の全体では探さない。\u の
+	// エスケープがあれば、文字列の比較では決められないので読み解く。
+	if !bytes.Contains(payload, []byte(`\u`)) &&
+		(!bytes.Contains(payload, []byte("device")) || !bytes.Contains(payload, []byte("event"))) {
 		return nil, false
 	}
 	var msg struct {
