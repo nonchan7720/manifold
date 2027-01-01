@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@remotion/renderer>ws': ^8.23.4
+
 importers:
 
   .:
@@ -1481,8 +1484,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1761,13 +1764,13 @@ snapshots:
       '@remotion/timeline-utils': 4.0.553(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@rspack/core': 2.3.0
       '@rspack/plugin-react-refresh': 2.0.2(@rspack/core@2.3.0)(react-refresh@0.18.0)
-      css-loader: 7.1.4(@rspack/core@2.3.0)(webpack@5.105.0(postcss@8.5.35))
+      css-loader: 7.1.4(@rspack/core@2.3.0)(webpack@5.105.0(esbuild@0.28.1)(postcss@8.5.35))
       esbuild: 0.28.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       react-refresh: 0.18.0
       remotion: 4.0.553(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      style-loader: 4.0.0(webpack@5.105.0(postcss@8.5.35))
+      style-loader: 4.0.0(webpack@5.105.0(esbuild@0.28.1)(postcss@8.5.35))
       webpack: 5.105.0(esbuild@0.28.1)(postcss@8.5.35)
     transitivePeerDependencies:
       - '@minify-html/node'
@@ -1928,7 +1931,7 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
       remotion: 4.0.553(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       source-map: 0.8.0
-      ws: 8.23.0
+      ws: 8.23.4
     optionalDependencies:
       '@remotion/compositor-darwin-arm64': 4.0.553
       '@remotion/compositor-darwin-x64': 4.0.553
@@ -2482,7 +2485,7 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
-  css-loader@7.1.4(@rspack/core@2.3.0)(webpack@5.105.0(postcss@8.5.35)):
+  css-loader@7.1.4(@rspack/core@2.3.0)(webpack@5.105.0(esbuild@0.28.1)(postcss@8.5.35)):
     dependencies:
       icss-utils: 5.1.0(postcss@8.5.35)
       postcss: 8.5.35
@@ -2833,7 +2836,7 @@ snapshots:
 
   strip-final-newline@2.0.0: {}
 
-  style-loader@4.0.0(webpack@5.105.0(postcss@8.5.35)):
+  style-loader@4.0.0(webpack@5.105.0(esbuild@0.28.1)(postcss@8.5.35)):
     dependencies:
       webpack: 5.105.0(esbuild@0.28.1)(postcss@8.5.35)
 
@@ -2954,7 +2957,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  ws@8.23.0: {}
+  ws@8.23.4: {}
 
   yallist@3.1.1: {}
 

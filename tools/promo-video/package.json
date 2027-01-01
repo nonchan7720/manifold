@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "Promotional video for Manifold, built with Remotion",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "audio": "node scripts/generate-audio.ts",
     "studio": "pnpm run audio && remotion studio src/index.ts",

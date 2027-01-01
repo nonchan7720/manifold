@@ -3,13 +3,16 @@ import {linearTiming, TransitionSeries} from '@remotion/transitions';
 import {slide} from '@remotion/transitions/slide';
 import {AbsoluteFill, Easing, staticFile} from 'remotion';
 import {Backends} from './scenes/Backends';
+import {Compare} from './scenes/Compare';
 import {Filter} from './scenes/Filter';
 import {Gates} from './scenes/Gates';
 import {Outro} from './scenes/Outro';
+import {Scopes} from './scenes/Scopes';
 import {Spec} from './scenes/Spec';
 import {Tangle} from './scenes/Tangle';
 import {Title} from './scenes/Title';
 import {SCENES, TRANSITION} from './parts/timeline';
+import {INK, PAPER} from './parts/colors';
 
 const timing = linearTiming({
   durationInFrames: TRANSITION,
@@ -19,8 +22,8 @@ const timing = linearTiming({
 export const Promo = () => (
   <AbsoluteFill
     style={{
-      backgroundColor: '#DDE3E1',
-      color: '#132022',
+      backgroundColor: PAPER,
+      color: INK,
       fontFamily: '"Zen Kaku Gothic New"',
       fontFeatureSettings: '"palt"',
     }}
@@ -38,6 +41,10 @@ export const Promo = () => (
         <Spec />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Sequence name="Scopes" durationInFrames={SCENES.scopes.duration}>
+        <Scopes />
+      </TransitionSeries.Sequence>
+      <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Gates" durationInFrames={SCENES.gates.duration}>
         <Gates />
       </TransitionSeries.Sequence>
@@ -50,6 +57,10 @@ export const Promo = () => (
         <Filter />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-left'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
+      <TransitionSeries.Sequence name="Compare" durationInFrames={SCENES.compare.duration}>
+        <Compare />
+      </TransitionSeries.Sequence>
+      <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Outro" durationInFrames={SCENES.outro.duration}>
         <Outro />
       </TransitionSeries.Sequence>

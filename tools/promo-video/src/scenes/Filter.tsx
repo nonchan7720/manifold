@@ -3,6 +3,7 @@ import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
 import {Flange, Fuel, PipeBody} from '../parts/Pipe';
 import {FILTER} from '../parts/timeline';
+import {CARD, FLOW, INK, MAIN, PAPER, SHADOW, SOFT} from '../parts/colors';
 
 // 公開の Petstore API を Manifold 経由で呼んだ結果（抜粋）。
 const FULL = `{"items":[
@@ -40,7 +41,7 @@ export const Filter = () => {
   const {fps} = useVideoConfig();
 
   return (
-    <AbsoluteFill style={{backgroundColor: '#DDE3E1'}}>
+    <AbsoluteFill style={{backgroundColor: PAPER}}>
       <Headline name="Filter headline" enter="wipe">
         返すのは、必要なフィールドだけ。
       </Headline>
@@ -60,9 +61,9 @@ export const Filter = () => {
           height: 540,
           boxSizing: 'border-box',
           padding: '26px 32px',
-          background: '#132022',
-          color: '#C6D1CF',
-          borderRadius: 12,
+          background: INK,
+          color: SOFT,
+          borderRadius: 24,
           fontFamily: 'IBM Plex Mono',
           fontWeight: 500,
           fontSize: 28,
@@ -86,9 +87,10 @@ export const Filter = () => {
           width: 440,
           height: 164,
           boxSizing: 'border-box',
-          background: '#FFC21A',
-          border: '8px solid #132022',
-          borderRadius: 14,
+          background: MAIN,
+          color: CARD,
+          boxShadow: SHADOW,
+          borderRadius: 24,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -111,9 +113,9 @@ export const Filter = () => {
           height: 240,
           boxSizing: 'border-box',
           padding: '24px 32px',
-          background: '#132022',
-          color: '#FFC21A',
-          borderRadius: 12,
+          background: INK,
+          color: FLOW,
+          borderRadius: 24,
           fontFamily: 'IBM Plex Mono',
           fontWeight: 500,
           fontSize: 28,

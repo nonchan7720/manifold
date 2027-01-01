@@ -1,49 +1,74 @@
 import type {ReactNode} from 'react';
-import {AbsoluteFill, Easing, interpolate, Interactive, Sequence, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, Easing, interpolate, Sequence, spring, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Headline, Mark} from '../parts/Headline';
 import {Flange, Fuel} from '../parts/Pipe';
 import {TANGLE} from '../parts/timeline';
+import {CARD, INK, MAIN, MUTED, PAPER, SHADOW, STOP} from '../parts/colors';
 
-type Point = readonly [number, number];
+const HUB_X = 900;
+const HUB_Y = 600;
+const NODE_HEIGHT = 76;
 
-const AGENT: Point = [452, 640];
-const HUB: Point = [900, 640];
-const PORT_X = 1420;
-
-// tangle は 3 次ベジェ 3 本ぶんの制御点。snap のあと、同じ数の点を持つ「幹 → 枝」の形へ動かす。
-const LINES: readonly {
+// 使う側とつなぐ先。製品名は例で、画面にもそう書く。
+// scatter は散らばった位置、neat は整列した位置（どちらも中心）。beat は現れる順番で、1 拍に 2 つずつ増える。
+type Node = {
   readonly label: string;
-  readonly auth: string;
-  readonly y: number;
-  readonly tangle: readonly Point[];
-}[] = [
-  {label: 'MCP サーバー', auth: 'OAuth', y: 340, tangle: [[620, 300], [760, 980], [840, 760], [920, 540], [700, 330], [960, 360], [1160, 390], [1180, 340]]},
-  {label: '社内の REST API', auth: 'API キー', y: 460, tangle: [[560, 900], [860, 940], [940, 800], [1020, 660], [820, 380], [1080, 520], [1240, 600], [1240, 460]]},
-  {label: 'SaaS の API', auth: 'トークン', y: 580, tangle: [[700, 560], [640, 340], [820, 400], [1000, 460], [1180, 960], [1220, 760], [1260, 620], [1300, 580]]},
-  {label: 'A2A エージェント', auth: 'OAuth', y: 700, tangle: [[620, 760], [900, 320], [1000, 480], [1100, 640], [760, 700], [1020, 860], [1180, 960], [1240, 700]]},
-  {label: 'MCP サーバー', auth: 'ヘッダー', y: 820, tangle: [[580, 420], [980, 560], [880, 680], [780, 800], [1160, 420], [1200, 620], [1240, 800], [1280, 820]]},
-  {label: '社内の REST API', auth: 'API キー', y: 940, tangle: [[640, 660], [700, 860], [780, 620], [860, 380], [1120, 340], [1120, 620], [1120, 880], [1220, 940]]},
+  readonly beat: number;
+  readonly scatter: readonly [number, number];
+  readonly neat: number;
+};
+const CLIENTS: readonly Node[] = [
+  {label: 'Claude', beat: 0, scatter: [300, 400], neat: 360},
+  {label: 'ChatGPT', beat: 1, scatter: [1190, 320], neat: 520},
+  {label: 'Cursor', beat: 3, scatter: [640, 870], neat: 680},
+  {label: 'VS Code', beat: 4, scatter: [1440, 730], neat: 840},
+];
+const TARGETS: readonly Node[] = [
+  {label: 'GitHub', beat: 0, scatter: [770, 340], neat: 285},
+  {label: 'Slack', beat: 1, scatter: [1620, 390], neat: 375},
+  {label: 'Notion', beat: 2, scatter: [270, 690], neat: 465},
+  {label: 'Jira', beat: 2, scatter: [960, 620], neat: 555},
+  {label: 'Google Drive', beat: 3, scatter: [1310, 520], neat: 645},
+  {label: 'Salesforce', beat: 4, scatter: [1070, 880], neat: 735},
+  {label: '社内の API', beat: 5, scatter: [1640, 880], neat: 825},
+  {label: '別のエージェント', beat: 5, scatter: [590, 590], neat: 915},
+];
+const CLIENT = {x: 240, width: 240};
+const TARGET = {x: 1640, width: 320};
+const CLIENT_EDGE = CLIENT.x + CLIENT.width / 2;
+const TARGET_EDGE = TARGET.x - TARGET.width / 2;
+
+const appearAt = (beat: number) => TANGLE.lineStart + beat * TANGLE.lineStep;
+const between = (a: number, b: number, t: number) => a + (b - a) * t;
+
+// 散らばった点がばらけて見えるよう、少しだけ漂わせる。整列するにつれて止まる。
+const scattered = (node: Node, frame: number): readonly [number, number] => [
+  node.scatter[0] + Math.sin(frame / 26 + node.neat) * 7,
+  node.scatter[1] + Math.cos(frame / 31 + node.neat) * 7,
 ];
 
-const neat = (y: number): readonly Point[] => [
-  [520, 640], [600, 640], [680, 640],
-  [750, 640], [830, 640], HUB,
-  [1120, 640], [1080, y],
-];
+// t が 0 なら 2 点を結ぶ直線、1 なら合流点を通る配管。直線も 2 つのベジェで書いてあるので、そのまま変形できる。
+const wirePath = (client: Node, target: Node, frame: number, t: number) => {
+  const [ax, ay] = scattered(client, frame);
+  const [bx, by] = scattered(target, frame);
+  const point = (along: number, x: number, y: number) =>
+    `${between(between(ax, bx, along), x, t).toFixed(1)} ${between(between(ay, by, along), y, t).toFixed(1)}`;
+  return [
+    `M ${point(0, CLIENT_EDGE, client.neat)}`,
+    `C ${point(1 / 6, 620, client.neat)}, ${point(2 / 6, 640, HUB_Y)}, ${point(3 / 6, HUB_X, HUB_Y)}`,
+    `C ${point(4 / 6, 1160, HUB_Y)}, ${point(5 / 6, 1120, target.neat)}, ${point(1, TARGET_EDGE, target.neat)}`,
+  ].join(' ');
+};
 
-const mix = (a: Point, b: Point, t: number) =>
-  `${(a[0] + (b[0] - a[0]) * t).toFixed(1)} ${(a[1] + (b[1] - a[1]) * t).toFixed(1)}`;
-
-const linePath = (line: (typeof LINES)[number], t: number) => {
-  const target = neat(line.y);
-  const p = line.tangle.map((point, i) => mix(point, target[i] ?? point, t));
-  return `M ${AGENT[0]} ${AGENT[1]} C ${p[0]}, ${p[1]}, ${p[2]} C ${p[3]}, ${p[4]}, ${p[5]} C ${p[6]}, ${p[7]}, ${PORT_X} ${line.y}`;
+const useSnap = () => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  return spring({frame: frame - TANGLE.snap, fps, config: {damping: 16, stiffness: 120}});
 };
 
 const Wires = () => {
   const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  const snap = spring({frame: frame - TANGLE.snap, fps, config: {damping: 15, stiffness: 130}});
+  const snap = useSnap();
   const thick = interpolate(frame, [TANGLE.snap + 6, TANGLE.snap + 24], [0, 1], {
     easing: Easing.bezier(0.16, 1, 0.3, 1),
     extrapolateLeft: 'clamp',
@@ -52,77 +77,93 @@ const Wires = () => {
 
   return (
     <svg width={1920} height={1080} style={{position: 'absolute'}}>
-      {LINES.map((line, i) => {
-        const start = TANGLE.lineStart + i * TANGLE.lineStep;
-        const drawn = interpolate(frame, [start, start + 26], [0, 1], {
-          easing: Easing.bezier(0.45, 0, 0.2, 1),
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-        });
-        return (
-          <path
-            key={line.y}
-            d={linePath(line, snap)}
-            pathLength={1}
-            fill="none"
-            stroke="#132022"
-            strokeWidth={7 + thick * 45}
-            strokeDasharray={drawn >= 1 ? undefined : '1 1'}
-            strokeDashoffset={1 - drawn}
-            opacity={drawn > 0 ? 1 : 0}
-          />
-        );
-      })}
-      {LINES.map((line) => (
-        <Fuel key={line.y} d={linePath(line, 1)} width={18} opacity={thick >= 1 ? 1 : 0} />
-      ))}
+      {CLIENTS.flatMap((client) =>
+        TARGETS.map((target) => {
+          // 両端の点がそろってから引く。
+          const start = appearAt(Math.max(client.beat, target.beat)) + 3;
+          const drawn = interpolate(frame, [start, start + 14], [0, 1], {
+            easing: Easing.bezier(0.45, 0, 0.2, 1),
+            extrapolateLeft: 'clamp',
+            extrapolateRight: 'clamp',
+          });
+          return (
+            <path
+              key={`${client.label}-${target.label}`}
+              d={wirePath(client, target, frame, snap)}
+              pathLength={1}
+              fill="none"
+              stroke={INK}
+              strokeWidth={4 + thick * 40}
+              strokeDasharray={drawn >= 1 ? undefined : '1 1'}
+              strokeDashoffset={1 - drawn}
+              opacity={drawn > 0 ? 1 : 0}
+            />
+          );
+        }),
+      )}
+      {/* 合流点の近くでは管が重なって模様がつぶれるので、そこだけ 1 本の流れで描く。 */}
+      <clipPath id="apart">
+        <rect x={0} y={0} width={HUB_X - 190} height={1080} />
+        <rect x={HUB_X + 250} y={0} width={1920} height={1080} />
+      </clipPath>
+      <g opacity={thick >= 1 ? 1 : 0}>
+        <g clipPath="url(#apart)">
+          {CLIENTS.map(({neat}) => (
+            <Fuel key={neat} d={`M ${CLIENT_EDGE} ${neat} C 620 ${neat}, 640 ${HUB_Y}, ${HUB_X} ${HUB_Y}`} width={15} />
+          ))}
+          {TARGETS.map(({neat}) => (
+            <Fuel key={neat} d={`M ${HUB_X} ${HUB_Y} C 1160 ${HUB_Y}, 1120 ${neat}, ${TARGET_EDGE} ${neat}`} width={15} />
+          ))}
+        </g>
+        <Fuel d={`M ${HUB_X - 150} ${HUB_Y} H ${HUB_X + 130}`} width={15} />
+      </g>
       {thick > 0 && (
-        <g style={{scale: interpolate(thick, [0, 1], [1.5, 1]), transformOrigin: `${HUB[0]}px ${HUB[1]}px`, opacity: thick}}>
-          <Flange x={HUB[0]} y={HUB[1]} size={190} />
-          <Flange x={HUB[0] - 52} y={HUB[1]} size={190} />
+        <g style={{scale: interpolate(thick, [0, 1], [1.5, 1]), transformOrigin: `${HUB_X}px ${HUB_Y}px`, opacity: thick}}>
+          <Flange x={HUB_X} y={HUB_Y} size={190} />
+          <Flange x={HUB_X - 52} y={HUB_Y} size={190} />
         </g>
       )}
     </svg>
   );
 };
 
-// 線ごとに違う認証方式。線がまとまるときに消える。
-const AuthTags = () => {
+const Nodes = ({nodes, column, color}: {
+  readonly nodes: readonly Node[];
+  readonly column: {readonly x: number; readonly width: number};
+  readonly color: string;
+}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
+  const snap = useSnap();
 
   return (
     <>
-      {LINES.map((line, i) => {
-        const [x, y] = line.tangle[i % 2 === 0 ? 2 : 5] ?? HUB;
-        const shown = spring({
-          frame: frame - TANGLE.lineStart - i * TANGLE.lineStep - 14,
-          fps,
-          config: {damping: 13, stiffness: 190},
-        });
-        const gone = interpolate(frame, [TANGLE.snap, TANGLE.snap + 7], [1, 0], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-        });
+      {nodes.map((node) => {
+        const [x, y] = scattered(node, frame);
         return (
           <div
-            key={line.y}
+            key={node.label}
             style={{
               position: 'absolute',
-              left: x,
-              top: y,
+              left: between(x, column.x, snap),
+              top: between(y, node.neat, snap),
+              width: column.width,
+              height: NODE_HEIGHT,
               translate: '-50% -50%',
-              scale: shown * gone,
-              padding: '6px 18px 8px',
-              borderRadius: 6,
-              background: '#DDE3E1',
-              border: '4px solid #132022',
-              fontSize: 30,
-              fontWeight: 700,
+              scale: spring({frame: frame - appearAt(node.beat) + 4, fps, config: {damping: 13, stiffness: 190}}),
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: color,
+              color: CARD,
+              borderRadius: 20,
+              boxShadow: SHADOW,
+              fontSize: 36,
+              fontWeight: 900,
               whiteSpace: 'nowrap',
             }}
           >
-            {line.auth}
+            {node.label}
           </div>
         );
       })}
@@ -130,53 +171,32 @@ const AuthTags = () => {
   );
 };
 
-const Ports = () => {
+// 画面に出ている線の本数。まとめたあとは、使う側とつなぐ先の数の和になる。
+const Count = () => {
   const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
+  const shown = (nodes: readonly Node[]) => nodes.filter((node) => frame >= appearAt(node.beat)).length;
+  const tidy = frame >= TANGLE.snap + 6;
+  const count = tidy ? CLIENTS.length + TARGETS.length : shown(CLIENTS) * shown(TARGETS);
 
   return (
-    <>
-      {LINES.map((line, i) => (
-        <div
-          key={line.y}
-          style={{
-            position: 'absolute',
-            left: PORT_X,
-            top: line.y - 43,
-            width: 380,
-            height: 86,
-            display: 'flex',
-            alignItems: 'center',
-            paddingLeft: 30,
-            boxSizing: 'border-box',
-            background: '#132022',
-            color: '#F4F7F6',
-            borderRadius: 8,
-            fontSize: 36,
-            fontWeight: 700,
-            scale: spring({
-              frame: frame - TANGLE.lineStart - i * TANGLE.lineStep + 6,
-              fps,
-              config: {damping: 16, stiffness: 170},
-            }),
-            transformOrigin: 'left center',
-          }}
-        >
-          {line.label}
-        </div>
-      ))}
-    </>
+    <div style={{position: 'absolute', left: 120, top: 966, display: 'flex', alignItems: 'baseline', gap: 16, fontSize: 40, fontWeight: 900}}>
+      {tidy ? '間に 1 つ置けば' : '1 つずつ直接つなぐと'}
+      <span style={{fontFamily: 'Barlow', fontWeight: 800, fontSize: 84, lineHeight: 1, color: tidy ? MAIN : STOP, fontVariantNumeric: 'tabular-nums'}}>
+        {count}
+      </span>
+      本
+    </div>
   );
 };
 
-// 合流点へ寄りながら、そこから黄色があふれて次の画面になる。
+// 合流点へ寄りながら、そこから青があふれて次の画面になる。
 const Camera = ({children}: {readonly children: ReactNode}) => {
   const frame = useCurrentFrame();
 
   return (
     <AbsoluteFill
       style={{
-        transformOrigin: `${HUB[0] - 26}px ${HUB[1]}px`,
+        transformOrigin: `${HUB_X - 26}px ${HUB_Y}px`,
         scale: interpolate(frame, [TANGLE.flood - 6, TANGLE.flood + 30], [1, 2.4], {
           easing: Easing.in(Easing.cubic),
           extrapolateLeft: 'clamp',
@@ -200,50 +220,28 @@ const Flood = () => {
 
   return (
     <svg width={1920} height={1080} style={{position: 'absolute'}}>
-      <circle cx={HUB[0] - 26} cy={HUB[1]} r={radius} fill="#FFC21A" />
+      <circle cx={HUB_X - 26} cy={HUB_Y} r={radius} fill={MAIN} />
     </svg>
   );
 };
 
 export const Tangle = () => (
-  <AbsoluteFill style={{backgroundColor: '#DDE3E1'}}>
+  <AbsoluteFill style={{backgroundColor: PAPER}}>
     <Camera>
       <Wires />
-      <AuthTags />
-      <Ports />
-      <Interactive.Div
-        name="Agent"
-        style={{
-          position: 'absolute',
-          left: 120,
-          top: 540,
-          width: 340,
-          height: 200,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: '#132022',
-          color: '#F4F7F6',
-          borderRadius: 12,
-          fontSize: 46,
-          fontWeight: 900,
-          lineHeight: 1.35,
-          textAlign: 'center',
-        }}
-      >
-        AI
-        <br />
-        エージェント
-      </Interactive.Div>
+      <Nodes nodes={TARGETS} column={TARGET} color={INK} />
+      <Nodes nodes={CLIENTS} column={CLIENT} color={MAIN} />
+      <Count />
+      <div style={{position: 'absolute', right: 120, top: 1000, fontSize: 28, fontWeight: 700, color: MUTED}}>製品名は例です</div>
     </Camera>
     <Sequence name="Problem headline" durationInFrames={TANGLE.snap + 2} layout="none">
       <Headline name="Problem" enter="letters">
-        つなぐ先は、増える一方。
+        つなぐ線は、増える一方。
       </Headline>
     </Sequence>
     <Sequence name="Answer headline" from={TANGLE.snap + 2} layout="none">
       <Headline name="Answer" enter="rise">
-        なら、<Mark at={20}>1本</Mark>にまとめよう。
+        なら、<Mark at={20}>ゲートウェイ</Mark>に任せよう。
       </Headline>
     </Sequence>
     <Flood />

@@ -1,7 +1,7 @@
 // 動画の音を合成して public/soundtrack.wav に書く。素材を使わないので、権利の確認が要らない。
 // 120bpm = 1 拍 15 フレーム。効果音のタイミングは src/parts/timeline.ts から取る。
 import {mkdirSync, writeFileSync} from 'node:fs';
-import {BACKENDS, FILTER, FPS, GATES, SCENES, SPEC, TANGLE, TOTAL, TRANSITION} from '../src/parts/timeline.ts';
+import {BACKENDS, COMPARE, FILTER, FPS, GATES, SCENES, SCOPES, SPEC, TANGLE, TOTAL, TRANSITION} from '../src/parts/timeline.ts';
 
 const RATE = 44100;
 const LENGTH = Math.ceil((TOTAL / FPS) * RATE);
@@ -55,12 +55,20 @@ const bass = (at: number, midi: number, seconds = 0.22) => {
   });
 };
 
-const pluck = (at: number, midi: number, gain = 0.13, pan = 0, bus: Bus = music) => {
+// 倍音を重ねた減衰音。partials は [基音との比, 大きさ, 余分な減衰の速さ]。
+type Partial = readonly [ratio: number, level: number, decay: number];
+const struck = (bus: Bus, at: number, midi: number, seconds: number, gain: number, pan: number, decay: number, partials: readonly Partial[]) => {
   const f = hz(midi);
-  play(bus, at, 0.9, gain, pan, (t) =>
-    (Math.sin(2 * Math.PI * f * t) + 0.45 * Math.sin(2 * Math.PI * 2 * f * t) * Math.exp(-t * 9) + 0.2 * Math.sin(2 * Math.PI * 3 * f * t) * Math.exp(-t * 16)) *
-    Math.exp(-t * 5.5));
+  play(bus, at, seconds, gain, pan, (t) =>
+    partials.reduce((sum, [ratio, level, extra]) => sum + level * Math.sin(2 * Math.PI * ratio * f * t) * Math.exp(-t * extra), 0) * Math.exp(-t * decay));
 };
+
+const pluck = (at: number, midi: number, gain = 0.13, pan = 0, bus: Bus = music) =>
+  struck(bus, at, midi, 0.9, gain, pan, 5.5, [[1, 1, 0], [2, 0.45, 9], [3, 0.2, 16]]);
+
+// 比較表で使う鈴のような音。倍音を整数からずらして、金属の響きにする。
+const bell = (at: number, midi: number, gain = 0.16, pan = 0, seconds = 1.6) =>
+  struck(effects, at, midi, seconds, gain, pan, 3.6, [[1, 1, 0], [2, 0.4, 5], [2.76, 0.25, 12], [5.4, 0.12, 26]]);
 
 const pad = (at: number, frames: number, notes: readonly number[], gain = 0.035) => {
   const seconds = frames / FPS;
@@ -96,7 +104,7 @@ const buzz = (at: number) =>
     (Math.sign(Math.sin(2 * Math.PI * 110 * t)) + Math.sign(Math.sin(2 * Math.PI * 116.5 * t))) * 0.5 * Math.exp(-t * 7));
 
 // --- 効果音 ---
-const {tangle, title, spec, gates, backends, filter, outro} = SCENES;
+const {tangle, title, spec, scopes, gates, backends, filter, compare, outro} = SCENES;
 
 // 線が増えるたびに、わざと半音でぶつかる音を足して落ち着かなくする。
 for (const [i, midi] of [62, 63, 69, 68, 74, 73].entries()) {
@@ -105,12 +113,17 @@ for (const [i, midi] of [62, 63, 69, 68, 74, 73].entries()) {
 whoosh(tangle.from + TANGLE.snap - 4, 0.4, 0.35);
 clunk(tangle.from + TANGLE.snap + 10, 0.6);
 whoosh(tangle.from + TANGLE.flood - 2, 1.3, 0.4);
-for (const scene of [spec, gates, backends, filter, outro]) {
+for (const scene of [spec, scopes, gates, backends, filter, compare, outro]) {
   whoosh(scene.from, TRANSITION / FPS + 0.1);
 }
 clunk(spec.from + SPEC.panel + 6, 0.35, -0.4);
 for (let i = 0; i < 19; i++) {
   pluck(spec.from + SPEC.tools + i * SPEC.toolStep, [74, 77, 81, 84, 86][i % 5]! , 0.05, 0.5, effects);
+}
+for (let i = 0; i < 2; i++) clunk(scopes.from + SCOPES.servers + i * SCOPES.serverStep + 1, 0.3, i * 0.5 - 0.5);
+buzz(scopes.from + SCOPES.servers + 2 * SCOPES.serverStep + 1);
+for (let i = 0; i < 4; i++) {
+  pluck(scopes.from + SCOPES.tools + Math.floor(i / 2) * 15 + (i % 2) * 5, [74, 77, 77, 81][i]!, 0.1, i * 0.25 - 0.4, effects);
 }
 for (const [i, at] of GATES.drop.entries()) clunk(gates.from + at, 0.42, i * 0.4 - 0.4);
 buzz(gates.from + GATES.blocked);
@@ -122,6 +135,12 @@ clunk(filter.from + FILTER.valve + 2, 0.4);
 pluck(filter.from + FILTER.slim, 81, 0.16, -0.4, effects);
 pluck(filter.from + FILTER.slim + 4, 86, 0.16, -0.4, effects);
 
+// 1 行ごとにドレミファソ、列が光る間にラ・シ、全部そろったら高いドと、その上の和音で決める。
+for (const [i, midi] of [72, 74, 76, 77, 79].entries()) bell(compare.from + COMPARE.row + i * COMPARE.rowStep, midi, 0.17, -0.2);
+bell(compare.from + COMPARE.sweep, 81, 0.17, -0.1);
+bell(compare.from + (COMPARE.sweep + COMPARE.done) / 2, 83, 0.17, 0);
+for (const [i, midi] of [84, 88, 91, 96].entries()) bell(compare.from + COMPARE.done + i * 2, midi, i === 0 ? 0.24 : 0.11, i * 0.2 - 0.2, 2.6);
+
 // --- 音楽（1 小節 = 60 フレーム） ---
 const BEAT = 15;
 const CHORDS = [
@@ -130,12 +149,21 @@ const CHORDS = [
   {root: 41, notes: [60, 65, 69, 72]},
   {root: 36, notes: [60, 64, 67, 74]},
 ] as const;
+// ドレミファソラシドが濁らないよう、その間だけハ長調の和音（C → Am → G → C）にする。
+const SCALE_CHORDS = [
+  {root: 36, notes: [60, 64, 67, 72]},
+  {root: 33, notes: [60, 64, 69, 72]},
+  {root: 31, notes: [59, 62, 67, 71]},
+  {root: 36, notes: [60, 64, 67, 72]},
+] as const;
+const scaleStart = compare.from + COMPARE.row;
 
 pad(0, TANGLE.snap, [50, 57], 0.03);
 for (let at = title.from; at < outro.from + 20; at += BEAT) {
   const beat = (at - title.from) / BEAT;
-  const chord = CHORDS[Math.floor(beat / 4) % CHORDS.length]!;
-  kick(at);
+  const chord = SCALE_CHORDS[Math.floor((at - scaleStart) / (BEAT * 4))] ?? CHORDS[Math.floor(beat / 4) % CHORDS.length]!;
+  // 音階が上がる間はキックを抜いて静かにし、高いドと同時に戻す。
+  if (at < compare.from || at >= compare.from + COMPARE.done) kick(at);
   hat(at + BEAT / 2);
   bass(at, chord.root);
   bass(at + BEAT / 2, chord.root + 12, 0.14);

@@ -2,6 +2,7 @@ import {AbsoluteFill, Easing, Interactive, interpolate, spring, useCurrentFrame,
 import {Headline} from '../parts/Headline';
 import {Fuel, PipeBody} from '../parts/Pipe';
 import {GATES} from '../parts/timeline';
+import {CARD, FLOW, INK, PAPER, SOFT, STOP, STOP_LIGHT} from '../parts/colors';
 
 const PIPE = 'M 0 900 H 60 C 260 900 180 560 400 560 H 1920';
 const PIPE_Y = 560;
@@ -9,7 +10,7 @@ const PIPE_Y = 560;
 // 判定の順番はゲートウェイと同じ（認証 → authz → guardrail）。
 const GATE_LIST = [
   {x: 600, name: '認証', detail: 'OAuth 2.1 / JWT'},
-  {x: 1110, name: 'ツール認可', detail: 'OPA'},
+  {x: 1110, name: 'ツール認可', detail: '外部で判定'},
   {x: 1600, name: 'ガードレール', detail: '引数と結果を検査'},
 ];
 
@@ -43,23 +44,23 @@ const GateBlocks = () => {
               textAlign: 'center',
             }}
           >
-            {i === 1 && <div style={{position: 'absolute', left: 28, right: 28, top: 142, height: 176 * shut, background: '#E5341D'}} />}
+            {i === 1 && <div style={{position: 'absolute', left: 28, right: 28, top: 142, height: 176 * shut, background: STOP}} />}
             <div
               style={{
                 height: 142,
                 boxSizing: 'border-box',
                 paddingTop: 20,
-                background: '#132022',
-                color: '#F4F7F6',
-                borderRadius: '12px 12px 0 0',
+                background: INK,
+                color: PAPER,
+                borderRadius: '24px 24px 0 0',
               }}
             >
               <div style={{fontSize: 42, fontWeight: 900, lineHeight: 1.2}}>{gate.name}</div>
-              <div style={{fontSize: 30, fontWeight: 700, color: '#FFC21A', marginTop: 6}}>{gate.detail}</div>
+              <div style={{fontSize: 30, fontWeight: 700, color: FLOW, marginTop: 6}}>{gate.detail}</div>
             </div>
-            <div style={{position: 'absolute', left: 0, top: 142, width: 28, height: 176, background: '#132022'}} />
-            <div style={{position: 'absolute', right: 0, top: 142, width: 28, height: 176, background: '#132022'}} />
-            <div style={{position: 'absolute', left: 0, right: 0, top: 318, height: 34, background: '#132022', borderRadius: '0 0 12px 12px'}} />
+            <div style={{position: 'absolute', left: 0, top: 142, width: 28, height: 176, background: INK}} />
+            <div style={{position: 'absolute', right: 0, top: 142, width: 28, height: 176, background: INK}} />
+            <div style={{position: 'absolute', left: 0, right: 0, top: 318, height: 34, background: INK, borderRadius: '0 0 24px 24px'}} />
           </div>
         );
       })}
@@ -94,9 +95,9 @@ const Call = ({tool, start, stop}: {readonly tool: string; readonly start: numbe
         translate: '-50% -50%',
         padding: '10px 22px 13px',
         borderRadius: 999,
-        background: hit ? '#E5341D' : '#FFC21A',
-        color: hit ? '#FFFFFF' : '#132022',
-        border: '5px solid #132022',
+        background: hit ? STOP : FLOW,
+        color: hit ? CARD : INK,
+        border: `5px solid ${INK}`,
         fontFamily: 'IBM Plex Mono',
         fontWeight: 500,
         fontSize: 32,
@@ -140,7 +141,7 @@ export const Gates = () => {
   const frame = useCurrentFrame();
 
   return (
-    <AbsoluteFill style={{backgroundColor: '#DDE3E1'}}>
+    <AbsoluteFill style={{backgroundColor: PAPER}}>
       <Headline name="Gates headline" enter="rise">
         通していい呼び出しだけを、通す。
       </Headline>
@@ -161,9 +162,9 @@ export const Gates = () => {
           height: 226,
           boxSizing: 'border-box',
           padding: '22px 34px',
-          borderRadius: 12,
-          background: '#132022',
-          color: '#C6D1CF',
+          borderRadius: 24,
+          background: INK,
+          color: SOFT,
           fontFamily: 'IBM Plex Mono',
           fontWeight: 500,
           fontSize: 31,
@@ -175,11 +176,11 @@ export const Gates = () => {
           }),
         }}
       >
-        <div style={{fontFamily: 'Zen Kaku Gothic New', fontWeight: 900, fontSize: 36, lineHeight: 1.5, color: '#F4F7F6'}}>
+        <div style={{fontFamily: 'Zen Kaku Gothic New', fontWeight: 900, fontSize: 36, lineHeight: 1.5, color: PAPER}}>
           監査ログ
         </div>
-        <LogLine at={GATES.allowed + 64} tool="findpetsbystatus" outcome="success" color="#FFC21A" />
-        <LogLine at={GATES.blocked + 6} tool="deletepet" outcome="denied" color="#FF8A75" />
+        <LogLine at={GATES.allowed + 64} tool="findpetsbystatus" outcome="success" color={FLOW} />
+        <LogLine at={GATES.blocked + 6} tool="deletepet" outcome="denied" color={STOP_LIGHT} />
       </Interactive.Div>
     </AbsoluteFill>
   );

@@ -1,5 +1,6 @@
 import type {CSSProperties, ReactNode} from 'react';
 import {Easing, Interactive, interpolate, useCurrentFrame} from 'remotion';
+import {FLOW} from './colors';
 
 type Enter = 'rise' | 'letters' | 'wipe';
 
@@ -78,7 +79,7 @@ export const Mark = ({at, children}: {readonly at: number; readonly children: Re
           right: -8,
           top: '16%',
           bottom: '8%',
-          background: '#FFC21A',
+          background: FLOW,
           scale: `${interpolate(frame, [at, at + 14], [0, 1], arrive)} 1`,
           transformOrigin: 'left center',
         }}

@@ -2,11 +2,12 @@ import {AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig} from
 import {Headline} from '../parts/Headline';
 import {Flange, Fuel} from '../parts/Pipe';
 import {BACKENDS} from '../parts/timeline';
+import {CARD, CORAL, INK, INK_LIGHT, INK_MID, MAIN, MAIN_LIGHT, MINT, PAPER, SHADOW} from '../parts/colors';
 
 const BACKEND_LIST = [
-  {y: 370, color: '#3F7BFF', ink: '#FFFFFF', name: 'MCP サーバー', detail: 'HTTP / stdio'},
-  {y: 620, color: '#FF6A2B', ink: '#132022', name: 'REST API', detail: 'OpenAPI 3.x / Swagger 2.x'},
-  {y: 870, color: '#14A57C', ink: '#132022', name: 'A2A エージェント', detail: 'スキルがツールになる'},
+  {y: 370, color: MAIN, flow: MAIN_LIGHT, ink: CARD, name: 'MCP サーバー', detail: 'HTTP / stdio'},
+  {y: 620, color: CORAL, flow: CORAL, ink: INK, name: 'REST API', detail: 'OpenAPI 3.x / Swagger 2.x'},
+  {y: 870, color: MINT, flow: MINT, ink: INK, name: 'A2A エージェント', detail: 'スキルがツールになる'},
 ];
 
 // 幹（x < 480）は 3 本とも同じ形なので、燃料の模様がぴったり重なる。
@@ -34,10 +35,10 @@ const Cylinders = () => {
               width: 640,
               height: 200,
               boxSizing: 'border-box',
-              border: '8px solid #132022',
-              borderRadius: 14,
+              borderRadius: 28,
+              boxShadow: SHADOW,
               overflow: 'hidden',
-              background: '#132022',
+              background: INK,
             }}
           >
             <div style={{position: 'absolute', inset: 0, background: backend.color, scale: `${t} 1`, transformOrigin: 'left center'}} />
@@ -64,7 +65,7 @@ export const Backends = () => {
   const frame = useCurrentFrame();
 
   return (
-    <AbsoluteFill style={{backgroundColor: '#DDE3E1'}}>
+    <AbsoluteFill style={{backgroundColor: PAPER}}>
       <Headline name="Backends headline" enter="letters">
         ぜんぶ、MCP ツールとして使える。
       </Headline>
@@ -73,13 +74,13 @@ export const Backends = () => {
           <rect x={452} y={0} width={1468} height={1080} />
         </clipPath>
         {BACKEND_LIST.map((backend) => (
-          <path key={backend.name} d={branch(backend.y)} fill="none" stroke="#132022" strokeWidth={76} />
+          <path key={backend.name} d={branch(backend.y)} fill="none" stroke={INK} strokeWidth={76} />
         ))}
         {BACKEND_LIST.map((backend) => (
-          <path key={backend.name} d={branch(backend.y)} fill="none" stroke="#24363A" strokeWidth={44} />
+          <path key={backend.name} d={branch(backend.y)} fill="none" stroke={INK_MID} strokeWidth={44} />
         ))}
         {BACKEND_LIST.map((backend) => (
-          <path key={backend.name} d={branch(backend.y)} fill="none" stroke="#33494D" strokeWidth={26} />
+          <path key={backend.name} d={branch(backend.y)} fill="none" stroke={INK_LIGHT} strokeWidth={26} />
         ))}
         <Fuel d="M 0 560 H 452" />
         <g
@@ -87,7 +88,7 @@ export const Backends = () => {
           opacity={interpolate(frame, [20, 32], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})}
         >
           {BACKEND_LIST.map((backend) => (
-            <Fuel key={backend.name} d={branch(backend.y)} color={backend.color} />
+            <Fuel key={backend.name} d={branch(backend.y)} color={backend.flow} />
           ))}
         </g>
         <Flange x={400} y={560} size={150} />

@@ -2,6 +2,7 @@ import {AbsoluteFill, Easing, Interactive, interpolate, spring, useCurrentFrame,
 import {Headline} from '../parts/Headline';
 import {Flange, Fuel, PipeBody} from '../parts/Pipe';
 import {SPEC} from '../parts/timeline';
+import {CARD, FLOW, MAIN, MUTED, PAPER, SHADOW} from '../parts/colors';
 
 // README のクイックスタートの設定で起動したゲートウェイが tools/list で返した名前。
 const TOOLS = [
@@ -40,9 +41,9 @@ const ToolList = () => {
             key={tool}
             style={{
               padding: '8px 16px 10px',
-              borderRadius: 6,
-              background: '#132022',
-              color: '#FFC21A',
+              borderRadius: 12,
+              background: MAIN,
+              color: CARD,
               fontFamily: 'IBM Plex Mono',
               fontWeight: 500,
               fontSize: 28,
@@ -86,7 +87,7 @@ export const Spec = () => {
   const frame = useCurrentFrame();
 
   return (
-    <AbsoluteFill style={{backgroundColor: '#DDE3E1'}}>
+    <AbsoluteFill style={{backgroundColor: PAPER}}>
       <Headline name="Spec headline" enter="wipe">
         OpenAPI が、MCP ツールになる。
       </Headline>
@@ -102,9 +103,9 @@ export const Spec = () => {
           height: 430,
           boxSizing: 'border-box',
           padding: '34px 42px',
-          borderRadius: 12,
-          background: '#F7F9F8',
-          border: '6px solid #132022',
+          borderRadius: 24,
+          background: CARD,
+          boxShadow: SHADOW,
           fontFamily: 'IBM Plex Mono',
           fontWeight: 500,
           fontSize: 32,
@@ -121,9 +122,9 @@ export const Spec = () => {
           }),
         }}
       >
-        <span style={{color: '#5D6F71'}}># config.yaml</span>
+        <span style={{color: MUTED}}># config.yaml</span>
         {'\nmcpServers:\n  petstore:\n    description: Petstore API\n    spec: '}
-        <span style={{background: '#FFC21A'}}>…/openapi.json</span>
+        <span style={{background: FLOW}}>…/openapi.json</span>
         {'\n    baseURL: …/api/v3'}
       </Interactive.Div>
     </AbsoluteFill>
