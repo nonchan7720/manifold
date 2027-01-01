@@ -1,0 +1,218 @@
+package edge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/n-creativesystem/go-packages/lib/trace"
+	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
+)
+
+const (
+	deviceKeyPrefix        = "edge:device:"
+	identityDevicesPrefix  = "edge:identity_devices:"
+	maxDevicesPerIdentity  = 100
+	deviceRecordSlidingTTL = revokedTokenTTL
+)
+
+// deviceKey は、デバイスの記録を置くキー。deviceID は秘匿値ではない（ログにも出す）。
+func deviceKey(deviceID string) string { return deviceKeyPrefix + deviceID }
+
+// identityDevicesKey は、identityKey のデバイスの一覧を置くキー。identityKey は、プロファイルの
+// 設定によっては資格情報から作られるので、ハッシュにする。
+func identityDevicesKey(identityKey domainedge.IdentityKey) string {
+	return store.SecretKey(identityDevicesPrefix, string(identityKey))
+}
+
+// deviceData は、接続したことのあるデバイスの記録。運用者が deviceId だけで失効させるために残す。
+//
+// token そのものは保存しない。TokenHash は edge token のエントリのキーに使うものと同じハッシュで、
+// 失効の印を置くキーも、ここから作れる。
+type deviceData struct {
+	TokenHash string    `json:"tokenHash"`
+	Platform  string    `json:"platform,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	LastSeen  time.Time `json:"lastSeen"`
+}
+
+// Device は、接続したことのあるデバイス。Platform と Model はデバイスの申告で、信用できない。
+type Device struct {
+	ID       string
+	Platform string
+	Model    string
+	LastSeen time.Time
+	Revoked  bool
+}
+
+// RecordDevice は、token で接続しているデバイスを、identityKeys の一覧に記録する。接続している間は
+// 繰り返し呼ぶこと。記録は、token の有効期間（最後の認証から edgeTokenSlidingTTL）より長く残す。
+// 先に消えると、まだ使える token を運用者が失効させられない。
+func (s *PairingService) RecordDevice(
+	ctx context.Context,
+	token string,
+	identityKeys []domainedge.IdentityKey,
+	platform, model string,
+) (rErr error) {
+	ctx = trace.StartSpan(ctx, "edge/PairingService/RecordDevice")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	id := DeviceID(token)
+	raw, err := json.Marshal(deviceData{
+		TokenHash: strings.TrimPrefix(
+			edgeTokenKey(token), store.SecretKeyPrefix(edgeTokenKeyPrefix),
+		),
+		Platform: platform,
+		Model:    model,
+		LastSeen: time.Now().UTC().Truncate(time.Second),
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.store.Set(ctx, deviceKey(id), raw, deviceRecordSlidingTTL); err != nil {
+		return fmt.Errorf("edge: store device: %w", err)
+	}
+	for _, identityKey := range identityKeys {
+		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addIdentityDevice は identityKey の一覧の末尾に id を置く。並びは最後に見た順なので、上限を
+// 超えたときは、最も長く見ていないものから落ちる。
+func (s *PairingService) addIdentityDevice(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+	id string,
+) error {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	ids, err := s.identityDevices(ctx, identityKey)
+	if err != nil {
+		return err
+	}
+	ids = append(slices.DeleteFunc(ids, func(other string) bool { return other == id }), id)
+	ids = ids[max(0, len(ids)-maxDevicesPerIdentity):]
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	err = s.store.Set(ctx, identityDevicesKey(identityKey), raw, deviceRecordSlidingTTL)
+	if err != nil {
+		return fmt.Errorf("edge: store the device list: %w", err)
+	}
+	return nil
+}
+
+func (s *PairingService) identityDevices(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+) (ids []string, err error) {
+	raw, err := s.store.Get(ctx, identityDevicesKey(identityKey))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("edge: get the device list: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, fmt.Errorf("edge: decode the device list: %w", err)
+	}
+	return ids, nil
+}
+
+// Devices は、identityKey で接続したことのあるデバイスを、最後に見たのが新しい順に返す。
+func (s *PairingService) Devices(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+) (_ []Device, rErr error) {
+	ctx = trace.StartSpan(ctx, "edge/PairingService/Devices")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	ids, err := s.identityDevices(ctx, identityKey)
+	if err != nil {
+		return nil, err
+	}
+	devices := make([]Device, 0, len(ids))
+	for _, id := range slices.Backward(ids) {
+		data, err := s.getDevice(ctx, id)
+		if errors.Is(err, ErrUnknownDevice) {
+			continue // 記録の期限が切れている。token はそれより先に切れている
+		}
+		if err != nil {
+			return nil, err
+		}
+		device := data.device(id)
+		_, err = s.store.Get(ctx, revokedTokenHashKey(data.TokenHash))
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("edge: check edge token revocation: %w", err)
+		}
+		device.Revoked = err == nil
+		devices = append(devices, device)
+	}
+	return devices, nil
+}
+
+// RevokeDevice は、deviceID のデバイスの edge token を失効させる。token を知らなくてもよい。
+// 接続したことの無いデバイスは ErrUnknownDevice。すでに失効していてもエラーにしない。
+//
+// 動いているゲートウェイとは別のプロセスから呼べる。接続中のデバイスは、ゲートウェイが次に
+// token を確かめ直したときに切れる。
+func (s *PairingService) RevokeDevice(
+	ctx context.Context,
+	deviceID string,
+) (_ Device, rErr error) {
+	ctx = trace.StartSpan(ctx, "edge/PairingService/RevokeDevice")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	data, err := s.getDevice(ctx, deviceID)
+	if err != nil {
+		return Device{}, err
+	}
+	// 印を先に置く。token のエントリを消すだけでは、書き戻されて生き返ることがある（Revoke）。
+	err = s.store.Set(ctx, revokedTokenHashKey(data.TokenHash), "1", revokedTokenTTL)
+	if err != nil {
+		return Device{}, fmt.Errorf("edge: mark edge token as revoked: %w", err)
+	}
+	err = s.store.Del(ctx, store.SecretKeyPrefix(edgeTokenKeyPrefix)+data.TokenHash)
+	if err != nil {
+		return Device{}, fmt.Errorf("edge: delete edge token: %w", err)
+	}
+	device := data.device(deviceID)
+	device.Revoked = true
+	return device, nil
+}
+
+// revokedTokenHashKey は、token のハッシュから revokedTokenKey と同じキーを作る。
+func revokedTokenHashKey(tokenHash string) string {
+	return store.SecretKeyPrefix(revokedTokenKeyPrefix) + tokenHash
+}
+
+func (s *PairingService) getDevice(ctx context.Context, deviceID string) (deviceData, error) {
+	var data deviceData
+	raw, err := s.store.Get(ctx, deviceKey(deviceID))
+	if errors.Is(err, store.ErrNotFound) {
+		return data, ErrUnknownDevice
+	}
+	if err != nil {
+		return data, fmt.Errorf("edge: get device: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		return data, fmt.Errorf("edge: decode device: %w", err)
+	}
+	if data.TokenHash == "" {
+		return data, errors.New("edge: the device record has no token hash")
+	}
+	return data, nil
+}
+
+func (d deviceData) device(id string) Device {
+	return Device{ID: id, Platform: d.Platform, Model: d.Model, LastSeen: d.LastSeen}
+}

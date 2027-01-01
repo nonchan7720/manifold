@@ -11,6 +11,10 @@ var (
 	// revoked.
 	ErrInvalidToken = errors.New("edge: invalid or expired edge token")
 
+	// ErrUnknownDevice is returned when no device with the given deviceId has
+	// connected (or its record has expired, which its edge token does first).
+	ErrUnknownDevice = errors.New("edge: no device with this deviceId has connected")
+
 	// ErrRateLimited is returned when a pairing code is requested again for
 	// the same identityKey within the rate-limit window.
 	ErrRateLimited = errors.New("edge: pairing code requested too soon, try again shortly")

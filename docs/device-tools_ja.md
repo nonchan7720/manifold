@@ -73,6 +73,30 @@ mcpServers:
 
 デバイスを失効させるには、アプリが `POST /edge/unpair` に `{"token": "<edge token>"}` を送ります。接続中のデバイスは、その場で `4401` で切れて呼び出せなくなり、公開していたツールも一覧から消えます。edge token はペアリングごとに別なので、ほかのデバイスやブラウザ拡張には影響しません。
 
+### 紛失した端末を失効させる
+
+端末が手元に無いときは、運用者が `manifold edge` で 1 台ずつ失効させます。ゲートウェイと同じ設定ファイルとストアを使うので、ゲートウェイが動いている環境で実行してください（Kubernetes なら `kubectl exec deploy/manifold -- manifold edge ...`）。
+
+```bash
+# 利用者がつないだことのある端末を、最後に見たのが新しい順に表示する
+manifold edge devices -c config --profile oauth --user alice
+
+# 1 台を失効させる
+manifold edge revoke -c config dev_0123456789abcdef0123456789abcdef
+```
+
+```text
+DEVICE ID                             PLATFORM  MODEL    LAST SEEN             STATUS
+dev_0123456789abcdef0123456789abcdef  android   SC-54G   2027-01-01T04:10:00Z  active
+```
+
+- `--user` は、`identity` のプロファイルが解決した値です（`source: jwt` なら既定で `sub`）。代わりに、[監査ログ](audit-log_ja.md)の `identity` の値を `--identity` に渡せます。`hash: true` のプロファイルでは `--identity` を使ってください。`pairing.type: static` ではどちらも要りません。
+- 失効した端末は、ペアリングし直すまでつなげません。接続中なら 2 分以内に `4401` で切れます。ほかの端末には影響しません。
+- すでに切断されていた端末のツールは、次の端末がつながるかゲートウェイを再起動するまで、一覧に残ることがあります。呼び出しは端末に届きません。
+- `PLATFORM` と `MODEL` は端末の申告です。表示するのは、最後に見てから 60 日以内のもので、利用者ごとに 100 台までです。
+- `redis` か `sqlite` のストアが要ります。インメモリのストアはほかのプロセスから使えません。ゲートウェイを再起動すると、すべての端末が失効します。
+- ゲートウェイに管理者を認証する仕組みは無いので、HTTP の API はありません。
+
 ## エラー
 
 次の場合は、エージェントがそのまま利用者に案内できる文面を、ツールエラー（`isError: true`）で返します。

@@ -34,6 +34,10 @@ func encodeIdentityKey(profile, value string) domainedge.IdentityKey {
 	)
 }
 
+// Key は、profile が user に解決した呼び出し元の identityKey を返す。Resolver が返すものと同じ。
+// hash: true のプロファイルでは、user に元の値ではなくハッシュ後の値が要る。
+func Key(profile, user string) domainedge.IdentityKey { return encodeIdentityKey(profile, user) }
+
 // NewResolver builds the Resolver for a single named profile. encryptKey is
 // gateway.encryptKey (decoded, 32 bytes) and is only used by source: header
 // profiles with hash: true.

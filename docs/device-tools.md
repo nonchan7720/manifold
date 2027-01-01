@@ -73,6 +73,30 @@ To add a server that uses another `identity` profile, send `{"code": "...", "tok
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
 
+### Revoking a lost device
+
+When the device is not at hand, an operator revokes it with `manifold edge`, one device at a time. The command uses the gateway's config file and store, so run it where the gateway runs (on Kubernetes, `kubectl exec deploy/manifold -- manifold edge ...`).
+
+```bash
+# List the devices a user has connected, most recently seen first
+manifold edge devices -c config --profile oauth --user alice
+
+# Revoke one device
+manifold edge revoke -c config dev_0123456789abcdef0123456789abcdef
+```
+
+```text
+DEVICE ID                             PLATFORM  MODEL    LAST SEEN             STATUS
+dev_0123456789abcdef0123456789abcdef  android   SC-54G   2027-01-01T04:10:00Z  active
+```
+
+- `--user` is the value the `identity` profile resolves (`sub` by default with `source: jwt`). You can pass the `identity` value of the [audit log](audit-log.md) to `--identity` instead, which is required for a profile with `hash: true`. Neither is needed with `pairing.type: static`.
+- A revoked device cannot connect until it is paired again. If it is connected, it is disconnected with `4401` within 2 minutes. Other devices are unaffected.
+- The tools of a device that was already disconnected may stay in the list until another device connects or the gateway restarts. Calls do not reach the device.
+- `PLATFORM` and `MODEL` are what the device reported. Devices seen in the last 60 days are listed, up to 100 per user.
+- It needs a `redis` or `sqlite` store. Other processes cannot use the in-memory store; restarting the gateway revokes every device.
+- There is no HTTP API for this, because the gateway has no way to authenticate an administrator.
+
 ## Errors
 
 In these cases the agent gets a tool error (`isError: true`) whose text it can pass on to the user. The text is in Japanese, like the WebMCP gateway's.

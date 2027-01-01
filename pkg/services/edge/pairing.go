@@ -119,6 +119,9 @@ type PairingService struct {
 	// vs. pairing code) and serializing one must not block the other.
 	rateLimitMu sync.Mutex
 	failureMu   sync.Mutex
+
+	// deviceMu は、利用者ごとのデバイスの一覧の Get-modify-Set を直列にする（appendMu と同じ制約）。
+	deviceMu sync.Mutex
 }
 
 // NewPairingService creates a PairingService backed by storeClient.

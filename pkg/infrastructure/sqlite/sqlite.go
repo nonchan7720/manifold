@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -33,7 +34,7 @@ type Client struct {
 func NewClient(ctx context.Context, path string) (*Client, error) {
 	db, err := otelsql.Open(
 		"sqlite",
-		path,
+		withBusyTimeout(path),
 		otelsql.WithAttributes(semconv.DBSystemNameSQLite),
 		otelsql.WithDBName(path),
 	)
@@ -52,6 +53,19 @@ func NewClient(ctx context.Context, path string) (*Client, error) {
 	otelsql.ReportDBStatsMetrics(db)
 
 	return &Client{db: db}, nil
+}
+
+// withBusyTimeout は、ほかのプロセス（manifold edge など）が書いている間、すぐに SQLITE_BUSY で
+// 失敗せずに待つ設定を path に足す。
+func withBusyTimeout(path string) string {
+	if strings.Contains(path, "busy_timeout") {
+		return path
+	}
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + "_pragma=busy_timeout(5000)"
 }
 
 // Set はキーに値をTTL付きで保存する。

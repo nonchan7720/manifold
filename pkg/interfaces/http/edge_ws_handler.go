@@ -186,6 +186,9 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, err := h.pairing.Authenticate(ctx, token)
 		return err
 	}
+	session.recordDevice = func(ctx context.Context, device *mcpsrv.EdgeDevice) error {
+		return h.pairing.RecordDevice(ctx, token, identityKeys, device.Platform(), device.Model())
+	}
 	// ready より前に加える。あとにすると、ready を受けたアプリがすぐ次の接続を張ったときに、
 	// 張られた順と入れ替わることがある。
 	session.conns = &h.conns
@@ -272,6 +275,9 @@ type edgeConnSession struct {
 
 	// reauthenticate は、この接続の edge token がまだ有効かを確かめる。
 	reauthenticate func(context.Context) error
+	// recordDevice は、動いているデバイスをストアに記録する。運用者が deviceId で失効させられる
+	// ようにするため。nil なら記録しない。
+	recordDevice func(context.Context, *mcpsrv.EdgeDevice) error
 	// authenticatedAt は最後に確かめた時刻。run のゴルーチンだけが触る。
 	authenticatedAt time.Time
 
@@ -357,7 +363,25 @@ func (s *edgeConnSession) revoked(ctx context.Context) bool {
 		slog.WarnContext(ctx, "edge: could not re-check the edge token", slog.Any("error", err))
 		return false
 	}
+	if err == nil {
+		s.record(ctx, s.runningDevice())
+	}
 	return err != nil
+}
+
+// record は device をストアに記録する。失敗しても接続は続け、次に token を確かめ直すときに
+// 記録し直す。
+func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice) {
+	if s.recordDevice == nil || device == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
+	defer cancel()
+	if err := s.recordDevice(ctx, device); err != nil {
+		slog.WarnContext(ctx, "edge: could not record the device; it cannot be revoked by its "+
+			"deviceId until it is recorded", slog.String("deviceId", s.deviceID),
+			slog.Any("error", err))
+	}
 }
 
 func bindingChanKey(origin, appSession string) string {
@@ -642,13 +666,22 @@ func (s *edgeConnSession) startUp(
 }
 
 // hasDeviceLocked は、この接続でデバイスセッションが動いているかを返す。s.mu を持って呼ぶこと。
-func (s *edgeConnSession) hasDeviceLocked() bool {
+func (s *edgeConnSession) hasDeviceLocked() bool { return s.runningDeviceLocked() != nil }
+
+func (s *edgeConnSession) runningDeviceLocked() *mcpsrv.EdgeDevice {
 	for _, tab := range s.channels {
 		if tab.device != nil {
-			return true
+			return tab.device
 		}
 	}
-	return false
+	return nil
+}
+
+// runningDevice は、この接続で動いている（準備中を含む）デバイスセッションを返す。無ければ nil。
+func (s *edgeConnSession) runningDevice() *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runningDeviceLocked()
 }
 
 // handleDeviceUp は device.up を処理する。サーバーとパックの申告は信用せず、公開するものは
@@ -753,6 +786,8 @@ func (s *edgeConnSession) bringAppUp(
 		s.discardTab(key, tab)
 		return
 	}
+	// 呼び出せるようになる前に記録する。記録の無いデバイスは、運用者が失効させられない。
+	s.record(ctx, tab.device)
 	err := s.runAppUp(ctx, frame, tab)
 	current := s.isCurrent(key, tab)
 	if err == nil && current {
