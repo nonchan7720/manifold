@@ -10,6 +10,7 @@ const controller = createPopupController({
 const form = document.querySelector<HTMLFormElement>("#pair-form");
 const edgeUrlInput = document.querySelector<HTMLInputElement>("#edge-url");
 const codeInput = document.querySelector<HTMLInputElement>("#pairing-code");
+const pairButton = document.querySelector<HTMLButtonElement>("#pair-button");
 const logoutButton = document.querySelector<HTMLButtonElement>("#logout-button");
 const reconnectButton = document.querySelector<HTMLButtonElement>("#reconnect-button");
 const statusParagraph = document.querySelector<HTMLElement>("#status");
@@ -17,8 +18,11 @@ const errorParagraph = document.querySelector<HTMLElement>("#error");
 
 function render(state: Awaited<ReturnType<typeof controller.loadState>>) {
   const view = renderState(state);
-  if (edgeUrlInput) edgeUrlInput.value = view.edgeUrlValue;
-  if (form) form.hidden = !view.showForm;
+  if (edgeUrlInput) {
+    edgeUrlInput.value = view.edgeUrlValue;
+    edgeUrlInput.readOnly = view.edgeUrlReadOnly;
+  }
+  if (pairButton) pairButton.textContent = view.pairButtonText;
   if (logoutButton) logoutButton.hidden = !view.showLogout;
   if (reconnectButton) reconnectButton.hidden = !view.showReconnect;
   if (statusParagraph) statusParagraph.textContent = view.statusText;
@@ -31,7 +35,11 @@ form?.addEventListener("submit", (event) => {
   event.preventDefault();
   const edgeUrl = edgeUrlInput?.value.trim() ?? "";
   const code = codeInput?.value.trim() ?? "";
-  void controller.pair(edgeUrl, code).then(render);
+  void controller.pair(edgeUrl, code).then((state) => {
+    // A code works only once.
+    if (codeInput) codeInput.value = "";
+    render(state);
+  });
 });
 
 logoutButton?.addEventListener("click", () => {

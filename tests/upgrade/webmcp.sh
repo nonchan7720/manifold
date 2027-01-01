@@ -99,9 +99,14 @@ for pair in current/current baseline/current current/baseline; do
 
   # The remote mode, which resolves the user from a JWT. The script starts the gateway itself.
   mkdir -p "$dir/remote/tmp"
+  skip_add_pairing=0
+  if [ "$extension" = baseline ] && ! grep -rq "Add pairing" "$TMP/extension-baseline"; then
+    skip_add_pairing=1
+  fi
   cp "$WORK/baseline/.claude/skills/webmcp-e2e/config.remote.e2e.yaml" "$dir/remote/config.yaml"
   if E2E_EXTENSION="$TMP/extension-$extension" E2E_OUTPUT="$dir/remote" \
     E2E_MANIFOLD="$TMP/manifold-$gateway" E2E_MANIFOLD_DIR="$dir/remote" \
+    E2E_SKIP_ADD_PAIRING="$skip_add_pairing" \
     "${display[@]}" node "$SCRIPTS/e2e-remote.mjs" >"$dir/remote/e2e.log" 2>&1; then
     echo "    ok (remote mode)"
   else

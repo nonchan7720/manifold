@@ -82,6 +82,36 @@ describe("createEdgeConnection", () => {
     expect(lastSocket().sent).toHaveLength(1);
   });
 
+  it("replaces the live connection when started again", async () => {
+    const { connection, onReady } = setup();
+    await connection.start();
+    const old = lastSocket();
+    old.open();
+
+    await connection.start();
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(old.readyState).toBe(3);
+    old.receive({ type: "ready", heartbeatSec: 20, origins: ["https://old.example.com"] });
+    expect(onReady).not.toHaveBeenCalled();
+    lastSocket().open();
+    old.open(); // must not authenticate again on the new socket
+    expect(lastSocket().sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(2); // the old one is not retried
+  });
+
+  it("opens one socket when started twice while reading the credentials", async () => {
+    const { connection } = setup();
+    await Promise.all([connection.start(), connection.start()]);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    const pending = connection.start();
+    connection.stop();
+    await Promise.all([pending, connection.start()]);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
   it("does not open a socket when stopped while reading the credentials", async () => {
     const { connection } = setup();
     const starting = connection.start();

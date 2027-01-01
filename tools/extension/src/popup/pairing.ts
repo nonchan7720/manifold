@@ -13,16 +13,21 @@ function edgeHttpOrigin(edgeUrl: string): string {
  * Exchanges a short-lived pairing code for a long-lived edge token via
  * POST {edgeURL origin}/edge/pair, per
  * docs/design/webmcp-reverse-gateway_ja.md ("pairing モード").
+ *
+ * With existingToken (one this same gateway issued), the gateway adds the
+ * code's identity to that token and returns it, so the servers already paired
+ * keep working. It issues a new token if existingToken is no longer valid.
  */
 export async function exchangePairingCode(
   edgeUrl: string,
   code: string,
   fetchImpl: typeof fetch = fetch,
+  existingToken?: string,
 ): Promise<string> {
   const response = await fetchImpl(`${edgeHttpOrigin(edgeUrl)}/edge/pair`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, token: existingToken }),
   });
 
   if (!response.ok) {

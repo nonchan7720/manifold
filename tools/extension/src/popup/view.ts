@@ -2,7 +2,9 @@ import type { PopupState } from "./popupController";
 
 export interface PopupView {
   edgeUrlValue: string;
-  showForm: boolean;
+  /** The token is bound to one gateway, so its URL is fixed until logout. */
+  edgeUrlReadOnly: boolean;
+  pairButtonText: string;
   showLogout: boolean;
   showReconnect: boolean;
   statusText: string;
@@ -13,7 +15,8 @@ export interface PopupView {
 export function renderState(state: PopupState): PopupView {
   return {
     edgeUrlValue: state.edgeUrl,
-    showForm: !state.paired,
+    edgeUrlReadOnly: state.paired,
+    pairButtonText: state.paired ? "Add pairing" : "Pair",
     showLogout: state.paired,
     showReconnect: state.paired,
     statusText: state.paired ? statusText(state) : "",

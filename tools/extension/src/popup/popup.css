@@ -21,6 +21,10 @@ label {
   gap: 2px;
 }
 
+input:read-only {
+  color: #666;
+}
+
 #error {
   color: #b00020;
 }

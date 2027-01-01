@@ -1,6 +1,6 @@
 import { GET_STATUS_MESSAGE } from "../background/app";
 import type { EdgeStatusSnapshot } from "../background/app";
-import { RECONNECT_REQUEST_MESSAGE } from "../shared/messages";
+import { REAUTHENTICATE_MESSAGE, RECONNECT_REQUEST_MESSAGE } from "../shared/messages";
 import { clearEdgeToken, getEdgeSettings, saveEdgeToken, saveEdgeUrl } from "../shared/storage";
 import { exchangePairingCode, revokeEdgeToken } from "./pairing";
 
@@ -20,6 +20,11 @@ export interface PopupControllerDeps {
 
 export interface PopupController {
   loadState: () => Promise<PopupState>;
+  /**
+   * Pairs with the gateway at edgeUrl. While already paired, adds the code's
+   * identity to the stored token instead; edgeUrl is then ignored, because the
+   * token must only ever be sent to the gateway that issued it.
+   */
   pair: (edgeUrl: string, code: string) => Promise<PopupState>;
   logout: () => Promise<PopupState>;
   reconnect: () => Promise<PopupState>;
@@ -50,16 +55,23 @@ export function createPopupController(deps: PopupControllerDeps): PopupControlle
   return {
     loadState,
     async pair(edgeUrl, code) {
-      await saveEdgeUrl(edgeUrl, deps.storageArea);
+      const stored = await getEdgeSettings(deps.storageArea);
+      const existingToken = stored.edgeUrl ? stored.edgeToken : undefined;
+      const gatewayUrl = existingToken && stored.edgeUrl ? stored.edgeUrl : edgeUrl;
+      if (!existingToken) await saveEdgeUrl(gatewayUrl, deps.storageArea);
       try {
-        const token = await exchangePairingCode(edgeUrl, code, deps.fetchImpl);
+        const token = await exchangePairingCode(gatewayUrl, code, deps.fetchImpl, existingToken);
         await saveEdgeToken(token, deps.storageArea);
+        if (token === existingToken) {
+          // Storage did not change, so the background saw nothing; the live
+          // connection only carries the identities the token had when it
+          // authenticated.
+          await deps.sendRuntimeMessage(REAUTHENTICATE_MESSAGE).catch(() => undefined);
+        }
         return await loadState();
       } catch (error) {
         return {
-          edgeUrl,
-          paired: false,
-          status: undefined,
+          ...(await loadState()),
           error: error instanceof Error ? error.message : String(error),
         };
       }

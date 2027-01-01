@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { RECONNECT_BRIDGE_MESSAGE } from "../shared/messages";
+import { REAUTHENTICATE_MESSAGE, RECONNECT_BRIDGE_MESSAGE } from "../shared/messages";
 import type { TransportLike } from "../shared/types";
 import { createBackgroundApp } from "./app";
 import type { TabsApi } from "./app";
@@ -263,15 +263,30 @@ describe("createBackgroundApp", () => {
     await vi.waitUntil(() => FakeWebSocket.instances.length > before);
   });
 
-  it("does not open a second connection when storage changes while already connecting", async () => {
+  it("keeps the connection when only the edge URL changes", async () => {
     const { app, changeStorage } = setup();
-    const before = FakeWebSocket.instances.length;
     await app.start();
-    expect(FakeWebSocket.instances.length).toBe(before + 1);
+    const before = FakeWebSocket.instances.length;
 
-    changeStorage({ edgeToken: { newValue: "edge-token" } });
+    changeStorage({ edgeUrl: { newValue: "ws://localhost:8081/edge/ws" } });
+    await new Promise((resolve) => setTimeout(resolve));
 
-    expect(FakeWebSocket.instances.length).toBe(before + 1);
+    expect(FakeWebSocket.instances.length).toBe(before);
+  });
+
+  it("replaces the connection when the token is replaced or gains an identity", async () => {
+    const { app, changeStorage, sendMessage } = setup();
+    await app.start();
+    for (const trigger of [
+      () => changeStorage({ edgeToken: { oldValue: "edge-token", newValue: "edge-token-2" } }),
+      () => void sendMessage(REAUTHENTICATE_MESSAGE),
+    ]) {
+      const before = FakeWebSocket.instances.length;
+      const close = vi.spyOn(FakeWebSocket.instances.at(-1) as FakeWebSocket, "close");
+      trigger();
+      await vi.waitUntil(() => FakeWebSocket.instances.length === before + 1);
+      expect(close).toHaveBeenCalled();
+    }
   });
 
   it("closes the connection when the popup logs out, and connects again after pairing", async () => {

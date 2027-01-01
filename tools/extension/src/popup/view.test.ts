@@ -5,7 +5,8 @@ describe("renderState", () => {
   it("shows the pairing form and no status when unpaired", () => {
     expect(renderState({ edgeUrl: "", paired: false, status: undefined, error: undefined })).toEqual({
       edgeUrlValue: "",
-      showForm: true,
+      edgeUrlReadOnly: false,
+      pairButtonText: "Pair",
       showLogout: false,
       showReconnect: false,
       statusText: "",
@@ -21,10 +22,10 @@ describe("renderState", () => {
       error: "pairing failed with status 401",
     });
     expect(view.errorText).toBe("pairing failed with status 401");
-    expect(view.showForm).toBe(true);
+    expect(view.edgeUrlReadOnly).toBe(false);
   });
 
-  it("hides the form and shows connected origins once paired", () => {
+  it("offers to add a pairing and shows connected origins once paired", () => {
     const view = renderState({
       edgeUrl: "ws://localhost:8081/edge/ws",
       paired: true,
@@ -33,7 +34,8 @@ describe("renderState", () => {
     });
     expect(view).toEqual({
       edgeUrlValue: "ws://localhost:8081/edge/ws",
-      showForm: false,
+      edgeUrlReadOnly: true,
+      pairButtonText: "Add pairing",
       showLogout: true,
       showReconnect: true,
       statusText: "Status: ready — connected: https://app1.example.com",

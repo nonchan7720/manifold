@@ -58,6 +58,10 @@ pnpm dev         # vite watch build (no auto-reload; reload the unpacked extensi
    extension bridges it automatically. "Log out" in the popup drops the
    connection, discards the stored token, and revokes it on the gateway. If the gateway cannot be
    reached, the popup says so (the token expires after 30 days without use).
+5. To also use a reverse server with a different `identity`, get a code from that server's
+   `create_pairing_code`, enter it in the popup while paired, and press "Add pairing". It is added to
+   the stored edge token, so the servers already paired keep working. To connect to a different
+   gateway, log out first (the edge URL is fixed until you do).
 
 ## Native WebMCP pages
 

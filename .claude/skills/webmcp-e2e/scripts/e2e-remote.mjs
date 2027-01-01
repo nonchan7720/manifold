@@ -15,6 +15,8 @@ const EXT_DIST = process.env.E2E_EXTENSION ?? path.join(REPO_ROOT, "tools/extens
 const USER_DATA_DIR = path.join(process.env.E2E_OUTPUT ?? __dirname, "chrome-profile-remote");
 const SHOT_DIR = process.env.E2E_OUTPUT ?? path.join(REPO_ROOT, ".claude/scratchpad/webmcp-e2e-remote");
 const BROWSER = process.env.E2E_BROWSER || undefined;
+// Set when the extension is a release that cannot add a pairing while paired.
+const SKIP_ADD_PAIRING = process.env.E2E_SKIP_ADD_PAIRING === "1";
 // ビルド済みのゲートウェイと、その作業ディレクトリ（config.yaml を置いておく）。無ければ go run で起動する。
 const MANIFOLD = process.env.E2E_MANIFOLD;
 const MANIFOLD_DIR = process.env.E2E_MANIFOLD_DIR;
@@ -323,6 +325,39 @@ async function main() {
       results.userBToolNames.length === 1 && results.userBToolNames[0] === "create_pairing_code",
       `an unpaired identityKey must only see create_pairing_code, got: ${results.userBToolNames}`,
     );
+
+    // --- Step: add user-b's pairing to the already paired extension. Both
+    // identities must then reach the tab through the one edge token. ---
+    if (!SKIP_ADD_PAIRING) {
+      await popup.fill("#pairing-code", await issuePairingCode(tokenB));
+      await popup.screenshot({ path: path.join(SHOT_DIR, "05a-popup-add-pairing.png") });
+      const tokenBeforeAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+      await popup.click("button[type=submit]");
+      // The popup clears the code once it has the outcome.
+      await popup.waitForFunction(() => document.querySelector("#pairing-code").value === "");
+      await popup.screenshot({ path: path.join(SHOT_DIR, "05b-popup-pairing-added.png") });
+      results.addPairingError = await popup.textContent("#error");
+      assertExpected(!results.addPairingError, `adding a pairing failed: ${results.addPairingError}`);
+      const tokenAfterAdding = await sw.evaluate(() => chrome.storage.local.get("edgeToken"));
+      assertExpected(
+        tokenBeforeAdding.edgeToken && tokenBeforeAdding.edgeToken === tokenAfterAdding.edgeToken,
+        "adding a pairing must keep the stored edge token",
+      );
+      for (const [user, token] of [["user-a", tokenA], ["user-b", tokenB]]) {
+        let text;
+        for (let i = 0; i < 10 && text !== `hello ${user}`; i++) {
+          if (i > 0) await sleep(1000);
+          const c = await newMcpClient(token);
+          const result = await c
+            .callTool({ name: "echo", arguments: { message: `hello ${user}` } })
+            .catch((error) => ({ content: [{ text: String(error) }] }));
+          await c.close();
+          text = result.content?.[0]?.text;
+        }
+        log(`echo as ${user} after adding the pairing:`, text);
+        assertExpected(text === `hello ${user}`, `echo as ${user} after adding a pairing, got: ${text}`);
+      }
+    }
 
     // --- Step: a rotated JWT for the SAME sub must still reach user-a's
     // paired tab — proves routing is keyed by identityKey, not by the
