@@ -58,7 +58,7 @@ var deviceSeq atomic.Uint64
 // バインドされていたことを表す。
 var errDeviceSuperseded = errors.New("replaced by another device")
 
-// errDeviceStopped は、接続の準備をしている間に device.down か失効で止められたことを表す。
+// errDeviceStopped は、接続の準備をしている間に、device.down、失効、切断で止められたことを表す。
 var errDeviceStopped = errors.New("stopped while connecting")
 
 // エージェントがそのままユーザーに案内できる文面（docs/device-tools_ja.md「エラー」）。
@@ -105,6 +105,9 @@ type EdgeDevice struct {
 	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。同じ appSession の device.up を
 	// 送り直したときは、前のものと共有する（Replaces）。
 	gone *atomic.Bool
+	// disconnected は、接続が閉じたことを表す。gone と違い、前に公開した一覧は再接続で戻るので残す。
+	// 送り直したときの扱いは gone と同じ。
+	disconnected *atomic.Bool
 	// info は、つながったときにログに残す、申告された情報。
 	info []any
 
@@ -123,13 +126,14 @@ func NewEdgeDevice(
 	disconnect func(),
 ) (*EdgeDevice, error) {
 	d := &EdgeDevice{
-		id:         frame.DeviceID,
-		appSession: frame.AppSession,
-		connID:     connID,
-		seq:        deviceSeq.Add(1),
-		requires:   map[string]deviceRequirement{},
-		disconnect: disconnect,
-		gone:       &atomic.Bool{},
+		id:           frame.DeviceID,
+		appSession:   frame.AppSession,
+		connID:       connID,
+		seq:          deviceSeq.Add(1),
+		requires:     map[string]deviceRequirement{},
+		disconnect:   disconnect,
+		gone:         &atomic.Bool{},
+		disconnected: &atomic.Bool{},
 	}
 	if len(frame.Packs) > deviceMaxPacksBytes {
 		return nil, errors.New("packs is too large")
@@ -186,12 +190,14 @@ func (d *EdgeDevice) Platform() string { return d.platform }
 func (d *EdgeDevice) Model() string { return d.model }
 
 // Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
-// でも、以後に d を止めれば previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
-func (d *EdgeDevice) Replaces(previous *EdgeDevice) { d.gone = previous.gone }
+// でも、以後に d を止めるか接続が閉じれば、previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
+func (d *EdgeDevice) Replaces(previous *EdgeDevice) {
+	d.gone, d.disconnected = previous.gone, previous.disconnected
+}
 
-// Stop は、d がもう戻らないことを伝える。処理中の device.up は、まだ公開していなければ公開せず、公開した
-// あとなら後始末（ReleaseDevice）で一覧も消す。すでにつながっているデバイスには HandleDeviceDown を使う。
-func (d *EdgeDevice) Stop() { d.gone.Store(true) }
+// Disconnected は、d の接続が閉じたことを伝える。以後、処理中の device.up は一覧を公開せず、使われている
+// ほかのデバイスも置き換えない。公開したあとに切れたものは防げないので、一覧は呼び出し元の後始末で消す。
+func (d *EdgeDevice) Disconnected() { d.disconnected.Store(true) }
 
 func truncateDeviceLabel(s string) string {
 	if len(s) > deviceMaxLabelLen {
@@ -293,7 +299,7 @@ func (g *ReverseGateway) HandleDeviceUp(
 
 // displacedDevicesLocked は、handle が bindings を引き継ぐときに置き換えられる、ほかのデバイスの
 // ハンドルを返す。後から device.up を送ったデバイスがすでに 1 つでも持っていれば、
-// errDeviceSuperseded を、handle のデバイスが止められていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
+// errDeviceSuperseded を、handle のデバイスが止められているか接続が閉じていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
 //
 // Registry.Bind は、古いハンドルがほかの identityKey に残っていると置き換えを知らせない。タブは
 // それでよいが、デバイスは 1 人 1 台なので、1 つでも奪われたら接続ごと切る。残すと、アプリは
@@ -303,7 +309,7 @@ func (g *ReverseGateway) displacedDevicesLocked(
 	bindings []domainedge.Binding,
 	handle *deviceHandle,
 ) (displaced []any, err error) {
-	if handle.device.gone.Load() {
+	if handle.device.gone.Load() || handle.device.disconnected.Load() {
 		return nil, errDeviceStopped
 	}
 	for _, binding := range bindings {
