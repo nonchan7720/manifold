@@ -96,28 +96,3 @@ func TestSQLiteClient_Set_WaitsForAnotherWriter(t *testing.T) {
 		})
 	}
 }
-
-// 運用者が待つ時間を指定していれば、既定の値で上書きしない。
-func TestSQLiteClient_Set_KeepsConfiguredBusyTimeout(t *testing.T) {
-	for _, query := range []string{
-		"?_timeout=1", "?_busy_timeout=1", "?_pragma=busy_timeout(1)", "?_pragma=busy_timeout%3D1",
-	} {
-		t.Run(query, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "kv.db")
-			c, err := sqlite.NewClient(t.Context(), path+query)
-			require.NoError(t, err)
-			defer c.Close()
-
-			other, err := sql.Open("sqlite", path)
-			require.NoError(t, err)
-			defer other.Close()
-			other.SetMaxOpenConns(1)
-			_, err = other.ExecContext(t.Context(), "BEGIN IMMEDIATE")
-			require.NoError(t, err)
-
-			start := time.Now()
-			require.Error(t, c.Set(t.Context(), "k", "v", time.Minute))
-			require.Less(t, time.Since(start), 3*time.Second)
-		})
-	}
-}

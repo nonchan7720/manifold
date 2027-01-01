@@ -126,7 +126,7 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 | A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
 | The device was switched to another one during the call | The device has been switched. Fetch the tool list again |
 
-When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
+When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device, or the device disconnects after being revoked while the gateway cannot read the store, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
 
 Calling a tool that `packs` does not allow is an "unknown tool" error instead, connected or not.
 

@@ -266,8 +266,8 @@ func (h *EdgeWSHandler) authenticate(
 // ensureRecorded は、つないできたデバイスを記録する。device.up を送らなくても、つないでいるだけで
 // token は有効なままなので、ここで記録する。
 //
-// 記録の無いデバイスは運用者が失効させられないので、エラーを返して受け付けない。前の記録があれば
-// 失効させられるので、更新に失敗しても受け付ける。
+// 記録の無いデバイスは運用者が失効させられないので、エラーを返して受け付けない。前の記録があり、
+// この接続のどの利用者の一覧にも載っていれば、更新に失敗しても受け付ける。
 func (h *EdgeWSHandler) ensureRecorded(
 	ctx context.Context, session *edgeConnSession, token string,
 ) error {
@@ -277,7 +277,7 @@ func (h *EdgeWSHandler) ensureRecorded(
 	}
 	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
 	defer cancel()
-	recorded, err := h.pairing.DeviceRecorded(ctx, token)
+	recorded, err := h.pairing.DeviceRecorded(ctx, token, session.bindings.Device)
 	if err != nil || !recorded {
 		return errors.Join(fmt.Errorf("record the device: %w", recordErr), err)
 	}

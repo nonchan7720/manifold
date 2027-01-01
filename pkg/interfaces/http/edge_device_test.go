@@ -1168,7 +1168,8 @@ func TestEdgeDevice_RevokedByOperator_CannotReconnect(t *testing.T) {
 // 記録の無いデバイスは、運用者が失効させられないのでつながせない。前の記録があれば、更新に失敗しても
 // つなげる。
 func TestEdgeDevice_RecordFails_IsRefusedUnlessRecordedBefore(t *testing.T) {
-	for _, keyPrefix := range []string{"edge:device:", "sha256/edge:identity_devices:"} {
+	const listPrefix = "sha256/edge:identity_devices:"
+	for _, keyPrefix := range []string{"edge:device:", listPrefix} {
 		t.Run(keyPrefix, func(t *testing.T) {
 			f := newDeviceFixture(t)
 			token := issueDeviceToken(t, f.pairing)
@@ -1191,6 +1192,17 @@ func TestEdgeDevice_RecordFails_IsRefusedUnlessRecordedBefore(t *testing.T) {
 
 			_, err := connect()
 			require.Equal(t, websocket.StatusTryAgainLater, websocket.CloseStatus(err))
+
+			// ほかの利用者の一覧にだけ載っていても、この接続の利用者からは見つけられない。一覧に書ければ、
+			// 前の記録と合わせて失効させられる。
+			require.NoError(t, f.pairing.RecordDevice(t.Context(), token,
+				[]domainedge.IdentityKey{"oauth:other"}, "android", "SC-54G"))
+			_, err = connect()
+			if keyPrefix == listPrefix {
+				require.Equal(t, websocket.StatusTryAgainLater, websocket.CloseStatus(err))
+			} else {
+				require.NoError(t, err)
+			}
 
 			require.NoError(t, f.pairing.RecordDevice(t.Context(), token,
 				[]domainedge.IdentityKey{domainedge.StaticIdentityKey}, "android", "SC-54G"))

@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,8 +78,8 @@ type Device struct {
 // platform と model は、分からなければ空にする。前の記録にあれば、それを残す（別のレプリカの記録と
 // 重なると消えることがある。次にデバイスが申告したときに戻る）。
 //
-// 一覧を先に書く。途中で失敗しても、DeviceRecorded が true なら、少なくとも 1 人の利用者の一覧に
-// 載せたことがあり、deviceId で失効させられる。
+// 書けなくても、前の記録があれば期限は延ばす。token の期限は延ばせるのに記録を書けない間（Redis の
+// メモリ不足など）に、記録だけが消えないようにする。
 func (s *PairingService) RecordDevice(
 	ctx context.Context,
 	token string,
@@ -89,16 +90,28 @@ func (s *PairingService) RecordDevice(
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	id := DeviceID(token)
+	defer func() {
+		if rErr == nil {
+			return
+		}
+		_ = s.store.Expire(ctx, deviceKey(id), deviceRecordSlidingTTL)
+		for _, identityKey := range identityKeys {
+			_ = s.store.Expire(ctx, identityDevicesKey(identityKey), deviceRecordSlidingTTL)
+		}
+	}()
 	for _, identityKey := range identityKeys {
 		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
 			return err
 		}
 	}
 	defer s.deviceLocks.lock(deviceKey(id))()
-	if platform == "" && model == "" {
+	if platform == "" || model == "" {
 		// 読めなくても、記録そのものは作る。機種などは表示だけに使う。
 		previous, _ := s.getDevice(ctx, id)
-		platform, model = previous.Platform, previous.Model
+		if platform == "" || platform == previous.Platform {
+			model = cmp.Or(model, previous.Model)
+		}
+		platform = cmp.Or(platform, previous.Platform)
 	}
 	raw, err := json.Marshal(deviceData{
 		TokenHash: strings.TrimPrefix(
@@ -117,16 +130,31 @@ func (s *PairingService) RecordDevice(
 	return nil
 }
 
-// DeviceRecorded は、token のデバイスの記録があり、運用者が失効させられるかを返す。
-func (s *PairingService) DeviceRecorded(ctx context.Context, token string) (_ bool, rErr error) {
+// DeviceRecorded は、token のデバイスの記録があり、identityKeys のどの利用者の一覧にも載っているかを
+// 返す。true なら、運用者がどの利用者からでもデバイスを見つけて失効させられる。
+func (s *PairingService) DeviceRecorded(
+	ctx context.Context,
+	token string,
+	identityKeys []domainedge.IdentityKey,
+) (_ bool, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/DeviceRecorded")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	_, err := s.getDevice(ctx, DeviceID(token))
+	id := DeviceID(token)
+	_, err := s.getDevice(ctx, id)
 	if errors.Is(err, ErrUnknownDevice) {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	for _, identityKey := range identityKeys {
+		ids, err := s.identityDevices(ctx, identityKey)
+		if err != nil || !slices.Contains(ids, id) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // addIdentityDevice は identityKey の一覧の末尾に id を置く。並びは最後に見た順なので、上限を

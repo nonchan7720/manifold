@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,24 @@ func TestPairingService_Devices_RevokedWhileListing(t *testing.T) {
 	}
 }
 
+// 申告の無い項目だけを、前の記録から引き継ぐ。
+func TestPairingService_RecordDevice_KeepsPreviousLabelsPerField(t *testing.T) {
+	s := newTestPairingService(t)
+	for _, tt := range []struct{ platform, model, wantPlatform, wantModel string }{
+		{"android", "SC-54G", "android", "SC-54G"},
+		{"android", "", "android", "SC-54G"},
+		{"", "SC-55G", "android", "SC-55G"},
+		{"", "", "android", "SC-55G"},
+		{"ios", "", "ios", ""}, // 別の端末の機種と組み合わせない
+	} {
+		require.NoError(t, s.RecordDevice(t.Context(), "token", nil, tt.platform, tt.model))
+		data, err := s.getDevice(t.Context(), DeviceID("token"))
+		require.NoError(t, err)
+		require.Equal(t, tt.wantPlatform, data.Platform)
+		require.Equal(t, tt.wantModel, data.Model)
+	}
+}
+
 // 前の機種を引き継ぐ間に、同じデバイスの別の接続が機種を記録しても、消さない。
 func TestPairingService_RecordDevice_ConcurrentRecordKeepsModel(t *testing.T) {
 	s := newTestPairingService(t)
@@ -203,7 +222,70 @@ func TestPairingService_RecordDevice_ConcurrentRecordKeepsModel(t *testing.T) {
 	require.Equal(t, "SC-54G", data.Model)
 }
 
-// 記録は、一覧に載せてから残す。逆だと、一覧に載らないまま受け付けられるデバイスができる。
+// あとから足した利用者の一覧に載っていなければ、記録済みとは扱わない。
+func TestPairingService_DeviceRecorded_RequiresEveryUser(t *testing.T) {
+	s := newTestPairingService(t)
+	alice, bob := domainedge.IdentityKey("oauth:alice"), domainedge.IdentityKey("apikey:bob")
+	keys := []domainedge.IdentityKey{alice}
+	require.NoError(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
+
+	for _, tt := range []struct {
+		token string
+		keys  []domainedge.IdentityKey
+		want  bool
+	}{
+		{"token", []domainedge.IdentityKey{alice}, true},
+		{"token", []domainedge.IdentityKey{alice, bob}, false},
+		{"other", []domainedge.IdentityKey{alice}, false},
+	} {
+		got, err := s.DeviceRecorded(t.Context(), tt.token, tt.keys)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, got, tt)
+	}
+}
+
+type failingSetStore struct {
+	store.Client
+	keyPrefix string
+	extended  map[string]time.Duration
+}
+
+func (s *failingSetStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if strings.HasPrefix(key, s.keyPrefix) {
+		return errors.New("OOM")
+	}
+	return s.Client.Set(ctx, key, value, ttl)
+}
+
+func (s *failingSetStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	s.extended[key] = ttl
+	return s.Client.Expire(ctx, key, ttl)
+}
+
+// 書き込みだけが失敗している間も token の期限は延びるので、記録の期限も延ばす。
+func TestPairingService_RecordDevice_WriteFails_ExtendsPreviousRecord(t *testing.T) {
+	keys := []domainedge.IdentityKey{"oauth:alice", "apikey:alice"}
+	for _, keyPrefix := range []string{
+		deviceKeyPrefix, identityDevicesKey(keys[0]), identityDevicesKey(keys[1]),
+	} {
+		t.Run(keyPrefix, func(t *testing.T) {
+			s := newTestPairingService(t)
+			require.NoError(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
+			failing := &failingSetStore{
+				Client: s.store, keyPrefix: keyPrefix, extended: map[string]time.Duration{},
+			}
+			s.store = failing
+			require.Error(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
+			for _, key := range []string{
+				deviceKey(DeviceID("token")), identityDevicesKey(keys[0]), identityDevicesKey(keys[1]),
+			} {
+				require.Greater(t, failing.extended[key], edgeTokenSlidingTTL, key)
+			}
+		})
+	}
+}
+
+// 記録は、一覧に載せてから残す。
 func TestPairingService_RecordDevice_ListFails_LeavesNoRecord(t *testing.T) {
 	s := newTestPairingService(t)
 	token := pairDevice(t, s, "oauth:alice")
@@ -213,7 +295,7 @@ func TestPairingService_RecordDevice_ListFails_LeavesNoRecord(t *testing.T) {
 	}
 	keys := []domainedge.IdentityKey{"oauth:alice"}
 	require.Error(t, s.RecordDevice(t.Context(), token, keys, "", ""))
-	recorded, err := s.DeviceRecorded(t.Context(), token)
+	recorded, err := s.DeviceRecorded(t.Context(), token, nil)
 	require.NoError(t, err)
 	require.False(t, recorded)
 }
@@ -249,18 +331,24 @@ func TestPairingService_RecordDevice_ConcurrentDevicesAreAllListed(t *testing.T)
 // 1 人の利用者の一覧の更新が止まっていても、別の利用者のデバイスは記録できる。
 func TestPairingService_RecordDevice_DoesNotWaitForAnotherUser(t *testing.T) {
 	s := newTestPairingService(t)
-	defer s.deviceLocks.lock(identityDevicesKey("oauth:alice"))()
 	done := make(chan error, 1)
-	go func() {
-		done <- s.RecordDevice(context.Background(), "token",
-			[]domainedge.IdentityKey{"oauth:bob"}, "", "")
-	}()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("waited for another user's list")
+	s.store = &interruptedStore{
+		Client: s.store, key: identityDevicesKey("oauth:alice"), interrupt: func() {
+			go func() {
+				done <- s.RecordDevice(context.Background(), "bob's token",
+					[]domainedge.IdentityKey{"oauth:bob"}, "", "")
+			}()
+			select {
+			case err := <-done:
+				done <- err
+			case <-time.After(5 * time.Second):
+				t.Error("waited for another user's list")
+			}
+		},
 	}
+	require.NoError(t, s.RecordDevice(t.Context(), "alice's token",
+		[]domainedge.IdentityKey{"oauth:alice"}, "", ""))
+	require.NoError(t, <-done)
 }
 
 type ttlStore struct {
