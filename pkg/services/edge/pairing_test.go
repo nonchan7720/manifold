@@ -1025,3 +1025,32 @@ func TestPairingService_Authenticate_TokenWithoutKind_IsForWebMCP(t *testing.T) 
 	require.Equal(t, []domainedge.IdentityKey{"static", "oauth:user-a"}, bindings.WebMCP)
 	require.Empty(t, bindings.Device)
 }
+
+// 1.33.x 以前のレプリカが混在していても（ロールバック後も）、デバイス用のコードと token が
+// 拡張用にならず、結び付きも失わない。旧バージョンは identityKeys 以外の項目を捨てて書き戻す。
+func TestPairingService_DeviceBinding_SurvivesOldVersion(t *testing.T) {
+	s := newTestPairingService(t)
+	user := domainedge.IdentityKey("dXNlcg:YQ")
+	code, err := s.IssueDeviceCode(t.Context(), user)
+	require.NoError(t, err)
+	raw, err := s.store.Get(t.Context(), pairingCodeKey(code))
+	require.NoError(t, err)
+	var oldCode struct {
+		IdentityKey string `json:"identityKey"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &oldCode))
+	// 旧バージョンは、コードの値と一致する利用者にだけツールを公開する。
+	require.NotEqual(t, string(user), oldCode.IdentityKey)
+
+	// 旧バージョンがコードを交換し、続けて拡張用の結び付きを加える。
+	oldToken, err := json.Marshal(map[string]any{
+		"identityKeys": []string{oldCode.IdentityKey, "static"}, "revoked": false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.store.Set(t.Context(), edgeTokenKey("tok"), oldToken, edgeTokenSlidingTTL))
+	bindings, err := s.Authenticate(t.Context(), "tok")
+	require.NoError(t, err)
+	require.Equal(t, Bindings{
+		WebMCP: []domainedge.IdentityKey{"static"}, Device: []domainedge.IdentityKey{user},
+	}, bindings)
+}

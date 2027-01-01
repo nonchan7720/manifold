@@ -446,6 +446,7 @@ func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	for key, tab := range s.channels {
 		if tab.device != nil {
 			device = tab.device
+			device.Disconnected()
 		}
 		close(tab.ch)
 		delete(s.channels, key)

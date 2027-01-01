@@ -336,7 +336,7 @@ func (g *ReverseGateway) connectApp(
 	// registry and the published catalogs untouched instead of some
 	// identityKeys bound to, or advertising the tools of, a connection the
 	// other branch is about to close.
-	servers, err := g.buildSessionServers(ctx, app.servers, bindings, connected)
+	servers, err := g.buildSessionServers(ctx, app.servers, bindings, connected, handle)
 	if err != nil {
 		connected.Close()
 		return fmt.Errorf("initialize tool server for %s: %w", label, err)
@@ -379,7 +379,7 @@ func (g *ReverseGateway) rebuildAfterListChange(
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	servers, err := g.buildSessionServers(ctx, servedBy, bindings, session)
+	servers, err := g.buildSessionServers(ctx, servedBy, bindings, session, handle)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
 			slog.String("origin", origin), slog.Any("error", err))
@@ -536,6 +536,7 @@ func (g *ReverseGateway) buildSessionServers(
 	servedBy []*config.Server,
 	bindings []domainedge.Binding,
 	session *mcp.ClientSession,
+	handle any,
 ) (map[string]*mcp.Server, error) {
 	if len(bindings) == 0 {
 		return map[string]*mcp.Server{}, nil
@@ -564,7 +565,11 @@ func (g *ReverseGateway) buildSessionServers(
 		for _, binding := range bindings {
 			srv := g.newUserServer(ctx, srvCfg.Name, binding.IdentityKey)
 			RegisterSessionTools(
-				ctx, srv, allowed, g.sessionResolver(binding), srvCfg.CallTimeoutOrDefault(),
+				ctx,
+				srv,
+				allowed,
+				g.sessionResolver(binding, handle),
+				srvCfg.CallTimeoutOrDefault(),
 			)
 			servers[userServerKey(binding.IdentityKey, serverScope(srvCfg))] = srv
 		}
@@ -615,12 +620,20 @@ func (g *ReverseGateway) newUserServer(
 // that a call after the tab disconnects reports tabNotConnectedMessage.
 //
 // デバイスの状態は、呼び出しを送る相手そのものについて確かめる。deviceGuardMiddleware が確かめた
-// あとにデバイスが入れ替わると、前のデバイスの状態で通した呼び出しが、新しいほうへ届いてしまう。
-func (g *ReverseGateway) sessionResolver(binding domainedge.Binding) SessionResolver {
+// あとにつなぎ直すと、前の接続の状態で通した呼び出しが、新しいほうへ届いてしまう。
+// publisher は、ツールの一覧を公開したハンドル。別のデバイスに入れ替わっていれば、そのデバイスに
+// 向けた操作ではないので送らない。
+func (g *ReverseGateway) sessionResolver(
+	binding domainedge.Binding,
+	publisher any,
+) SessionResolver {
 	return func(ctx context.Context, tool string) (*mcp.ClientSession, error) {
 		// バインドが無いときの handle は nil で、sessionOf も nil を返す。
 		handle, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
 		if h, ok := handle.(*deviceHandle); ok {
+			if p, ok := publisher.(*deviceHandle); ok && p.device.id != h.device.id {
+				return nil, errDeviceSwitched
+			}
 			if err := h.device.checkCallable(tool); err != nil {
 				return nil, err
 			}

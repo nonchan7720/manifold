@@ -1082,3 +1082,34 @@ func TestEdgeDevice_UnpairBeforeRegistration_IsRefused(t *testing.T) {
 	err = wsjson.Read(t.Context(), conn, &frame)
 	require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err), "got %+v", frame)
 }
+
+// device.up の処理中に接続が切れ、後始末が済んでから失効しても、あとから一覧を公開しない。
+func TestEdgeDevice_UnpairAfterDisconnectDuringUp_DoesNotPublish(t *testing.T) {
+	var armed atomic.Bool
+	building, release := make(chan struct{}), make(chan struct{})
+	// tools/list の応答を受けてから公開するまでの間で、device.up を止める。
+	f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(func(string) []mcp.Middleware {
+		if armed.CompareAndSwap(true, false) {
+			close(building)
+			<-release
+		}
+		return nil
+	}))
+	token := issueDeviceToken(t, f.pairing)
+	d := f.dialDevice(t, token, "s1")
+	armed.Store(true)
+	d.up(`[]`, `null`)
+	<-building
+	require.NoError(t, d.conn.CloseNow())
+	require.Eventually(t, func() bool {
+		return len(f.handler.conns.all(d.ready.DeviceID)) == 0
+	}, 5*time.Second, 5*time.Millisecond)
+	require.NoError(t, f.pairing.Revoke(t.Context(), token))
+	f.handler.DisconnectRevoked(t.Context(), d.ready.DeviceID)
+	close(release)
+
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); {
+		require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -128,11 +128,14 @@ func TestTruncateDeviceLabel(t *testing.T) {
 // 状態を確かめたあとにデバイスが入れ替わったら、呼び出しを送る新しいデバイスの状態で判定し直す。
 func TestDeviceCall_ReplacedAfterCheck_ChecksNewDevice(t *testing.T) {
 	for name, tt := range map[string]struct {
-		newState string
-		want     error
+		newID, newState string
+		want            error
 	}{
-		"new device is in the background": {`{"foreground":false}`, errDeviceNotForeground},
-		"new device is callable":          {`{"foreground":true}`, nil},
+		"new connection is in the background": {
+			"phone-1", `{"foreground":false}`, errDeviceNotForeground,
+		},
+		"new connection is callable": {"phone-1", `{"foreground":true}`, nil},
+		"another device took over":   {"phone-2", `{"foreground":true}`, errDeviceSwitched},
 	} {
 		t.Run(name, func(t *testing.T) {
 			phone := &config.Server{
@@ -146,30 +149,30 @@ func TestDeviceCall_ReplacedAfterCheck_ChecksNewDevice(t *testing.T) {
 			binding := domainedge.Binding{
 				IdentityKey: domainedge.StaticIdentityKey, Origin: domainedge.DeviceOrigin,
 			}
-			connect := func(connID, state string) *mcp.ClientSession {
+			connect := func(deviceID, connID, state string) *deviceHandle {
 				device, err := NewEdgeDevice(t.Context(), EdgeEnvelope{
-					DeviceID: connID, AppSession: "s", State: json.RawMessage(state),
+					DeviceID: deviceID, AppSession: "s", State: json.RawMessage(state),
 					Packs: json.RawMessage(
 						`[{"name":"browser","enabled":true,"requires":["foreground"]}]`,
 					),
 				}, connID, nil)
 				require.NoError(t, err)
-				session := &mcp.ClientSession{}
+				handle := &deviceHandle{session: &mcp.ClientSession{}, device: device}
 				binding.ConnID, binding.AppSession = connID, "s"
-				registry.Bind(t.Context(), binding, &deviceHandle{session: session, device: device})
-				return session
+				registry.Bind(t.Context(), binding, handle)
+				return handle
 			}
-			connect("old", `{"foreground":true}`)
+			publisher := connect("phone-1", "old", `{"foreground":true}`)
 
 			reached := false
 			call := g.deviceGuardMiddleware(phone, binding.IdentityKey)(
 				func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
 					reached = true
-					replacement := connect("new", tt.newState)
-					session, err := g.sessionResolver(binding)(ctx, "browser_navigate")
+					replacement := connect(tt.newID, "new", tt.newState)
+					session, err := g.sessionResolver(binding, publisher)(ctx, "browser_navigate")
 					require.ErrorIs(t, err, tt.want)
 					if tt.want == nil {
-						require.Same(t, replacement, session)
+						require.Same(t, replacement.session, session)
 					}
 					return &mcp.CallToolResult{}, nil
 				})

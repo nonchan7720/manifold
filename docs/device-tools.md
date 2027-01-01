@@ -84,6 +84,7 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 | Not paired, or not connected | The device is not connected. Open the app and pair it |
 | A pack that needs the foreground was called in the background | The app is not in the foreground. Open it |
 | A pack that needs the screen on was called while it is off | The device's screen is off. Turn it on |
+| The device was switched to another one during the call | The device has been switched. Fetch the tool list again |
 
 When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left. If an operator revokes a disconnected device by deleting its store key, the gateway cannot notice, so the tools stay in the list until another device connects or the gateway restarts (calls do not reach the device).
 
