@@ -1006,3 +1006,46 @@ func TestEdgeDevice_RevokedByOperator_DisconnectsOnRecheck(t *testing.T) {
 	require.Equal(t, closeStatusUnauthorized, <-d.closed)
 	f.eventuallyTools(t, "phone", "create_pairing_code")
 }
+
+// キルスイッチのあとに、前の接続に残っていた最初の device.up が届いても、ツールを公開しない。
+func TestEdgeDevice_LateUpOnEarlierConnectionAfterDown_IsRefused(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueEdgeToken(t, f.pairing)
+	earlier := f.dialDevice(t, token, "s1")
+	newer := f.dialDevice(t, token, "s2")
+	newer.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
+	newer.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+	require.Contains(t, <-newer.errors, "unknown frame type")
+
+	earlier.up(`[]`, `null`)
+	earlier.requireReplaced()
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+
+	// キルスイッチを戻したあとの接続は受け付ける。
+	later := f.dialDevice(t, token, "s3")
+	later.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+}
+
+// 接続が閉じかけているときに失効し、ストアの障害で失効を確かめられなくても、一覧は残らない。
+func TestEdgeDevice_UnpairWhileClosing_StoreDown_ClearsCatalog(t *testing.T) {
+	f := newDeviceFixture(t)
+	sessions := make(chan *edgeConnSession, 1)
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{
+		"1": {domainedge.StaticIdentityKey},
+	}, func(session *edgeConnSession) {
+		session.reauthenticate = func(context.Context) error { return errors.New("store down") }
+		session.conns = &f.handler.conns
+		session.conns.add(session)
+		sessions <- session
+	})
+	d := f.dialDevice(t, "1", "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	// run が後始末を始めてチャネルを閉じ、まだバインドを外していないところで失効する。
+	(<-sessions).closeAllChannels()
+	f.handler.DisconnectRevoked(t.Context(), d.ready.DeviceID)
+	f.eventuallyTools(t, "phone", "create_pairing_code")
+}

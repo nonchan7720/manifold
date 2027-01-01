@@ -62,6 +62,7 @@ Anyone who can call `/mcp/{name}` as a user can call the tools of that user's de
 
 - **Use `pairing.type: remote` (the default).** `static` does not authenticate callers: anyone who can reach the gateway can operate the paired device, or replace it with their own. Use it only where nobody but trusted clients can reach the gateway, such as with an app on the same machine. Combining `static` with `provider: device` logs a warning at startup.
 - **Set `packs` to only the packs you need.** When omitted, every tool the app has enabled is exposed.
+- **The edge token of a paired browser extension can also connect as a device.** Edge tokens are not separated by `provider`. Once you add a `provider: device` server, anyone holding the token of an extension paired under the same `identity` can publish tools to that server too.
 
 ## Pairing
 
@@ -120,7 +121,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | `auth` | app → Manifold | The first frame, within 5 seconds. `token` is the edge token |
 | `ready` | Manifold → app | Authenticated. `heartbeatSec`, `deviceId`, `servers` (`name` and `packs`; no `packs` means every pack is allowed). `origins` is for the extension; ignore it |
 | `device.up` | app → Manifold | Starts the device session (below) |
-| `device.down` | app → Manifold | Ends the device session. `appSession`. Also stops an earlier connection of the same edge token that is still open |
+| `device.down` | app → Manifold | Ends the device session. `appSession`. Also stops an earlier connection of the same edge token that is still open, and refuses a `device.up` that arrives on it later (both are closed with `4409`) |
 | `device.state` | app → Manifold | A state change. `appSession`, `state`; only the changed fields are needed |
 | `mcp` | both | `appSession`, `payload` (unmodified MCP JSON-RPC) |
 | `ping` / `pong` | both | The app sends `ping` every `heartbeatSec`. Manifold closes the connection after 40 seconds without any frame |

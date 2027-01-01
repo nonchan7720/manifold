@@ -62,6 +62,8 @@ const (
 	edgeDeviceSerialKey = "device"
 	// edgeProtocolVersion は、送るフレームの v。
 	edgeProtocolVersion = 1
+	// deviceStoppedReason は、あとから張った接続の device.down で閉じるときの理由。
+	deviceStoppedReason = "device.down was sent on a newer connection"
 )
 
 // EdgeWSHandler serves GET /edge/ws: the browser extension's outbound
@@ -133,6 +135,7 @@ func NewEdgeWSHandler(
 // ツールの一覧を消す。token を失効させたあとに呼ぶこと。
 func (h *EdgeWSHandler) DisconnectRevoked(ctx context.Context, deviceID string) {
 	for _, session := range h.conns.all(deviceID) {
+		session.markRevoked()
 		session.stop(ctx, closeStatusUnauthorized, "edge token revoked")
 	}
 	// 接続が無くても、前の接続が残した一覧がありうる。
@@ -293,6 +296,11 @@ type edgeConnSession struct {
 	closing []*edgeTabChannel
 	// closed は closeAllChannels のあと true。以後の app.up / device.up は受け付けない。
 	closed bool
+	// deviceStopped は、同じデバイスのあとから張った接続で device.down を受けたあと true。以後の
+	// device.up は受け付けない。
+	deviceStopped bool
+	// tokenRevoked は、この接続の edge token が失効したと分かっていれば true。
+	tokenRevoked bool
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -427,6 +435,14 @@ func (s *edgeConnSession) run(ctx context.Context) {
 // 必ずバインドを外したあとに呼ぶ。先に確かめると、確認とバインドの解除の間に失効したとき、
 // /edge/unpair の側（ForgetDevice）もつながっているとみなして残してしまう。
 func (s *edgeConnSession) forgetIfRevoked(ctx context.Context, device *mcpsrv.EdgeDevice) {
+	s.mu.Lock()
+	revoked := s.tokenRevoked
+	s.mu.Unlock()
+	if revoked {
+		// 失効を知らされているので、ストアに確かめない。障害で確かめられないと、一覧が残る。
+		s.gateway.ForgetDevice(ctx, s.deviceID, device)
+		return
+	}
 	if s.reauthenticate == nil || (device == nil && !s.gateway.HasDeviceCatalog(s.deviceID)) {
 		return
 	}
@@ -457,16 +473,27 @@ func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	return device
 }
 
+// markRevoked は、この接続の edge token が失効したことを記録する。接続がすでに閉じかけていて stop が
+// 何もしなくても、run が後始末で一覧を消せるようにする。
+func (s *edgeConnSession) markRevoked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokenRevoked = true
+}
+
 // stopDevice は、同じデバイスのあとから張った接続で device.down を受けたときに呼ぶ。この接続でデバイス
-// セッションが動いて（準備中を含む）いれば、止めて接続を閉じる。
+// セッションが動いて（準備中を含む）いれば、止めて接続を閉じる。動いていなければ、遅れて届く
+// device.up を断る（startUp）。切れかけた回線に残っていたものを受け付けると、キルスイッチのあとに
+// ツールがまた公開される。
 func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	s.mu.Lock()
+	s.deviceStopped = true
 	running := s.hasDeviceLocked()
 	s.mu.Unlock()
 	if !running {
-		return // これから device.up を送る接続かもしれないので、閉じない
+		return // ブラウザのタブをつないでいる接続かもしれないので、device.up が届くまでは閉じない
 	}
-	s.stop(ctx, closeStatusReplaced, "device.down was sent on a newer connection")
+	s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
 }
 
 // stop は、この接続での呼び出しをすぐに止め、code で接続を閉じる。別のゴルーチンから呼んでよい。
@@ -608,6 +635,11 @@ func (s *edgeConnSession) startUp(
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		return
+	}
+	if device != nil && s.deviceStopped {
+		s.mu.Unlock()
+		s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
 		return
 	}
 	// A second app.up for the same (origin, appSession) replaces the
