@@ -2,7 +2,7 @@
 
 [← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
 
-Every `tools/call` and `resources/read` writes one JSON line, separate from the application log.
+Every `tools/call` and `resources/read` writes one JSON line, separate from the application log. If the write fails, for example because the disk is full, the result of the call does not change, but the record can be lost (a partial line can remain) and the application log gets the error `failed to write an audit record`. If stdout cannot be written for the same reason, this error does not appear there either. If both logs go to the same place, as with `output: stdout`, a line of either log can be joined to a partial line of the other, and the joined line cannot be read as JSON. No error is logged when this happens to an audit record. With `output: stdout` or `stderr`, if the process reading the output has exited, Manifold also exits when it writes a record (except on Windows).
 
 ```yaml
 audit:

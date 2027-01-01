@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -326,6 +330,184 @@ func TestAuditMiddleware_RecordsResourceReads(t *testing.T) {
 	require.Equal(t, AuditOutcomeSuccess, lines[0]["outcome"])
 	require.Equal(t, AuditOutcomeError, lines[1]["outcome"])
 	require.NotContains(t, buf.String(), "SECRET")
+}
+
+type failingAuditWriter struct{}
+
+func (failingAuditWriter) Write([]byte) (int, error) {
+	return 0, errors.New("no space left on device")
+}
+
+// 監査ログに書けなくても、呼び出しの結果は変えず、アプリケーションログで知らせる。
+func TestAuditMiddleware_FailedWrite_IsLogged(t *testing.T) {
+	const uri = "https://files.example.com/a?token=SECRET"
+	var appLog bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&appLog, nil)))
+
+	handler := newAuditMiddleware("petstore", "pets",
+		newAuditLoggerTo(failingAuditWriter{}, config.AuthzHeaders{}, true),
+	)(func(_ context.Context, method string, _ mcp.Request) (mcp.Result, error) {
+		if method == authzMethodResourcesRead {
+			return nil, errors.New("backend down")
+		}
+		return &mcp.CallToolResult{}, nil
+	})
+	res, err := handler(t.Context(), authzMethodToolsCall, &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{
+			Name: "getpet", Arguments: json.RawMessage(`{"note":"SECRET"}`),
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	_, err = handler(t.Context(), authzMethodResourcesRead, &mcp.ReadResourceRequest{
+		Params: &mcp.ReadResourceParams{URI: uri},
+	})
+	require.EqualError(t, err, "backend down")
+
+	lines := decodeAuditLines(t, &appLog)
+	require.Len(t, lines, 2)
+	for i, event := range []string{"tool_call", "resource_read"} {
+		require.Equal(t, "ERROR", lines[i]["level"])
+		require.Equal(t, "failed to write an audit record", lines[i]["msg"])
+		require.Equal(t, event, lines[i]["event"])
+		require.Equal(t, "petstore", lines[i]["server"])
+		require.Equal(t, "no space left on device", lines[i]["error"])
+	}
+	require.NotContains(t, appLog.String(), "SECRET")
+}
+
+// fillingWriter は、残りの容量だけ書いて失敗する。
+type fillingWriter struct {
+	bytes.Buffer
+	free int
+}
+
+func (w *fillingWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.free)
+	w.free -= n
+	w.Buffer.Write(p[:n])
+	if n < len(p) {
+		return n, errors.New("no space left on device")
+	}
+	return n, nil
+}
+
+// interruptedWriter は、最初の書き込みだけ written バイトで失敗する。
+type interruptedWriter struct {
+	bytes.Buffer
+	written int
+	failed  bool
+}
+
+func (w *interruptedWriter) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		n, _ := w.Buffer.Write(p[:w.written])
+		return n, errors.New("interrupted")
+	}
+	return w.Buffer.Write(p)
+}
+
+// 監査ログとアプリケーションログが同じ stdout でも、失敗を知らせる行は切れた行につながらない。
+func TestAuditMiddleware_PartialWrite_DoesNotCorruptErrorLog(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, written := range []int{0, 10} {
+		stdout := &interruptedWriter{written: written}
+		slog.SetDefault(slog.New(slog.NewJSONHandler(stdout, nil)))
+
+		handler := newAuditMiddleware("petstore", "pets",
+			newAuditLoggerTo(&auditLineWriter{w: stdout}, config.AuthzHeaders{}, false),
+		)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+		for range 2 {
+			_, err := handler(t.Context(), authzMethodToolsCall, &mcp.CallToolRequest{
+				Params: &mcp.CallToolParamsRaw{Name: "getpet"},
+			})
+			require.NoError(t, err)
+		}
+
+		got := stdout.String()
+		require.NotContains(t, "\n"+got, "\n\n", "written %d", written)
+		if written > 0 {
+			_, got, _ = strings.Cut(got, "\n")
+		}
+		lines := decodeAuditLines(t, bytes.NewBufferString(got))
+		require.Len(t, lines, 2)
+		require.Equal(t, "failed to write an audit record", lines[0]["msg"])
+		require.Equal(t, "audit", lines[1]["msg"])
+	}
+}
+
+// 途中まで書いて失敗しても、そのあとの記録は 1 行ずつ読める。
+func TestAuditLogger_PartialWrite_DoesNotCorruptNextRecord(t *testing.T) {
+	// 途中で切れる、何も書けない、改行だけ書ける、の順に失敗させる。
+	for _, free := range [][]int{{10}, {10, 0}, {10, 1}, {10, 5}, {0}} {
+		w := &fillingWriter{}
+		l := newAuditLoggerTo(&auditLineWriter{w: w}, config.AuthzHeaders{}, false)
+		for _, n := range free {
+			w.free = n
+			require.Error(t, l.write(t.Context(), []slog.Attr{slog.String("tool", "lost")}))
+		}
+		w.free = 1 << 20
+		for range 2 {
+			require.NoError(t, l.write(t.Context(), []slog.Attr{slog.String("tool", "kept")}))
+		}
+		kept := 0
+		for line := range strings.Lines(w.String()) {
+			require.NotEqual(t, "\n", line, "free %v", free)
+			if json.Valid([]byte(line)) {
+				kept++
+			}
+		}
+		require.Equal(t, 2, kept, "free %v: %s", free, w.String())
+	}
+}
+
+// 途中で切れた行を残して再起動しても、そのあとの記録は 1 行ずつ読める。stdout と stderr をファイルへ
+// 追記しているときも同じ。
+func TestNewAuditLogger_AppendsAfterPartialLine(t *testing.T) {
+	for name, tc := range map[string]struct{ existing, want string }{
+		"partial line":  {`{"time":"2`, `{"time":"2` + "\n"},
+		"complete line": {"{}\n", "{}\n"},
+		"empty file":    {"", ""},
+	} {
+		for output, stream := range map[string]**os.File{
+			"file":                   nil,
+			config.AuditOutputStdout: &os.Stdout,
+			config.AuditOutputStderr: &os.Stderr,
+		} {
+			t.Run(name+"/"+output, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "audit.jsonl")
+				require.NoError(t, os.WriteFile(path, []byte(tc.existing), 0o600))
+				if stream == nil {
+					output = path
+				} else {
+					f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+					require.NoError(t, err)
+					previous := *stream
+					*stream = f
+					t.Cleanup(func() { *stream = previous; _ = f.Close() })
+				}
+				l, err := NewAuditLogger(config.AuditConfig{Output: output}, config.AuthzHeaders{})
+				require.NoError(t, err)
+				// stdout には、最初の監査記録より前にアプリケーションログも書かれる。
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, string(got))
+				require.NoError(t, l.write(t.Context(), nil))
+				require.NoError(t, l.Close())
+				got, err = os.ReadFile(path)
+				require.NoError(t, err)
+				record, ok := strings.CutPrefix(string(got), tc.want)
+				require.True(t, ok, "%s", got)
+				require.True(t, json.Valid([]byte(record)), "%s", got)
+			})
+		}
+	}
 }
 
 func TestAuditMiddleware_RecordsDenial(t *testing.T) {

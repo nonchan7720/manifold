@@ -44,20 +44,20 @@ type AuditLogger struct {
 // caller's user ID and groups (authz.headers, whether or not authz is on).
 func NewAuditLogger(cfg config.AuditConfig, headers config.AuthzHeaders) (*AuditLogger, error) {
 	var (
-		w      io.Writer
+		out    *os.File
 		closer io.Closer
 	)
 	switch output := cfg.OutputOrDefault(); output {
 	case config.AuditOutputStdout:
-		w = os.Stdout
+		out = os.Stdout
 	case config.AuditOutputStderr:
-		w = os.Stderr
+		out = os.Stderr
 	default:
 		f, err := os.OpenFile(output, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint: gosec
 		if err != nil {
 			return nil, fmt.Errorf("open audit output %q: %w", output, err)
 		}
-		w, closer = f, f
+		out, closer = f, f
 	}
 	redactor, err := newAuditRedactor(cfg.Redact)
 	if err != nil {
@@ -65,6 +65,13 @@ func NewAuditLogger(cfg config.AuditConfig, headers config.AuthzHeaders) (*Audit
 			_ = closer.Close()
 		}
 		return nil, err
+	}
+	// stdout と stderr も、ファイルへ追記されていることがある。
+	w := &auditLineWriter{w: out}
+	if endsMidLine(out) {
+		// 最初の記録を待たない。stdout には、その前にアプリケーションログが書かれる。
+		_, err := io.WriteString(out, "\n")
+		w.torn = err != nil
 	}
 	l := newAuditLoggerTo(w, headers, cfg.IncludeArguments)
 	l.redactor = redactor
@@ -86,6 +93,51 @@ func newAuditLoggerTo(
 		redactor:         redactor,
 		now:              time.Now,
 	}
+}
+
+// auditLineWriter は、途中まで書いて失敗した行のあとに、次の記録を続けて書かないようにする。
+// 続けると、書き込みに成功した記録まで JSON として読めなくなる。同時には呼ばれない（slog の
+// Handler が 1 行ずつ書く）。
+type auditLineWriter struct {
+	w io.Writer
+	// torn は、最後に書いた行が途中で終わっていることを表す。
+	torn bool
+}
+
+func (w *auditLineWriter) Write(p []byte) (int, error) {
+	line := p
+	if w.torn {
+		line = append([]byte{'\n'}, p...)
+	}
+	n, err := w.w.Write(line)
+	if n > 0 {
+		w.torn = line[n-1] != '\n'
+	}
+	if err != nil && w.torn {
+		// 次の記録を待たない。stdout には、この失敗を知らせるアプリケーションログが続く。
+		if m, _ := w.w.Write([]byte{'\n'}); m == 1 {
+			w.torn = false
+		}
+	}
+	return max(0, n-(len(line)-len(p))), err
+}
+
+// endsMidLine は、追記する通常のファイルが改行で終わっていないかを返す。読めなければ false。
+func endsMidLine(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	// 書き込みだけを許したファイルでも起動できるよう、f は読み取り用には開いていない。stdout と
+	// stderr の Name は /dev/stdout などで、Linux では、開くと今の出力先のファイルになる。
+	r, err := os.Open(f.Name())
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	last := make([]byte, 1)
+	_, err = r.ReadAt(last, info.Size()-1)
+	return err == nil && last[0] != '\n'
 }
 
 // Close closes the output file, if Output named one.
@@ -195,7 +247,19 @@ func (l *AuditLogger) record(
 		attrs = append(attrs, slog.Any("arguments", l.redactor.redactArguments(target.arguments)))
 	}
 	// 呼び出し元がキャンセルしても監査記録は残す。
-	l.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", attrs...)
+	if err := l.write(context.WithoutCancel(ctx), attrs); err != nil {
+		// 呼び出しは終わっているので、結果はそのまま返し、記録が欠けたことだけを知らせる。
+		slog.ErrorContext(ctx, "failed to write an audit record",
+			slog.String("event", target.event), slog.String("server", server),
+			slog.Any("error", err))
+	}
+}
+
+// write は 1 行書く。Logger のメソッドは書き込みのエラーを捨てるので、Handler を直接呼ぶ。
+func (l *AuditLogger) write(ctx context.Context, attrs []slog.Attr) error {
+	record := slog.NewRecord(time.Now(), slog.LevelInfo, "audit", 0)
+	record.AddAttrs(attrs...)
+	return l.logger.Handler().Handle(ctx, record)
 }
 
 // newAuditMiddleware returns the middleware recording every tools/call and resources/read on
