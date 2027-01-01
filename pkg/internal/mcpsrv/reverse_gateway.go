@@ -67,8 +67,8 @@ type ReverseGateway struct {
 	// an unauthenticated caller could grow it without bound.
 	userServers map[string]*mcp.Server
 
-	// catalogDevices は、provider: device の一覧を最後に公開したデバイスの deviceId。
-	catalogDevices map[domainedge.IdentityKey]string
+	// catalogDevices は、provider: device の一覧を最後に公開したデバイス。
+	catalogDevices map[domainedge.IdentityKey]catalogDevice
 
 	deviceEvents     deviceEventLimiter
 	deviceEventQueue deviceEventQueue
@@ -111,7 +111,7 @@ func NewReverseGateway(
 		byOrigin:    map[string]*config.Server{},
 		userServers: map[string]*mcp.Server{},
 
-		catalogDevices: map[domainedge.IdentityKey]string{},
+		catalogDevices: map[domainedge.IdentityKey]catalogDevice{},
 	}
 	for name, srv := range servers {
 		if !srv.IsReverseBackend() {
@@ -407,7 +407,10 @@ func (g *ReverseGateway) publishAndBind(
 			return nil, err
 		}
 		for _, binding := range bindings {
-			g.catalogDevices[binding.IdentityKey] = h.device.id
+			g.catalogDevices[binding.IdentityKey] = catalogDevice{
+				id:  h.device.id,
+				seq: h.device.seq,
+			}
 		}
 	}
 	maps.Copy(g.userServers, servers)
@@ -766,7 +769,7 @@ func closeDisplacedSession(ctx context.Context, origin, connID string, handle an
 	}()
 	if h, ok := handle.(*deviceHandle); ok && h.device.connID != connID &&
 		h.device.disconnect != nil {
-		h.device.disconnect()
+		h.device.disconnect(h.device)
 	}
 	closeSessionHandle(handle)
 }

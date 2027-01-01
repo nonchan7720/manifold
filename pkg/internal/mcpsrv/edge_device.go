@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -92,6 +93,12 @@ type deviceState struct {
 	ScreenOn   *bool `json:"screenOn"`
 }
 
+// catalogDevice は、一覧を公開したデバイスの deviceId と、そのときの EdgeDevice.seq。
+type catalogDevice struct {
+	id  string
+	seq uint64
+}
+
 // EdgeDevice は、edge 接続の上で動く 1 つのデバイスセッション（device.up 1 回分）。
 type EdgeDevice struct {
 	id         string
@@ -100,7 +107,7 @@ type EdgeDevice struct {
 	// seq は device.up を受け取った順の番号。大きいほうが新しい。
 	seq        uint64
 	requires   map[string]deviceRequirement
-	disconnect func()
+	disconnect func(*EdgeDevice)
 	// gone は、もう戻らない（device.down か失効）ことを表す。準備中の device.up が後から
 	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。同じ appSession の device.up を
 	// 送り直したときは、前のものと共有する（Replaces）。
@@ -116,11 +123,12 @@ type EdgeDevice struct {
 }
 
 // NewEdgeDevice は device.up フレームからデバイスセッションを作る。disconnect は、別の接続の
-// デバイスに置き換えられたときに、この接続を切るために呼ぶ。
+// デバイスに置き換えられたときに、この接続を切るために、置き換えられたデバイスを渡して呼ぶ。遅れて呼ぶ
+// ことがあるので、そのデバイスがまだ接続で動いているかは受け取った側で確かめること。
 func NewEdgeDevice(
 	frame EdgeEnvelope,
 	connID string,
-	disconnect func(),
+	disconnect func(*EdgeDevice),
 ) (*EdgeDevice, error) {
 	d := &EdgeDevice{
 		id:           frame.DeviceID,
@@ -279,7 +287,7 @@ func (g *ReverseGateway) HandleDeviceUp(
 		},
 	})
 	if errors.Is(err, errDeviceSuperseded) && device.disconnect != nil {
-		device.disconnect()
+		device.disconnect(device)
 	}
 	if err == nil {
 		slog.InfoContext(ctx, "edge: device is up", device.info...)
@@ -337,10 +345,12 @@ func (g *ReverseGateway) HandleDeviceDown(
 	}
 	device.gone.Store(true)
 	g.ReleaseDevice(ctx, identityKeys, device)
+	g.ForgetDevice(ctx, deviceID, device)
 }
 
 // ReleaseDevice は、まだ device にバインドされている identityKey のバインドを外す。一覧は、
-// device がもう戻らないとき（gone）だけ消す。device.up が途中で終わったときの後始末にも使う。
+// device がもう戻らないとき（gone）だけ消す。device.up が途中で終わったときの後始末にも使う。そのときは
+// 止めてから時間が経っていることがあるので、あとから公開された一覧は残す。
 func (g *ReverseGateway) ReleaseDevice(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
@@ -355,7 +365,7 @@ func (g *ReverseGateway) ReleaseDevice(
 		}
 	}
 	if device.gone.Load() {
-		g.ForgetDevice(ctx, device.id, device)
+		g.ForgetStoppedDevice(ctx, device)
 	}
 	for _, handle := range handles {
 		// セッションの Close は書き込みの終わりを待つことがある。切れかけた接続では長く掛かる
@@ -373,10 +383,22 @@ func (g *ReverseGateway) ForgetDevice(ctx context.Context, deviceID string, devi
 	if device != nil {
 		device.gone.Store(true)
 	}
+	g.forgetCatalogs(ctx, catalogDevice{id: deviceID, seq: math.MaxUint64})
+}
+
+// ForgetStoppedDevice は、device.down で止めた device の後始末で一覧を消す。止めたあとに同じデバイスが
+// 公開し直したものは残す。切断だけなら残すものなので、遅れた後始末で消さない。
+func (g *ReverseGateway) ForgetStoppedDevice(ctx context.Context, device *EdgeDevice) {
+	device.gone.Store(true)
+	g.forgetCatalogs(ctx, catalogDevice{id: device.id, seq: device.seq})
+}
+
+// forgetCatalogs は、last のデバイスが last の順番までに公開した一覧を消す。つながっているものは残す。
+func (g *ReverseGateway) forgetCatalogs(ctx context.Context, last catalogDevice) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for identityKey, owner := range g.catalogDevices {
-		if owner != deviceID {
+		if owner.id != last.id || owner.seq > last.seq {
 			continue
 		}
 		if _, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
@@ -394,7 +416,7 @@ func (g *ReverseGateway) HasDeviceCatalog(deviceID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, owner := range g.catalogDevices {
-		if owner == deviceID {
+		if owner.id == deviceID {
 			return true
 		}
 	}
