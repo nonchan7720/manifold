@@ -106,8 +106,8 @@ type EdgeDevice struct {
 	// 送り直したときは、前のものと共有する（Replaces）。
 	gone *atomic.Bool
 	// disconnected は、接続が閉じたことを表す。準備中の device.up が後から一覧を公開しないように
-	// する。gone と違い、前に公開した一覧は再接続で戻るので残す。
-	disconnected atomic.Bool
+	// する。gone と違い、前に公開した一覧は再接続で戻るので残す。送り直したときの扱いは gone と同じ。
+	disconnected *atomic.Bool
 
 	mu    sync.Mutex
 	state deviceState
@@ -129,6 +129,8 @@ func NewEdgeDevice(
 		requires:   map[string]deviceRequirement{},
 		disconnect: disconnect,
 		gone:       &atomic.Bool{},
+
+		disconnected: &atomic.Bool{},
 	}
 	if len(frame.Packs) > deviceMaxPacksBytes {
 		return nil, errors.New("packs is too large")
@@ -177,8 +179,10 @@ func NewEdgeDevice(
 }
 
 // Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
-// でも、以後に d を止めれば previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
-func (d *EdgeDevice) Replaces(previous *EdgeDevice) { d.gone = previous.gone }
+// でも、以後に d を止めるか接続が閉じれば、previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
+func (d *EdgeDevice) Replaces(previous *EdgeDevice) {
+	d.gone, d.disconnected = previous.gone, previous.disconnected
+}
 
 // Disconnected は、d の接続が閉じたことを伝える。以後、処理中の device.up は一覧を公開しない。
 // 公開を許すと、切断の後始末が済んだあとに失効したデバイスの一覧が、消されずに残る。
