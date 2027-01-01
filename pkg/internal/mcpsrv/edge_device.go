@@ -534,52 +534,91 @@ func ParseDeviceEvent(payload json.RawMessage) (params json.RawMessage, ok bool)
 
 // RecordDeviceEvent は、デバイスのイベントを監査ログに残す。エージェントへは中継しない。
 //
-// 接続の読み取りループから呼ばれるので、書き込みは待たない。待つと、監査ログの出力先が詰まった
-// ときに、同じ接続で返ってきたツールの結果まで受け取れなくなる。
+// 接続の読み取りループから呼ばれるので、書き込みは待たない。待つと、出力先が詰まったときに、同じ接続で
+// 返ってきたツールの結果まで受け取れなくなる。捨てたことの警告も、監査ログと同じ標準出力に出ることが
+// あるので、ここでは書かない。
 func (g *ReverseGateway) RecordDeviceEvent(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
 	device *EdgeDevice,
 	params json.RawMessage,
 ) {
+	if g.audit == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
 	// 不正なイベントの警告もログを埋めうるので、内容を読む前に数える。
-	if g.audit == nil || !g.deviceEvents.allow(ctx, device.id, time.Now()) {
+	if count := g.deviceEvents.add(device.id, time.Now()); count > deviceMaxEventsPerMinute {
+		if count == deviceMaxEventsPerMinute+1 { // 超えている間に何度も書かない
+			g.deviceEventQueue.warn(ctx, "dropping device events: too many in a minute", device.id)
+		}
 		return
 	}
 	// 長すぎる type と at は切り詰めない。切れ目にかかった秘匿値が、伏せるパターンに一致しなくなる。
 	var event deviceEvent
 	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" ||
 		len(event.Type) > deviceMaxLabelLen || len(event.At) > deviceMaxLabelLen {
-		slog.WarnContext(ctx, "ignoring an invalid device event",
-			slog.String("deviceId", device.id))
+		g.deviceEventQueue.warn(ctx, "ignoring an invalid device event", device.id)
 		return
 	}
 	if size := len(event.Data); size > deviceMaxEventData {
 		// 途中で切ると JSON として読めず、キー名で伏せられなくなるので、丸ごと省く。
 		event.Data, event.omittedBytes = nil, size
 	}
-	ctx = context.WithoutCancel(ctx)
 	if !g.deviceEventQueue.push(func() {
 		for _, identityKey := range identityKeys {
 			g.audit.recordDeviceEvent(ctx, identityKey, device.id, event)
 		}
 	}) {
-		slog.WarnContext(ctx, "dropping a device event: the audit queue is full or closed",
-			slog.String("deviceId", device.id))
+		g.deviceEventQueue.warn(
+			ctx, "dropping a device event: the audit queue is full or closed", device.id,
+		)
 	}
 }
 
-// deviceEventQueue は、監査ログへの書き込みを 1 つずつ、届いた順に行う。溜まっている間だけ
-// ゴルーチンを動かすので、止める操作は要らない。
+// deviceEventQueue は、監査ログへの書き込みを 1 つずつ、届いた順に行う。捨てたことの警告も、その合間に
+// アプリケーションログへ書く。溜まっている間だけゴルーチンを動かすので、止める操作は要らない。
 type deviceEventQueue struct {
 	mu      sync.Mutex
 	pending []func()
-	running bool
+	// warnings は、まだ書いていない警告。同じデバイスの同じ警告は 1 つにまとめる。
+	warnings map[deviceEventWarning]*deviceEventWarningState
+	running  bool
 	// idle は、running の間だけ持ち、溜まったものを書き終えると閉じる。
 	idle   chan struct{}
 	closed bool
-	// writing は、いま書いている（pending から外した）ものがあることを表す。
+	// writing は、いま書いている（pending から外した）イベントがあることを表す。警告は数えない。
 	writing bool
+}
+
+type deviceEventWarning struct{ message, deviceID string }
+
+type deviceEventWarningState struct {
+	write func(times int)
+	times int
+}
+
+// warn は、警告を書き込みの順番待ちに加える。close のあとでも受け付ける。
+func (q *deviceEventQueue) warn(ctx context.Context, message, deviceID string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	key := deviceEventWarning{message: message, deviceID: deviceID}
+	state, ok := q.warnings[key]
+	if !ok {
+		if len(q.warnings) >= deviceMaxQueuedEvents {
+			return
+		}
+		state = &deviceEventWarningState{write: func(times int) {
+			slog.WarnContext(ctx, message,
+				slog.String("deviceId", deviceID), slog.Int("times", times))
+		}}
+		if q.warnings == nil {
+			q.warnings = map[deviceEventWarning]*deviceEventWarningState{}
+		}
+		q.warnings[key] = state
+	}
+	state.times++
+	q.startLocked()
 }
 
 // push は write を順番待ちに加える。いっぱいか、close のあとなら false を返す。
@@ -590,29 +629,47 @@ func (q *deviceEventQueue) push(write func()) bool {
 		return false
 	}
 	q.pending = append(q.pending, write)
+	q.startLocked()
+	return true
+}
+
+// startLocked は、溜まったものを書くゴルーチンが動いていなければ動かす。q.mu を持って呼ぶこと。
+func (q *deviceEventQueue) startLocked() {
 	if !q.running {
 		q.running, q.idle = true, make(chan struct{})
 		go q.drain()
 	}
-	return true
 }
 
 func (q *deviceEventQueue) drain() {
-	for {
-		q.mu.Lock()
-		q.writing = false
-		if len(q.pending) == 0 {
-			q.running, q.pending = false, nil
-			close(q.idle)
-			q.mu.Unlock()
-			return
-		}
-		write := q.pending[0]
-		q.pending = slices.Delete(q.pending, 0, 1)
-		q.writing = true
-		q.mu.Unlock()
+	for write := q.next(); write != nil; write = q.next() {
 		runDeviceEventWrite(write)
 	}
+}
+
+// next は、次に書くものを取り出す。無ければ、書き終えたことを記録して nil を返す。
+func (q *deviceEventQueue) next() func() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	wroteEvent := q.writing
+	q.writing = false
+	// 警告は、イベントと交互に書く。先にすべて書くと、出力先が遅くて捨て続けている間、警告が途切れず、
+	// 受け付けたイベントがいつまでも書かれない。
+	if wroteEvent || len(q.pending) == 0 {
+		for key, state := range q.warnings {
+			delete(q.warnings, key)
+			return func() { state.write(state.times) }
+		}
+	}
+	if len(q.pending) == 0 {
+		q.running, q.pending, q.warnings = false, nil, nil
+		close(q.idle)
+		return nil
+	}
+	write := q.pending[0]
+	q.pending = slices.Delete(q.pending, 0, 1)
+	q.writing = true
+	return write
 }
 
 // close は、以後の push を断り、溜まったものを書き終えるまで待つ。その前に ctx が終われば、
@@ -673,7 +730,8 @@ type deviceEventWindow struct {
 	count int
 }
 
-func (l *deviceEventLimiter) allow(ctx context.Context, deviceID string, now time.Time) bool {
+// add は、deviceID のイベントを 1 件数え、直近 1 分の件数を返す。
+func (l *deviceEventLimiter) add(deviceID string, now time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w, ok := l.windows[deviceID]
@@ -689,11 +747,7 @@ func (l *deviceEventLimiter) allow(ctx context.Context, deviceID string, now tim
 		l.windows[deviceID] = w
 	}
 	w.count++
-	if w.count == deviceMaxEventsPerMinute+1 {
-		slog.WarnContext(ctx, "dropping device events: too many in a minute",
-			slog.String("deviceId", deviceID), slog.Int("limit", deviceMaxEventsPerMinute))
-	}
-	return w.count <= deviceMaxEventsPerMinute
+	return w.count
 }
 
 // deviceEvent は notifications/device/event の params。

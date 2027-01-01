@@ -482,6 +482,45 @@ func TestEdgeDevice_Up_Rejected(t *testing.T) {
 	f.requireCall(t, "device_info", "called device_info", false)
 }
 
+// 失敗した device.up は、前に公開した一覧を消さない。動いているセッションが終わるのは、同じ接続で同じ
+// appSession を送り直したときだけ。
+func TestEdgeDevice_FailedUp_KeepsPublishedCatalog(t *testing.T) {
+	refuse := func(d *fakeDevice) {
+		d.app.AddReceivingMiddleware(func(mcp.MethodHandler) mcp.MethodHandler {
+			return func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, errors.New("not now")
+			}
+		})
+	}
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	first := f.dialDevice(t, token, "s1")
+	first.up(`[]`, `null`)
+	published := []string{"browser_navigate", "create_pairing_code", "device_info"}
+	f.eventuallyTools(t, "phone", published...)
+
+	later := f.dialDevice(t, token, "s1")
+	refuse(later)
+	_, err := later.app.Connect(t.Context(), deviceTransport{later}, nil)
+	require.NoError(t, err)
+	failUp := func(d *fakeDevice) {
+		d.send(mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s1",
+		})
+		require.Contains(t, d.nextError(), "not now")
+	}
+	for range 2 { // 失敗したものの送り直しでも、ほかの接続のセッションは終わらない
+		failUp(later)
+		require.Equal(t, published, f.tools(t, "phone"))
+		f.requireCall(t, "device_info", "called device_info", false)
+	}
+
+	refuse(first)
+	failUp(first)
+	require.Equal(t, published, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+}
+
 // 動いているものと appSession の違う device.down は、効かなかったことをアプリに知らせる。
 func TestEdgeDevice_DownWithAnotherAppSession_ReportsError(t *testing.T) {
 	f := newDeviceFixture(t)

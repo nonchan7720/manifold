@@ -118,7 +118,7 @@ edge token は、コードを発行したサーバーの種類にだけ使えま
 | `ping` / `pong` | 双方向 | アプリが `heartbeatSec` ごとに `ping` を送る。Manifold は、データが 40 秒間まったく届かないと接続を切る。大きなフレームを送っている途中は、届いている限り切らない。WebSocket の制御フレームの ping は数えないので、ライブラリの自動 ping では代わりにならない |
 | `error` | Manifold → アプリ | `message` に理由。接続は続く |
 
-- `device.up` に `error` が返ったときは、ツールは公開されていません。原因を直して、`device.up` を送り直してください。`initialize` か `tools/list` に期限（`callTimeout`）までに答えないときも、`error` になります。
+- `device.up` に `error` が返ったときは、その `device.up` のツールは公開されていません。原因を直して、`device.up` を送り直してください。前に公開した一覧はエージェントから見えたままで、すでに動いているデバイスセッションも使い続けられます。例外は、動いているデバイスセッションと同じ接続・同じ `appSession` で `device.up` を送り直したときです。Manifold がアプリへの接続を始めた時点で前のセッションは終わるので、そのあとで失敗すると、`device.up` が成功するまで、呼び出しは「接続されていません」のツールエラーになります。`initialize` か `tools/list` に期限（`callTimeout`）までに答えないときも、`error` になります。
 - `appSession` が動いている `device.up` と違う `mcp` と `device.state` は、`error` を返さずに無視します。
 - JSON として読めないフレームや、`appSession` が文字列でないなど型の違うフレームを送ると、`1007` で接続ごと切れます。
 

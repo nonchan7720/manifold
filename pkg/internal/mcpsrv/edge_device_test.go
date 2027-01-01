@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +100,75 @@ func TestRecordDeviceEvent_StalledAudit_DoesNotBlock(t *testing.T) {
 	require.LessOrEqual(t, written(), deviceMaxQueuedEvents+1)
 	require.Contains(t, w.lines[0], "dev_a")
 	require.Contains(t, w.lines[deviceMaxEventsPerMinute], "dev_b")
+}
+
+// 捨てたことの警告も、読み取りループからは書かない。監査ログとアプリケーションログは、どちらも標準出力に
+// 出せるので、一緒に詰まる。
+func TestRecordDeviceEvent_StalledLog_DoesNotBlock(t *testing.T) {
+	w := &stalledWriter{release: make(chan struct{})}
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, nil)))
+	g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil,
+		WithDeviceEventAudit(newAuditLoggerTo(w, config.AuthzHeaders{}, true)))
+	record := func(id, params string) {
+		g.RecordDeviceEvent(t.Context(), []domainedge.IdentityKey{domainedge.StaticIdentityKey},
+			&EdgeDevice{id: id}, json.RawMessage(params))
+	}
+
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		record("dev_long", `{"type":"`+strings.Repeat("x", deviceMaxLabelLen+1)+`"}`)
+		record("dev_long", `{"type":1}`)
+		for range deviceMaxEventsPerMinute + 2 {
+			record("dev_many", `{"type":"t"}`)
+		}
+		for i := range deviceMaxQueuedEvents + 2 {
+			record("dev_"+strconv.Itoa(i), `{"type":"t"}`)
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		close(w.release)
+		t.Fatal("RecordDeviceEvent must not wait for the application log")
+	}
+	close(w.release)
+	g.Close(t.Context())
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	logged := strings.Join(w.lines, "")
+	require.Contains(t, logged, `msg="ignoring an invalid device event" deviceId=dev_long`)
+	require.Contains(
+		t,
+		logged,
+		`msg="dropping device events: too many in a minute" deviceId=dev_many`,
+	)
+	require.Contains(t, logged, `msg="dropping a device event: the audit queue is full or closed"`)
+	require.Equal(t, 2, warnedTimes(t, w.lines, "invalid device event"))
+	require.Equal(t, 1, warnedTimes(t, w.lines, "too many in a minute"))
+	// 受け付けた数と、満杯で捨てた数の合計は、送った数になる。
+	require.Equal(t, deviceMaxEventsPerMinute+deviceMaxQueuedEvents+2,
+		strings.Count(logged, `"event":"device_event"`)+warnedTimes(t, w.lines, "queue is full"))
+}
+
+// warnedTimes は、lines のうち message を含む警告の times を合計する。
+func warnedTimes(t *testing.T, lines []string, message string) int {
+	t.Helper()
+	total := 0
+	for _, line := range lines {
+		if !strings.Contains(line, message) {
+			continue
+		}
+		_, times, ok := strings.Cut(strings.TrimSpace(line), "times=")
+		require.True(t, ok, line)
+		n, err := strconv.Atoi(times)
+		require.NoError(t, err)
+		total += n
+	}
+	return total
 }
 
 // data には個人情報が入りうるので、includeArguments が false なら大きさも含めて残さない。
@@ -229,6 +300,42 @@ func TestDeviceEventQueue_Close_CountsUnwrittenEvents(t *testing.T) {
 	require.Equal(t, 2, started.close(expired))
 	close(release)
 	require.Zero(t, started.close(t.Context()))
+}
+
+// 書けない間に溜まる警告は、同じものをまとめ、種類の数にも上限を設ける。
+func TestDeviceEventQueue_Warn_IsBounded(t *testing.T) {
+	logs := captureLogs(t)
+	var q deviceEventQueue
+	writing, release := make(chan struct{}), make(chan struct{})
+	require.True(t, q.push(func() { close(writing); <-release }))
+	<-writing
+	for i := range deviceMaxQueuedEvents + 1 {
+		for range 3 {
+			q.warn(t.Context(), "dropped", "dev_"+strconv.Itoa(i))
+		}
+	}
+	close(release)
+	require.Zero(t, q.close(t.Context()))
+	require.Equal(t, deviceMaxQueuedEvents, strings.Count(logs.String(), "msg=dropped"))
+	require.Equal(t, deviceMaxQueuedEvents, strings.Count(logs.String(), "times=3"))
+}
+
+// 出力先が遅く、捨てた警告が途切れない間も、受け付けたイベントを書き進める。
+func TestDeviceEventQueue_EndlessWarnings_DoNotStarveEvents(t *testing.T) {
+	captureLogs(t)
+	const events = 3
+	written := 0
+	// running にしておくと書き込むゴルーチンは起きないので、next を 1 つずつ呼べる。
+	q := deviceEventQueue{running: true, idle: make(chan struct{})}
+	for range events {
+		require.True(t, q.push(func() { written++ }))
+	}
+	for range 2 * events {
+		q.warn(t.Context(), "dropped", "dev_1")
+		q.next()()
+	}
+	require.Equal(t, events, written)
+	require.Empty(t, q.warnings, "warnings are written in between")
 }
 
 func TestTruncateDeviceLabel(t *testing.T) {

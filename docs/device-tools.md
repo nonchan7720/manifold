@@ -118,7 +118,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | `ping` / `pong` | both | The app sends `ping` every `heartbeatSec`. Manifold closes the connection when no data at all arrives for 40 seconds. While a large frame is being sent, it stays open as long as data keeps arriving. Pings in WebSocket control frames do not count, so a library's automatic ping is no substitute |
 | `error` | Manifold → app | `message` holds the reason. The connection stays open |
 
-- After an `error` for `device.up`, no tools are published. Fix the cause and send `device.up` again. Not answering `initialize` or `tools/list` within the limit (`callTimeout`) is also an `error`.
+- After an `error` for `device.up`, the tools of that `device.up` are not published. Fix the cause and send `device.up` again. A list published earlier stays visible to agents, and a device session that is already running keeps working. The exception is a `device.up` sent again on the same connection with the `appSession` of the device session running on it: once Manifold starts connecting to the app, the earlier session has ended, so if it then fails, calls return a "not connected" tool error until a `device.up` succeeds. Not answering `initialize` or `tools/list` within the limit (`callTimeout`) is also an `error`.
 - `mcp` and `device.state` with an `appSession` other than that of the running `device.up` are ignored without an `error`.
 - A frame that is not valid JSON, or has a field of the wrong type, such as an `appSession` that is not a string, closes the whole connection with `1007`.
 
