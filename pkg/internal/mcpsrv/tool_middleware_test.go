@@ -394,6 +394,54 @@ func (w *fillingWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// interruptedWriter は、最初の書き込みだけ written バイトで失敗する。
+type interruptedWriter struct {
+	bytes.Buffer
+	written int
+	failed  bool
+}
+
+func (w *interruptedWriter) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		n, _ := w.Buffer.Write(p[:w.written])
+		return n, errors.New("interrupted")
+	}
+	return w.Buffer.Write(p)
+}
+
+// 監査ログとアプリケーションログが同じ stdout でも、失敗を知らせる行は切れた行につながらない。
+func TestAuditMiddleware_PartialWrite_DoesNotCorruptErrorLog(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, written := range []int{0, 10} {
+		stdout := &interruptedWriter{written: written}
+		slog.SetDefault(slog.New(slog.NewJSONHandler(stdout, nil)))
+
+		handler := newAuditMiddleware("petstore", "pets",
+			newAuditLoggerTo(&auditLineWriter{w: stdout}, config.AuthzHeaders{}, false),
+		)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+		for range 2 {
+			_, err := handler(t.Context(), authzMethodToolsCall, &mcp.CallToolRequest{
+				Params: &mcp.CallToolParamsRaw{Name: "getpet"},
+			})
+			require.NoError(t, err)
+		}
+
+		got := stdout.String()
+		require.NotContains(t, "\n"+got, "\n\n", "written %d", written)
+		if written > 0 {
+			_, got, _ = strings.Cut(got, "\n")
+		}
+		lines := decodeAuditLines(t, bytes.NewBufferString(got))
+		require.Len(t, lines, 2)
+		require.Equal(t, "failed to write an audit record", lines[0]["msg"])
+		require.Equal(t, "audit", lines[1]["msg"])
+	}
+}
+
 // 途中まで書いて失敗しても、そのあとの記録は 1 行ずつ読める。
 func TestAuditLogger_PartialWrite_DoesNotCorruptNextRecord(t *testing.T) {
 	// 途中で切れる、何も書けない、改行だけ書ける、の順に失敗させる。

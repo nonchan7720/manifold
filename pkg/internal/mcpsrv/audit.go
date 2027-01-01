@@ -113,6 +113,12 @@ func (w *auditLineWriter) Write(p []byte) (int, error) {
 	if n > 0 {
 		w.torn = line[n-1] != '\n'
 	}
+	if err != nil && w.torn {
+		// 次の記録を待たない。stdout には、この失敗を知らせるアプリケーションログが続く。
+		if m, _ := w.w.Write([]byte{'\n'}); m == 1 {
+			w.torn = false
+		}
+	}
 	return max(0, n-(len(line)-len(p))), err
 }
 
