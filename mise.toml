@@ -11,6 +11,8 @@ golangci-lint = "2.16.0"
 setup-envtest = "0.25.3"
 runn = "1.11.1"
 buf = "1.76.0"
+actionlint = "1.7.12"
+zizmor = "1.34.0"
 # go.mod の google.golang.org/protobuf と揃える
 protoc-gen-go = "1.36.12"
 # tests/upgrade/kubernetes.sh が使う。kubectl は、そこで動かす k3s と同じ版にする（renovate.json で揃えて上げる）。

@@ -1487,7 +1487,7 @@ func sendProbeRequest(
 	probeReq.Header.Set("Accept", "application/json, text/event-stream")
 
 	if c == nil {
-		c = http.DefaultClient
+		c = http.DefaultClient //nolint:forbidigo // テスト用。本番では NewAuthHandler が必ず設定する
 	}
 	guarded := *c
 	guarded.Transport = client.NewCredentialGuardRoundTripper(

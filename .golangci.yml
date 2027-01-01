@@ -15,9 +15,11 @@ linters:
     - contextcheck
     - decorder
     - durationcheck
+    - errcheck
     - errname
     - errorlint
     - exhaustive
+    - forbidigo
     - ginkgolinter
     - gocheckcompilerdirectives
     - gocritic
@@ -54,8 +56,17 @@ linters:
     - nonamedreturns
   settings:
     errcheck:
-      check-type-assertions: true
-      check-blank: true
+      check-type-assertions: false
+      # `_ =` での破棄は、読んで分かる意図した選択として認める
+      check-blank: false
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # 外向きの HTTP は、宛先を誰が決めるかでクライアントを選ぶ（pkg/internal/client/http.go の用途表）。
+        # net/http の既定のクライアントは、内部ネットワークへの接続を防がない。
+        - pattern: ^http\.(DefaultClient|DefaultTransport|Get|Post|PostForm|Head)$
+          pkg: ^net/http$
+          msg: pkg/internal/client のクライアントを使う
     govet:
       disable:
         - fieldalignment
@@ -71,11 +82,19 @@ linters:
     #   # Example custom config if needed
 
   exclusions:
+    presets:
+      # Close と fmt.Fprint* の戻り値は確かめなくてよい（errcheck の一般的な例外）
+      - std-error-handling
     rules:
+      # 上の例外とテストの除外で指摘が出なくなった行に、errcheck を有効にする前の //nolint が残っている
+      - text: 'is unused for linter "errcheck"'
+        linters:
+          - nolintlint
       - path: _test\.go
         linters:
           - gocyclo
           - errcheck
+          - forbidigo
           - dupl
           - gosec
           - funlen
