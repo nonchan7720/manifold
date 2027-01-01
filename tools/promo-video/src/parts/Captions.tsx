@@ -1,6 +1,6 @@
 import {AbsoluteFill, interpolate, Sequence, useCurrentFrame} from 'remotion';
 import {CARD, NIGHT} from './colors';
-import {NARRATION} from './narration';
+import type {Line} from './narration';
 
 const Caption = ({children, frames}: {readonly children: string; readonly frames: number}) => {
   const frame = useCurrentFrame();
@@ -28,9 +28,9 @@ const Caption = ({children, frames}: {readonly children: string; readonly frames
 };
 
 // 音を出さずに見る人にも伝わるよう、ナレーションを字幕にする。各シーンは、下の端（y > 1000）を空けておく。
-export const Captions = () => (
+export const Captions = ({lines}: {readonly lines: readonly Line[]}) => (
   <>
-    {NARRATION.map(({id, at, frames, caption}) => (
+    {lines.map(({id, at, frames, caption}) => (
       <Sequence key={id} name={`Caption: ${id}`} from={at} durationInFrames={frames + 9} layout="none">
         <Caption frames={frames}>{caption}</Caption>
       </Sequence>

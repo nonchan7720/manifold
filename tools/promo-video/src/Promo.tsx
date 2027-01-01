@@ -12,6 +12,7 @@ import {Tangle} from './scenes/Tangle';
 import {Title} from './scenes/Title';
 import {Captions} from './parts/Captions';
 import {Sound} from './parts/Sound';
+import {NARRATION} from './parts/narration';
 import {SCENES, TRANSITION} from './parts/timeline';
 import {CARD, NIGHT} from './parts/colors';
 import {zoomThrough} from './parts/zoomThrough';
@@ -32,31 +33,31 @@ export const Promo = () => (
   >
     <TransitionSeries name="Scenes">
       <TransitionSeries.Sequence name="Tangle" durationInFrames={SCENES.tangle.duration}>
-        <Tangle />
+        <Tangle from={SCENES.tangle.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Sequence name="Title" durationInFrames={SCENES.title.duration}>
-        <Title />
+        <Title from={SCENES.title.from} />
       </TransitionSeries.Sequence>
       {/* 奥へ突っ込む転換と、横・縦へ振る転換を交互に使う。 */}
       <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Spec" durationInFrames={SCENES.spec.duration}>
-        <Spec />
+        <Spec from={SCENES.spec.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Scopes" durationInFrames={SCENES.scopes.duration}>
-        <Scopes />
+        <Scopes from={SCENES.scopes.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Gates" durationInFrames={SCENES.gates.duration}>
-        <Gates />
+        <Gates from={SCENES.gates.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Backends" durationInFrames={SCENES.backends.duration}>
-        <Backends />
+        <Backends from={SCENES.backends.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Filter" durationInFrames={SCENES.filter.duration}>
-        <Filter />
+        <Filter from={SCENES.filter.from} />
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-bottom'})} timing={timing} motionBlur={{shutterAngle: 180, samples: 16}} />
       <TransitionSeries.Sequence name="Compare" durationInFrames={SCENES.compare.duration}>
@@ -64,10 +65,10 @@ export const Promo = () => (
       </TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={zoomThrough()} timing={timing} />
       <TransitionSeries.Sequence name="Outro" durationInFrames={SCENES.outro.duration}>
-        <Outro />
+        <Outro from={SCENES.outro.from} />
       </TransitionSeries.Sequence>
     </TransitionSeries>
-    <Captions />
-    <Sound />
+    <Captions lines={NARRATION} />
+    <Sound lines={NARRATION} voices="narration" music="music.ogg" effects="effects.wav" />
   </AbsoluteFill>
 );

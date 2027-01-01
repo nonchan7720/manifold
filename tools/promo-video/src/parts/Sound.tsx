@@ -1,33 +1,37 @@
 import {Audio} from '@remotion/media';
 import {interpolate, Sequence, staticFile} from 'remotion';
-import {NARRATION} from './narration';
-import {COMPARE, SCENES} from './timeline';
+import type {Line} from './narration';
 
-// 曲の音量。声の間と、比較表で音階が上がる間は下げて、それぞれを聞こえやすくする。
+// 曲の音量。声の間は下げて、声を聞こえやすくする。
 const FULL = 0.52;
 const UNDER_VOICE = 0.17;
-const UNDER_SCALE = 0.26;
 const FADE = 8;
 
-const dips = [
-  ...NARRATION.map(({at, frames}) => ({from: at, to: at + frames, level: UNDER_VOICE})),
-  {from: SCENES.compare.from + COMPARE.row, to: SCENES.compare.from + COMPARE.done - FADE, level: UNDER_SCALE},
-];
-const musicVolume = (frame: number) =>
-  Math.min(
-    ...dips.map(({from, to, level}) =>
-      interpolate(frame, [from - FADE, from, to, to + FADE], [FULL, level, level, FULL], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}),
-    ),
-  );
+type Props = {
+  readonly lines: readonly Line[];
+  // public/ の中の、声を置いたフォルダーと、曲・効果音のファイル。
+  readonly voices: string;
+  readonly music: string;
+  readonly effects: string;
+};
 
-export const Sound = () => (
-  <>
-    <Audio name="Music" src={staticFile('music.ogg')} volume={musicVolume} />
-    <Audio name="Effects" src={staticFile('effects.wav')} volume={0.4} />
-    {NARRATION.map(({id, at, frames}) => (
-      <Sequence key={id} name={`Narration: ${id}`} from={at} durationInFrames={frames} layout="none">
-        <Audio src={staticFile(`narration/${id}.ogg`)} />
-      </Sequence>
-    ))}
-  </>
-);
+export const Sound = ({lines, voices, music, effects}: Props) => {
+  const musicVolume = (frame: number) =>
+    Math.min(
+      ...lines.map(({at, frames}) =>
+        interpolate(frame, [at - FADE, at, at + frames, at + frames + FADE], [FULL, UNDER_VOICE, UNDER_VOICE, FULL], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}),
+      ),
+    );
+
+  return (
+    <>
+      <Audio name="Music" src={staticFile(music)} volume={musicVolume} />
+      <Audio name="Effects" src={staticFile(effects)} volume={0.4} />
+      {lines.map(({id, at, frames}) => (
+        <Sequence key={id} name={`Narration: ${id}`} from={at} durationInFrames={frames} layout="none">
+          <Audio src={staticFile(`${voices}/${id}.ogg`)} />
+        </Sequence>
+      ))}
+    </>
+  );
+};

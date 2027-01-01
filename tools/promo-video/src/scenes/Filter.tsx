@@ -3,7 +3,7 @@ import {CARD, FLOW, glow, MAIN, MAIN_LIGHT, SOFT} from '../parts/colors';
 import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
 import {Stage} from '../parts/Stage';
-import {FILTER, SCENES} from '../parts/timeline';
+import {FILTER} from '../parts/timeline';
 
 // 公開の Petstore API を Manifold 経由で呼んだ結果（抜粋）。« » で囲んだところが、絞り込みで残る。
 const RESULT = `{"items":[
@@ -29,7 +29,7 @@ const Json = ({filtered}: {readonly filtered: boolean}) => (
   </div>
 );
 
-export const Filter = () => {
+export const Filter = ({from}: {readonly from: number}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   // 光の帯が左から右へ通ると、要らない項目が消える。
@@ -41,7 +41,7 @@ export const Filter = () => {
 
   return (
     <AbsoluteFill>
-      <Stage from={SCENES.filter.from} light={[960, 620]} push={0.07}>
+      <Stage from={from} light={[960, 620]} push={0.07}>
         <AbsoluteFill
           style={{
             transform: `perspective(1600px) translateZ(${-900 * away}px) rotateX(${14 * away}deg) rotateY(${-6 + frame * 0.05}deg)`,

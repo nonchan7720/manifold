@@ -4,18 +4,18 @@ import {CARD, CORAL, FLOW, glow, INK, MAIN, MAIN_LIGHT, MINT} from '../parts/col
 import {Headline} from '../parts/Headline';
 import {Emblem} from '../parts/Logo';
 import {Stage} from '../parts/Stage';
-import {BACKENDS, SCENES} from '../parts/timeline';
+import {BACKENDS} from '../parts/timeline';
 
 const HUB = {x: 800, y: 620};
 const AGENT = {x: 270, y: 620};
 const BACKEND_LIST = [
   {y: 372, x: 1370, color: MAIN, flow: MAIN_LIGHT, ink: CARD, name: 'MCP サーバー', detail: 'HTTP / stdio'},
   {y: 620, x: 1450, color: CORAL, flow: CORAL, ink: INK, name: 'REST API', detail: 'OpenAPI 3.x / Swagger 2.x'},
-  {y: 868, x: 1370, color: MINT, flow: MINT, ink: INK, name: 'A2A エージェント', detail: 'スキルがツールになる'},
+  {y: 868, x: 1370, color: MINT, flow: MINT, ink: INK, name: 'A2A', detail: 'スキルがツールになる'},
 ];
 const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 
-export const Backends = () => {
+export const Backends = ({from}: {readonly from: number}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const joined = BACKENDS.arrive.filter((at) => frame >= at).length;
@@ -23,7 +23,7 @@ export const Backends = () => {
 
   return (
     <AbsoluteFill>
-      <Stage from={SCENES.backends.from} light={[HUB.x, HUB.y]}>
+      <Stage from={from} light={[HUB.x, HUB.y]}>
         <Headline name="Backends headline" lines={['ぜんぶ、MCP ツールとして使える。']} accent="ぜんぶ" style={{left: 0, right: 0, textAlign: 'center', fontSize: 104}} />
         <svg width={1920} height={1080} style={{position: 'absolute'}}>
           {BACKEND_LIST.map(({x, y, flow, name}, i) => {

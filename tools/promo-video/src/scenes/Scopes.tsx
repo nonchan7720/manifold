@@ -1,10 +1,11 @@
+import type {ReactNode} from 'react';
 import {AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Beam} from '../parts/Beam';
 import {CARD, EDGE, FLOW, glow, INK, MAIN, PANEL, SOFT, STOP} from '../parts/colors';
 import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
 import {Stage} from '../parts/Stage';
-import {SCENES, SCOPES} from '../parts/timeline';
+import {SCOPES} from '../parts/timeline';
 
 // 説明用の例。URL の形（/mcp/<サーバー名>）は実物と同じ。
 const SERVERS = [
@@ -121,9 +122,10 @@ const Reach = () => {
   );
 };
 
-export const Scopes = () => (
+// user は、許可を受ける人の札に書くもの。
+export const Scopes = ({from, user = 'alice'}: {readonly from: number; readonly user?: ReactNode}) => (
   <AbsoluteFill>
-    <Stage from={SCENES.scopes.from} light={[960, 860]}>
+    <Stage from={from} light={[960, 860]}>
       <Headline name="Scopes headline" lines={['まずサーバー、次にツールを許可。']} style={{left: 0, right: 0, textAlign: 'center', fontSize: 104}} />
       <Reach />
       <AbsoluteFill style={{perspective: 1700, perspectiveOrigin: '50% 45%'}}>
@@ -150,9 +152,9 @@ export const Scopes = () => (
           lineHeight: 1.2,
         }}
       >
-        alice
+        {user}
       </FadeIn>
-      <FadeIn name="Decision service" at={SCOPES.tools + 34} style={{left: 110, top: 888, fontSize: 32, fontWeight: 700, lineHeight: 1.4, color: SOFT, whiteSpace: 'pre'}}>
+      <FadeIn name="Decision service" at={SCOPES.servers + 24} style={{left: 110, top: 888, fontSize: 32, fontWeight: 700, lineHeight: 1.4, color: SOFT, whiteSpace: 'pre'}}>
         {'判定は外部のサービスに\nHTTP で任せる（例：OPA）'}
       </FadeIn>
     </Stage>

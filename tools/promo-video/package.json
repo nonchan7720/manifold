@@ -12,6 +12,8 @@
     "narration": "node scripts/generate-narration.ts",
     "studio": "pnpm run effects && remotion studio src/index.ts",
     "render": "pnpm run effects && remotion render src/index.ts Promo out/manifold-promo.mp4",
+    "render:story": "pnpm run effects && remotion render src/index.ts Story out/manifold-story.mp4",
+    "render:alice": "pnpm run effects && remotion render src/index.ts Alice out/manifold-alice.mp4",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

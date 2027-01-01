@@ -2,7 +2,7 @@ import {AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConf
 import {CARD, EDGE, FLOW, glow, INK, MAIN, MAIN_LIGHT, PANEL, SOFT} from '../parts/colors';
 import {Headline} from '../parts/Headline';
 import {Stage} from '../parts/Stage';
-import {SCENES, SPEC} from '../parts/timeline';
+import {SPEC} from '../parts/timeline';
 
 // README のクイックスタートの設定で起動したゲートウェイが tools/list で返した名前。
 const TOOLS = [
@@ -148,9 +148,9 @@ const Total = () => {
   );
 };
 
-export const Spec = () => (
+export const Spec = ({from}: {readonly from: number}) => (
   <AbsoluteFill>
-    <Stage from={SCENES.spec.from} light={[560, 700]}>
+    <Stage from={from} light={[560, 700]}>
       <Headline name="Spec headline" lines={['OpenAPI が、', 'MCP ツールになる。']} accent="MCP ツール" />
       <Editor />
       <Tools />

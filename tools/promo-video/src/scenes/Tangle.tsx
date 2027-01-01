@@ -1,11 +1,11 @@
-import type {ReactNode} from 'react';
+import {createContext, useContext, type ReactNode} from 'react';
 import {AbsoluteFill, Easing, interpolate, interpolateColors, Sequence, spring, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Beam} from '../parts/Beam';
 import {CARD, EDGE, FLOW, glow, MAIN, MAIN_LIGHT, NIGHT_UP, SOFT, STOP} from '../parts/colors';
 import {Headline} from '../parts/Headline';
 import {Emblem} from '../parts/Logo';
 import {Stage} from '../parts/Stage';
-import {SCENES, TANGLE} from '../parts/timeline';
+import {TANGLE} from '../parts/timeline';
 
 const HUB = {x: 960, y: 590};
 const CLIENT_X = 300;
@@ -32,6 +32,10 @@ const TARGETS: readonly Node[] = [
   {label: '社内の API', beat: 5, at: [-0.38, 3.2], neat: 810},
   {label: '別のエージェント', beat: 5, at: [0.79, 4.46], neat: 898},
 ];
+
+// まとまる時点（snap）と、マークへ飛び込む時点（flood）は、動画によって違う。
+type Timing = {readonly snap: number; readonly flood: number};
+const Moments = createContext<Timing>(TANGLE);
 
 const appearAt = (beat: number) => TANGLE.lineStart + beat * TANGLE.lineStep;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -60,18 +64,20 @@ const wirePath = (client: Node, target: Node, frame: number, t: number) => {
 };
 
 const useSnap = () => {
+  const {snap} = useContext(Moments);
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
-  return spring({frame: frame - TANGLE.snap, fps, config: {damping: 17, stiffness: 110}});
+  return spring({frame: frame - snap, fps, config: {damping: 17, stiffness: 110}});
 };
 
 const Wires = () => {
+  const moments = useContext(Moments);
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const snap = useSnap();
-  const calm = interpolate(frame, [TANGLE.snap + 8, TANGLE.snap + 22], [0, 1], clamp);
+  const calm = interpolate(frame, [moments.snap + 8, moments.snap + 22], [0, 1], clamp);
   // 線が増えるほど、赤く騒がしくなる。まとまると落ち着いた色に戻る。
-  const color = interpolateColors(frame, [30, 105, TANGLE.snap, TANGLE.snap + 12], [MAIN_LIGHT, STOP, STOP, FLOW]);
+  const color = interpolateColors(frame, [30, 105, moments.snap, moments.snap + 12], [MAIN_LIGHT, STOP, STOP, FLOW]);
 
   return (
     <svg width={1920} height={1080} style={{position: 'absolute'}}>
@@ -105,10 +111,10 @@ const Wires = () => {
         </g>
       )}
       {[0, 7].map((delay) => {
-        const t = interpolate(frame, [TANGLE.snap + 8 + delay, TANGLE.snap + 34 + delay], [0, 1], {...clamp, easing: Easing.out(Easing.cubic)});
+        const t = interpolate(frame, [moments.snap + 8 + delay, moments.snap + 34 + delay], [0, 1], {...clamp, easing: Easing.out(Easing.cubic)});
         return <circle key={delay} cx={HUB.x} cy={HUB.y} r={110 + t * 620} fill="none" stroke={FLOW} strokeWidth={10 * (1 - t)} opacity={t > 0 ? 1 - t : 0} />;
       })}
-      <g style={{scale: spring({frame: frame - TANGLE.snap - 6, fps, config: {damping: 11, stiffness: 170}}), transformOrigin: `${HUB.x}px ${HUB.y}px`}}>
+      <g style={{scale: spring({frame: frame - moments.snap - 6, fps, config: {damping: 11, stiffness: 170}}), transformOrigin: `${HUB.x}px ${HUB.y}px`}}>
         <Emblem x={HUB.x} y={HUB.y} size={230} />
       </g>
     </svg>
@@ -163,12 +169,13 @@ const Nodes = ({nodes, client}: {readonly nodes: readonly Node[]; readonly clien
 
 // 線の本数。まとめたあとは、使う側とつなぐ先の数の和になる。
 const Count = () => {
+  const moments = useContext(Moments);
   const frame = useCurrentFrame();
   const shown = (nodes: readonly Node[]) => nodes.filter((node) => frame >= appearAt(node.beat)).length;
-  const tidy = frame >= TANGLE.snap + 6;
+  const tidy = frame >= moments.snap + 6;
   const clients = shown(CLIENTS);
   const targets = shown(TARGETS);
-  const changed = tidy ? TANGLE.snap + 6 : appearAt(Math.min(5, Math.floor((frame - TANGLE.lineStart) / TANGLE.lineStep)));
+  const changed = tidy ? moments.snap + 6 : appearAt(Math.min(5, Math.floor((frame - TANGLE.lineStart) / TANGLE.lineStep)));
   const kick = interpolate(frame - changed, [0, 12], [1, 0], {...clamp, easing: Easing.out(Easing.quad)});
 
   return (
@@ -199,13 +206,14 @@ const Count = () => {
 
 // マークへ飛び込み、青があふれて次の画面になる。
 const Dive = ({children}: {readonly children: ReactNode}) => {
+  const moments = useContext(Moments);
   const frame = useCurrentFrame();
 
   return (
     <AbsoluteFill
       style={{
         transformOrigin: `${HUB.x}px ${HUB.y}px`,
-        scale: interpolate(frame, [TANGLE.flood - 4, TANGLE.flood + 36], [1, 9], {...clamp, easing: Easing.in(Easing.cubic), output: 'perceptual-scale'}),
+        scale: interpolate(frame, [moments.flood - 4, moments.flood + 36], [1, 9], {...clamp, easing: Easing.in(Easing.cubic), output: 'perceptual-scale'}),
       }}
     >
       {children}
@@ -213,27 +221,35 @@ const Dive = ({children}: {readonly children: ReactNode}) => {
   );
 };
 
-export const Tangle = () => {
+type Props = {
+  readonly from: number;
+  readonly moments?: Timing;
+  // 絡まった線の手前に重ねるもの。
+  readonly children?: ReactNode;
+};
+
+export const Tangle = ({from, moments = TANGLE, children}: Props) => {
   const frame = useCurrentFrame();
 
   return (
-    <AbsoluteFill>
+    <Moments.Provider value={moments}>
       <Dive>
-        <Stage from={SCENES.tangle.from} light={[960, 590]} push={0.05}>
+        <Stage from={from} light={[960, 590]} push={0.05}>
           <Wires />
           <Nodes nodes={TARGETS} client={false} />
           <Nodes nodes={CLIENTS} client />
           <Count />
           <div style={{position: 'absolute', right: 70, top: 964, fontSize: 27, fontWeight: 700, color: SOFT}}>製品名は例です</div>
-          <Sequence name="Problem headline" durationInFrames={TANGLE.snap + 2} layout="none">
+          <Sequence name="Problem headline" durationInFrames={moments.snap + 2} layout="none">
             <Headline name="Problem" lines={['つなぐ線は、増える一方。']} style={{left: 0, right: 0, textAlign: 'center', zIndex: 300}} />
           </Sequence>
-          <Sequence name="Answer headline" from={TANGLE.snap + 2} layout="none">
+          <Sequence name="Answer headline" from={moments.snap + 2} layout="none">
             <Headline name="Answer" lines={['なら、ゲートウェイに任せよう。']} accent="ゲートウェイ" style={{left: 0, right: 0, textAlign: 'center', zIndex: 300}} />
           </Sequence>
+          {children}
         </Stage>
       </Dive>
-      <AbsoluteFill style={{background: MAIN, opacity: interpolate(frame, [TANGLE.flood + 24, TANGLE.flood + 37], [0, 1], clamp)}} />
-    </AbsoluteFill>
+      <AbsoluteFill style={{background: MAIN, opacity: interpolate(frame, [moments.flood + 24, moments.flood + 37], [0, 1], clamp)}} />
+    </Moments.Provider>
   );
 };

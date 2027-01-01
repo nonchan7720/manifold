@@ -4,7 +4,7 @@ import {CARD, EDGE, FLOW, glow, INK, MAIN, MAIN_LIGHT, PANEL, SOFT, STOP} from '
 import {FadeIn} from '../parts/FadeIn';
 import {Headline} from '../parts/Headline';
 import {Stage} from '../parts/Stage';
-import {GATES, SCENES} from '../parts/timeline';
+import {GATES} from '../parts/timeline';
 
 const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 
@@ -19,7 +19,7 @@ const project = (z: number) => {
 // 判定の順番はゲートウェイと同じ（認証 → authz → guardrail）。
 const GATE_LIST = [
   {z: 0, name: '認証', detail: 'OAuth 2.1 / JWT'},
-  {z: 0.46, name: 'ツール認可', detail: '外部で判定'},
+  {z: 0.46, name: 'ツール認可', detail: '外部で判定（例：OPA）'},
   {z: 1.3, name: 'ガードレール', detail: '引数と結果を検査'},
 ] as const;
 
@@ -175,7 +175,7 @@ const LogLine = ({at, tool, outcome, color}: {readonly at: number; readonly tool
   );
 };
 
-export const Gates = () => {
+export const Gates = ({from}: {readonly from: number}) => {
   const frame = useCurrentFrame();
   const shake = interpolate(frame, [GATES.blocked, GATES.blocked + 14], [1, 0], clamp) * (frame >= GATES.blocked ? 1 : 0);
   const near = project(-0.45);
@@ -183,7 +183,7 @@ export const Gates = () => {
 
   return (
     <AbsoluteFill>
-      <Stage from={SCENES.gates.from} light={[1500, 480]} tint={shake > 0.3 ? STOP : MAIN} speed={9} push={0.05}>
+      <Stage from={from} light={[1500, 480]} tint={shake > 0.3 ? STOP : MAIN} speed={9} push={0.05}>
         <AbsoluteFill style={{translate: `${Math.sin(frame * 2.3) * 22 * shake}px ${Math.cos(frame * 3.1) * 14 * shake}px`}}>
           <svg width={1920} height={1080} style={{position: 'absolute'}}>
             <Beam d={`M ${near.x} ${near.y} L ${far.x} ${far.y}`} width={7} speed={22} opacity={0.8} />
