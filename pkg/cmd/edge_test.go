@@ -50,7 +50,7 @@ func connectDevice(
 	t *testing.T, pairing *edgeservices.PairingService, identityKey domainedge.IdentityKey,
 ) (token string) {
 	t.Helper()
-	code, err := pairing.IssueCode(t.Context(), identityKey)
+	code, err := pairing.IssueDeviceCode(t.Context(), identityKey)
 	require.NoError(t, err)
 	token, err = pairing.ExchangeCode(t.Context(), code, "")
 	require.NoError(t, err)

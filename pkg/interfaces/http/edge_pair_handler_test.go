@@ -140,7 +140,7 @@ func TestEdgePairHandler_Pair_WithExistingToken_AppendsBinding(t *testing.T) {
 
 	keys, err := pairing.Authenticate(t.Context(), firstResp.Token)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}, keys)
+	require.ElementsMatch(t, []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}, keys.WebMCP)
 }
 
 func TestEdgePairHandler_Pair_InvalidCode_BadRequest(t *testing.T) {

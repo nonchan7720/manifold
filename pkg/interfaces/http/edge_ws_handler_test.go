@@ -302,10 +302,10 @@ func TestEdgeWSHandler_AppUp_MultipleIdentityKeys_BindsEachKey(t *testing.T) {
 
 	const origin, appSession = "https://app1.example.com", "session-1"
 	sess := &edgeConnSession{
-		connID:       "conn-1",
-		identityKeys: authedKeys,
-		gateway:      handler.gateway,
-		channels:     map[string]*edgeTabChannel{},
+		connID:   "conn-1",
+		bindings: authedKeys,
+		gateway:  handler.gateway,
+		channels: map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 
@@ -328,10 +328,10 @@ func TestEdgeWSHandler_AppDown_MultipleIdentityKeys_UnbindsAllKeys(t *testing.T)
 
 	const origin, appSession = "https://app1.example.com", "session-1"
 	sess := &edgeConnSession{
-		connID:       "conn-1",
-		identityKeys: authedKeys,
-		gateway:      handler.gateway,
-		channels:     map[string]*edgeTabChannel{},
+		connID:   "conn-1",
+		bindings: authedKeys,
+		gateway:  handler.gateway,
+		channels: map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -360,10 +360,10 @@ func TestEdgeWSHandler_Disconnect_MultipleIdentityKeys_UnbindsAllKeys(t *testing
 
 	const origin, appSession = "https://app1.example.com", "session-1"
 	sess := &edgeConnSession{
-		connID:       "conn-1",
-		identityKeys: authedKeys,
-		gateway:      handler.gateway,
-		channels:     map[string]*edgeTabChannel{},
+		connID:   "conn-1",
+		bindings: authedKeys,
+		gateway:  handler.gateway,
+		channels: map[string]*edgeTabChannel{},
 	}
 	connectFakeTabToSession(t, sess, origin, appSession)
 	require.Eventually(t, func() bool {
@@ -550,7 +550,12 @@ func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
 						return
 					}
 					defer conn.CloseNow() //nolint: errcheck
-					session := newEdgeConnSession("conn", conn, nil, handler.gateway)
+					session := newEdgeConnSession(
+						"conn",
+						conn,
+						edgeservices.Bindings{},
+						handler.gateway,
+					)
 					session.reauthenticate = func(context.Context) error { return tt.authErr }
 					session.authenticatedAt = time.Now().Add(-tt.elapsed)
 					session.run(r.Context())

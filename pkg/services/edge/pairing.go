@@ -82,6 +82,8 @@ func DeviceID(token string) string {
 
 type pairingCodeData struct {
 	IdentityKey string `json:"identityKey"`
+	// Device は、provider: device のサーバーが発行したコードなら true。
+	Device bool `json:"device,omitempty"`
 }
 
 // ipRateLimitData is RateLimitPairAttempt's fixed-window counter payload.
@@ -93,9 +95,42 @@ type ipRateLimitData struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+// edgeTokenData は edge token のエントリ。IdentityKeys はブラウザ拡張としての結び付きで、
+// デバイス（provider: device）のものは DeviceIdentityKeys に分ける。分ける前に発行した token は
+// すべて拡張用なので、DeviceIdentityKeys が無ければデバイスとしては使えない。
 type edgeTokenData struct {
-	IdentityKeys []string `json:"identityKeys"`
-	Revoked      bool     `json:"revoked"`
+	IdentityKeys       []string `json:"identityKeys"`
+	DeviceIdentityKeys []string `json:"deviceIdentityKeys,omitempty"`
+	Revoked            bool     `json:"revoked"`
+}
+
+// bind は code の結び付きを加える。すでにあれば何もしない。
+func (d *edgeTokenData) bind(code pairingCodeData) {
+	keys := &d.IdentityKeys
+	if code.Device {
+		keys = &d.DeviceIdentityKeys
+	}
+	if !slices.Contains(*keys, code.IdentityKey) {
+		*keys = append(*keys, code.IdentityKey)
+	}
+}
+
+// Bindings は、edge token が結び付いている identityKey。コードを発行したサーバーの provider ごとに
+// 分かれていて、もう一方の用途には使えない。デバイスのアプリに渡した token で、利用者のタブに
+// なりすましてツールを公開されないようにするため（逆も同じ）。
+type Bindings struct {
+	// WebMCP は、ブラウザのタブをつなぐのに使えるもの。
+	WebMCP []domainedge.IdentityKey
+	// Device は、デバイスをつなぐのに使えるもの。
+	Device []domainedge.IdentityKey
+}
+
+func toIdentityKeys(keys []string) []domainedge.IdentityKey {
+	out := make([]domainedge.IdentityKey, len(keys))
+	for i, k := range keys {
+		out[i] = domainedge.IdentityKey(k)
+	}
+	return out
 }
 
 // PairingService issues short-lived pairing codes and exchanges them for
@@ -130,16 +165,32 @@ func NewPairingService(storeClient store.Client) *PairingService {
 }
 
 // IssueCode generates an 8-digit, single-use, 5-minute pairing code bound to
-// identityKey. Returns ErrRateLimited if called again for the same
-// identityKey within the rate-limit window.
+// identityKey, for a browser extension. Returns ErrRateLimited if called again
+// for the same identityKey within the rate-limit window.
 func (s *PairingService) IssueCode(
 	ctx context.Context,
 	identityKey domainedge.IdentityKey,
+) (string, error) {
+	return s.issueCode(ctx, pairingCodeData{IdentityKey: string(identityKey)})
+}
+
+// IssueDeviceCode は、デバイスのアプリ（provider: device）用のコードを発行する。それ以外は IssueCode と
+// 同じで、発行の間隔の制限も共通。
+func (s *PairingService) IssueDeviceCode(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+) (string, error) {
+	return s.issueCode(ctx, pairingCodeData{IdentityKey: string(identityKey), Device: true})
+}
+
+func (s *PairingService) issueCode(
+	ctx context.Context,
+	data pairingCodeData,
 ) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/IssueCode")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	rateLimitKey := rateLimitKeyPrefix + string(identityKey)
+	rateLimitKey := rateLimitKeyPrefix + data.IdentityKey
 	if _, err := s.store.Get(ctx, rateLimitKey); err == nil {
 		return "", ErrRateLimited
 	}
@@ -151,7 +202,7 @@ func (s *PairingService) IssueCode(
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(pairingCodeData{IdentityKey: string(identityKey)})
+	raw, err := json.Marshal(data)
 	if err != nil {
 		return "", err
 	}
@@ -303,7 +354,7 @@ func (s *PairingService) ExchangeCode(
 	}
 
 	if existingToken != "" {
-		token, err := s.appendBinding(ctx, existingToken, data.IdentityKey)
+		token, err := s.appendBinding(ctx, existingToken, data)
 		switch {
 		case err == nil:
 			return token, nil
@@ -313,7 +364,9 @@ func (s *PairingService) ExchangeCode(
 	}
 
 	token := uuid.NewString()
-	tokenRaw, err := json.Marshal(edgeTokenData{IdentityKeys: []string{data.IdentityKey}})
+	var tokenData edgeTokenData
+	tokenData.bind(data)
+	tokenRaw, err := json.Marshal(tokenData)
 	if err != nil {
 		return "", err
 	}
@@ -329,12 +382,12 @@ func (s *PairingService) ExchangeCode(
 // treats it as "fall back to issuing a new token", not a hard failure.
 var errTokenNotAppendable = errors.New("edge: existing token not usable for append")
 
-// appendBinding adds identityKey to token's binding set (a no-op if already
+// appendBinding adds code's identityKey to token's binding set (a no-op if already
 // present) if token is valid.
 func (s *PairingService) appendBinding(
 	ctx context.Context,
 	token string,
-	identityKey string,
+	code pairingCodeData,
 ) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/appendBinding")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -366,9 +419,7 @@ func (s *PairingService) appendBinding(
 		return "", errTokenNotAppendable
 	}
 
-	if !slices.Contains(data.IdentityKeys, identityKey) {
-		data.IdentityKeys = append(data.IdentityKeys, identityKey)
-	}
+	data.bind(code)
 	tokenRaw, err := json.Marshal(data)
 	if err != nil {
 		return "", err
@@ -433,7 +484,7 @@ func (s *PairingService) recordExchangeFailure(ctx context.Context, code string)
 func (s *PairingService) Authenticate(
 	ctx context.Context,
 	token string,
-) (_ []domainedge.IdentityKey, rErr error) {
+) (_ Bindings, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Authenticate")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
@@ -441,42 +492,41 @@ func (s *PairingService) Authenticate(
 	if err != nil {
 		// ストアの障害を「無効な token」にすると、拡張が再接続をやめてしまう。
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, ErrInvalidToken
+			return Bindings{}, ErrInvalidToken
 		}
-		return nil, fmt.Errorf("edge: get edge token: %w", err)
+		return Bindings{}, fmt.Errorf("edge: get edge token: %w", err)
 	}
 	if err := s.checkNotRevoked(ctx, token); err != nil {
-		return nil, err
+		return Bindings{}, err
 	}
 	var data edgeTokenData
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return nil, fmt.Errorf("edge: decode edge token data: %w", err)
+		return Bindings{}, fmt.Errorf("edge: decode edge token data: %w", err)
 	}
 	if data.Revoked {
-		return nil, ErrInvalidToken
+		return Bindings{}, ErrInvalidToken
 	}
-	if len(data.IdentityKeys) == 0 {
-		return nil, ErrNotPaired
+	if len(data.IdentityKeys) == 0 && len(data.DeviceIdentityKeys) == 0 {
+		return Bindings{}, ErrNotPaired
 	}
 	// Expire (not Set) so this doesn't overwrite the payload with what was
 	// read here, which would silently drop a binding appendBinding wrote
 	// concurrently.
 	if err := s.store.Expire(ctx, key, edgeTokenSlidingTTL); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, ErrInvalidToken // 読んだ直後に失効した
+			return Bindings{}, ErrInvalidToken // 読んだ直後に失効した
 		}
 		if key == legacyEdgeTokenKey(token) {
 			// 旧形式のキーは token そのものを含むので、エラーの文言は使わない。
-			return nil, errors.New("edge: slide legacy edge token ttl")
+			return Bindings{}, errors.New("edge: slide legacy edge token ttl")
 		}
-		return nil, fmt.Errorf("edge: slide edge token ttl: %w", err)
+		return Bindings{}, fmt.Errorf("edge: slide edge token ttl: %w", err)
 	}
 
-	keys := make([]domainedge.IdentityKey, len(data.IdentityKeys))
-	for i, k := range data.IdentityKeys {
-		keys[i] = domainedge.IdentityKey(k)
-	}
-	return keys, nil
+	return Bindings{
+		WebMCP: toIdentityKeys(data.IdentityKeys),
+		Device: toIdentityKeys(data.DeviceIdentityKeys),
+	}, nil
 }
 
 // getEdgeToken は edge token のエントリを引く。ハッシュ済みキーに無ければ、旧形式
