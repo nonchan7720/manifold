@@ -695,7 +695,7 @@ func TestEdgeDevice_Unpaired_ClearsCatalog(t *testing.T) {
 
 			if unpairFirst {
 				f.unpair(t, token)
-				require.NoError(t, d.conn.CloseNow())
+				_ = d.conn.CloseNow() // ゲートウェイも切るので、先に閉じられていることがある
 			} else {
 				require.NoError(t, d.conn.CloseNow())
 				f.waitDisconnected(t)
