@@ -52,7 +52,7 @@ jobs:
         run: docker compose down
 
   workflows:
-    # ワークフローの構文（actionlint）と安全性（zizmor）。例外は .github/actionlint.yaml と .github/zizmor.yml。
+    # ワークフローの構文（actionlint）と安全性（zizmor）。例外は .github/actionlint.yaml と、各行の zizmor: ignore に書く。
     runs-on: ubuntu-latest
     permissions:
       contents: read

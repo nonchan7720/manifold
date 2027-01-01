@@ -3,10 +3,11 @@ package config
 import (
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,11 +26,6 @@ var (
 // 項目の名前を変えたときの直し忘れや、その場所では使えない項目（agents の auth.jwt など）を見つける。
 // 断片の例が多いので、必須項目がそろっているかや、値どうしの組み合わせは見ない。
 func TestDocsYAMLExamples_KnownKeys(t *testing.T) {
-	topLevel := map[string]bool{includeKey: true}
-	for field := range reflect.TypeFor[Config]().Fields() {
-		topLevel[strings.ToLower(field.Tag.Get("mapstructure"))] = true
-	}
-
 	checked := 0
 	for _, path := range docsMarkdownFiles(t) {
 		raw, err := os.ReadFile(path)
@@ -55,14 +51,13 @@ func TestDocsYAMLExamples_KnownKeys(t *testing.T) {
 				}
 				require.NoError(t, err, "%s:%d: invalid YAML example", path, line)
 				settings, ok := doc.(map[string]any)
-				if !ok || !isConfigExample(settings, topLevel) {
+				if !ok || isOtherDocument(settings) {
 					continue
 				}
 				checked++
 				delete(settings, includeKey)
-				var cfg Config
 				decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-					Result:           &cfg,
+					Result:           exampleTarget(settings),
 					WeaklyTypedInput: true,
 					ErrorUnused:      true,
 					DecodeHook:       configDecodeHook(),
@@ -76,15 +71,58 @@ func TestDocsYAMLExamples_KnownKeys(t *testing.T) {
 	require.Greater(t, checked, 50)
 }
 
-// isConfigExample は、例が Manifold の設定かを返す。Kubernetes のマニフェストや OpenAPI の spec の
-// 例は、最上位に設定の項目が 1 つも無いことで見分ける。
-func isConfigExample(example map[string]any, topLevel map[string]bool) bool {
-	for key := range example {
-		if topLevel[strings.ToLower(key)] {
-			return true
-		}
+// otherDocuments は、文書に載せている Manifold の設定以外の YAML を、最上位の項目の組で表す。
+// ここに無い例は設定とみなす。「知っている設定の項目が無い例」を除外すると、最上位の項目を
+// 書き間違えた例まで確かめずに通してしまうため、除外する側を挙げる。
+var otherDocuments = [][]string{
+	{"bundles", "services"}, // OPA の設定
+	{"paths"},               // OpenAPI の spec
+	{"prompts"},             // tools.promptsFile の文書
+	{"spec"},                // Kubernetes のマニフェストの一部
+	{"containers", "volumes"},
+	{"tools"}, // openapi generate が書くファイル
+	{"format", "generatedBy", "source", "spec", "tools", "version"},
+}
+
+func isOtherDocument(example map[string]any) bool {
+	if example["apiVersion"] != nil && example["kind"] != nil {
+		return true
 	}
-	return false
+	keys := slices.Sorted(maps.Keys(example))
+	return slices.ContainsFunc(otherDocuments, func(other []string) bool {
+		return slices.Equal(keys, other)
+	})
+}
+
+// exampleTarget は、例を読み込む先を返す。設定の途中から書いた例は、その部分の構造体に読み込む。
+func exampleTarget(example map[string]any) any {
+	switch {
+	case example["operationOverrides"] != nil:
+		return &operationOverridesDocument{}
+	case example["unknownClient"] != nil:
+		return &OAuth2{}
+	default:
+		return &Config{}
+	}
+}
+
+func TestIsOtherDocument(t *testing.T) {
+	tests := []struct {
+		name    string
+		example map[string]any
+		want    bool
+	}{
+		{"configuration", map[string]any{"gateway": nil}, false},
+		{"misspelled top-level key", map[string]any{"fileFetchh": nil}, false},
+		{"known document with an extra key", map[string]any{"spec": 1, "gatewai": 1}, false},
+		{"kubernetes manifest", map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": 1}, true},
+		{"openapi spec", map[string]any{"paths": 1}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isOtherDocument(tt.example))
+		})
+	}
 }
 
 func docsMarkdownFiles(t *testing.T) []string {
