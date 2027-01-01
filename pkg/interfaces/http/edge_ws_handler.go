@@ -72,8 +72,9 @@ type EdgeWSHandler struct {
 	conns   edgeDeviceConns
 }
 
-// edgeDeviceConns は、開いている接続を deviceId ごとに持つ。回線が切り替わると、切れたことに
-// 気づくまで同じデバイスの接続が 2 本になる。device.down（キルスイッチ）はその両方に効かせる。
+// edgeDeviceConns は、開いている接続を deviceId ごとに、張られた順で持つ。回線が切り替わると、切れたことに
+// 気づくまで同じデバイスの接続が 2 本になる。device.down（キルスイッチ）は、残っている前の接続にも
+// 効かせる。
 type edgeDeviceConns struct {
 	mu       sync.Mutex
 	byDevice map[string][]*edgeConnSession
@@ -101,17 +102,12 @@ func (c *edgeDeviceConns) remove(s *edgeConnSession) {
 	c.byDevice[s.deviceID] = rest
 }
 
-// others は、s と同じデバイスのほかの接続を返す。
-func (c *edgeDeviceConns) others(s *edgeConnSession) []*edgeConnSession {
+// earlier は、s と同じデバイスの、s より前に張られた接続を返す。
+func (c *edgeDeviceConns) earlier(s *edgeConnSession) []*edgeConnSession {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var out []*edgeConnSession
-	for _, other := range c.byDevice[s.deviceID] {
-		if other != s {
-			out = append(out, other)
-		}
-	}
-	return out
+	conns := c.byDevice[s.deviceID]
+	return slices.Clone(conns[:max(0, slices.Index(conns, s))])
 }
 
 // NewEdgeWSHandler creates an EdgeWSHandler.
@@ -163,8 +159,20 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
-	// 相手が拡張かデバイスのアプリかは、この時点では分からないので両方の項目を送る。
 	deviceID := edgeservices.DeviceID(token)
+	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
+	session.deviceID = deviceID
+	session.reauthenticate = func(ctx context.Context) error {
+		_, err := h.pairing.Authenticate(ctx, token)
+		return err
+	}
+	// ready より前に加える。あとにすると、ready を受けたアプリがすぐ次の接続を張ったときに、
+	// 張られた順と入れ替わることがある。
+	session.conns = &h.conns
+	h.conns.add(session)
+	defer h.conns.remove(session)
+
+	// 相手が拡張かデバイスのアプリかは、この時点では分からないので両方の項目を送る。
 	ready := mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
@@ -178,15 +186,6 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
-	session.deviceID = deviceID
-	session.reauthenticate = func(ctx context.Context) error {
-		_, err := h.pairing.Authenticate(ctx, token)
-		return err
-	}
-	session.conns = &h.conns
-	h.conns.add(session)
-	defer h.conns.remove(session)
 	session.run(ctx)
 }
 
@@ -248,7 +247,7 @@ type edgeConnSession struct {
 	identityKeys []domainedge.IdentityKey
 	gateway      *mcpsrv.ReverseGateway
 	sender       mcpsrv.EdgeFrameSender
-	// conns は、同じデバイスのほかの接続を引くためのもの。
+	// conns は、同じデバイスの前の接続を引くためのもの。
 	conns *edgeDeviceConns
 
 	// reauthenticate は、この接続の edge token がまだ有効かを確かめる。
@@ -414,7 +413,7 @@ func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	return device
 }
 
-// stopDevice は、同じデバイスのほかの接続で device.down を受けたときに呼ぶ。この接続でデバイス
+// stopDevice は、同じデバイスのあとから張った接続で device.down を受けたときに呼ぶ。この接続でデバイス
 // セッションが動いて（準備中を含む）いれば、止めて接続を閉じる。
 func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	s.mu.Lock()
@@ -428,7 +427,7 @@ func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	}
 	// 切れかけた接続では Close も待たされるので、device.down の処理を止めない。
 	go func() {
-		_ = s.conn.Close(closeStatusReplaced, "device.down was sent on another connection")
+		_ = s.conn.Close(closeStatusReplaced, "device.down was sent on a newer connection")
 	}()
 }
 
@@ -675,9 +674,11 @@ func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.Edg
 		s.closeTabLocked(tab)
 	}
 	s.mu.Unlock()
-	// 回線の切り替えなどで前の接続が残っていると、そちらで呼び出しが通り続ける。
-	for _, other := range s.conns.others(s) {
-		other.stopDevice(ctx)
+	// 回線の切り替えなどで前の接続が残っていると、そちらで呼び出しが通り続ける。あとから張った
+	// 接続には触らない。古い接続の後始末や、遅れて届いた device.down で、使っている接続まで
+	// 4409 で切れると、利用者が操作するまで戻らない。
+	for _, previous := range s.conns.earlier(s) {
+		previous.stopDevice(ctx)
 	}
 	s.gateway.HandleDeviceDown(ctx, s.identityKeys, s.deviceID, device)
 }

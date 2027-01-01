@@ -78,6 +78,8 @@ In these cases the agent gets a tool error (`isError: true`) whose text it can p
 
 When only the connection is lost, the tools stay in the agent's list, because reconnecting brings them back. After the device that published them sends `device.down`, or is revoked, only `create_pairing_code` is left.
 
+Calling a tool that `packs` does not allow is an "unknown tool" error instead, connected or not.
+
 ## Protocol for apps
 
 Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries `"v": 1`. Do not send an `Origin` header: connections and `/edge/pair` requests with a web page's `Origin` (`http` / `https`) are refused with `403`. Some WebSocket libraries add one on their own.
@@ -121,7 +123,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | Code | Reason | What the app does |
 | ---- | ------ | ----------------- |
 | `4401` | The edge token is invalid or was revoked | Do not reconnect; ask the user to pair again |
-| `4409` | Replaced by another device of the same user (one that sent `device.up` later), or `device.down` was sent on another connection of the same device | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
+| `4409` | Replaced by another device of the same user (one that sent `device.up` later), or `device.down` was sent on a newer connection of the same device | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
 | Others | Network loss, Manifold restarting, ... | Reconnect with exponential backoff (1 s → 30 s, with jitter) and send `device.up` with a new `appSession` |
 
 Calls in progress fail when the connection is lost.

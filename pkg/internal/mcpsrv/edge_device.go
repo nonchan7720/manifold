@@ -385,14 +385,19 @@ func (g *ReverseGateway) HasDeviceCatalog(deviceID string) bool {
 //
 // ツールの登録の有無より先に見る。device.down のあとや再起動の直後はツールが登録されて
 // いないので、以前の一覧を覚えているエージェントには「unknown tool」ではなく案内を返す。
-func (g *ReverseGateway) deviceGuardMiddleware(identityKey domainedge.IdentityKey) mcp.Middleware {
+// packs で許可していないツールは、つないでも画面を開いても呼べないので、案内せずに next へ渡す。
+func (g *ReverseGateway) deviceGuardMiddleware(
+	srv *config.Server,
+	identityKey domainedge.IdentityKey,
+) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method != authzMethodToolsCall {
 				return next(ctx, method, req)
 			}
 			params, ok := req.GetParams().(*mcp.CallToolParamsRaw)
-			if !ok || params.Name == createPairingCodeToolName {
+			if !ok || params.Name == createPairingCodeToolName ||
+				!srv.AllowsDeviceTool(params.Name) {
 				return next(ctx, method, req)
 			}
 			err := errDeviceNotConnected

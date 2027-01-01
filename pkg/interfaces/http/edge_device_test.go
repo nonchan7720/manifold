@@ -838,3 +838,41 @@ func (d *fakeDevice) drainInbound() {
 		<-d.inbound
 	}
 }
+
+// 古い接続の後始末や、遅れて届いた device.down は、あとから張った接続のデバイスを止めない。
+func TestEdgeDevice_DownOnOlderConnection_KeepsNewer(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueEdgeToken(t, f.pairing)
+	older := f.dialDevice(t, token, "s1")
+	newer := f.dialDevice(t, token, "s2")
+	newer.up(`[]`, `null`)
+	published := []string{"browser_navigate", "create_pairing_code", "device_info"}
+	f.eventuallyTools(t, "phone", published...)
+
+	older.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s1"})
+	older.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+	require.Contains(t, <-older.errors, "unknown frame type")
+	require.Equal(t, published, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", "called device_info", false)
+	require.Empty(t, newer.closed)
+}
+
+// 許可していないパックのツールでは、状態や接続の案内をしない。案内に従っても呼べない。
+func TestEdgeDevice_DisallowedPack_IsUnknownTool(t *testing.T) {
+	f := newDeviceFixture(t)
+	requireUnknown := func() {
+		t.Helper()
+		_, err := f.agent(t, "phone").CallTool(t.Context(), &mcp.CallToolParams{Name: "files_list"})
+		require.ErrorContains(t, err, "unknown tool")
+	}
+	requireUnknown()
+
+	d := f.dialDevice(t, issueEdgeToken(t, f.pairing), "s1")
+	d.up(`[{"name":"files","enabled":true,"requires":["foreground"]}]`, `{"foreground":false}`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+	requireUnknown()
+	// 許可しているサーバーでは案内する。
+	text, isError := f.call(t, "tablet", "files_list")
+	require.Contains(t, text, "前景にありません")
+	require.True(t, isError)
+}

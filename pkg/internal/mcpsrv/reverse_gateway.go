@@ -587,10 +587,11 @@ func (g *ReverseGateway) newUserServer(
 		&mcp.Implementation{Name: name, Version: version.MarkVersion},
 		&mcp.ServerOptions{},
 	)
-	isDevice := g.byName[name].IsDeviceBackend()
+	srvCfg := g.byName[name]
+	isDevice := srvCfg.IsDeviceBackend()
 	if isDevice {
 		// 後から足したミドルウェアほど外側になる。認可と監査の内側に置くため、先に足す。
-		srv.AddReceivingMiddleware(g.deviceGuardMiddleware(identityKey))
+		srv.AddReceivingMiddleware(g.deviceGuardMiddleware(srvCfg, identityKey))
 	}
 	if g.middlewareFn != nil {
 		srv.AddReceivingMiddleware(g.middlewareFn(name)...)
