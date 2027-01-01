@@ -33,6 +33,7 @@ type deviceFixture struct {
 	store   *memory.Client
 	pairing *edgeservices.PairingService
 	gateway *mcpsrv.ReverseGateway
+	handler *EdgeWSHandler
 	url     string
 	audit   string
 }
@@ -66,12 +67,14 @@ func newDeviceFixture(
 		append(opts, mcpsrv.WithDeviceEventAudit(audit))...,
 	)
 	gateway.Init(t.Context())
-	server := httptest.NewServer(NewEdgeWSHandler(staticEdgeConfigForWS(), pairing, gateway))
+	handler := NewEdgeWSHandler(staticEdgeConfigForWS(), pairing, gateway)
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return &deviceFixture{
 		store:   storeClient,
 		pairing: pairing,
 		gateway: gateway,
+		handler: handler,
 		url:     wsURL(server),
 		audit:   auditPath,
 	}
@@ -560,9 +563,7 @@ func TestEdgeDevice_Revoked_ClearsCatalog(t *testing.T) {
 func (f *deviceFixture) unpair(t *testing.T, token string) {
 	t.Helper()
 	handler := NewEdgePairHandler(f.pairing, staticEdgeConfigForWS(),
-		WithOnUnpair(func(ctx context.Context, deviceID string) {
-			f.gateway.ForgetDevice(ctx, deviceID, nil)
-		}))
+		WithOnUnpair(f.handler.DisconnectRevoked))
 	rec := httptest.NewRecorder()
 	handler.Unpair(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 		"/edge/unpair", strings.NewReader(`{"token":"`+token+`"}`)))
@@ -610,6 +611,27 @@ func TestEdgeDevice_Unpaired_ClearsCatalog(t *testing.T) {
 			f.eventuallyTools(t, "tablet", "create_pairing_code")
 		})
 	}
+}
+
+// 失効させたら、次の確認を待たずに接続を切り、呼び出しを止める。ほかのデバイスの接続は切らない。
+func TestEdgeDevice_Unpair_DisconnectsImmediately(t *testing.T) {
+	f := newDeviceFixture(t)
+	other := f.dialDevice(t, issueEdgeToken(t, f.pairing), "other")
+	require.NoError(t, f.store.Del(t.Context(), "edge:pairing_ratelimit:static"))
+	token := issueEdgeToken(t, f.pairing)
+	idle := f.dialDevice(t, token, "s1")
+	d := f.dialDevice(t, token, "s2")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	f.unpair(t, token)
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+	require.Equal(t, closeStatusUnauthorized, <-d.closed)
+	require.Equal(t, closeStatusUnauthorized, <-idle.closed)
+
+	other.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
 }
 
 // つなぎ直しの途中でキルスイッチが押されても、前の接続が残した一覧を消す。
@@ -908,7 +930,10 @@ func TestEdgeDevice_DownAfterResentUp_StopsEarlierUp(t *testing.T) {
 	require.Contains(t, <-d.errors, "unknown frame type")
 	close(release)
 
-	require.Never(t, func() bool { return len(f.tools(t, "phone")) != 1 },
-		300*time.Millisecond, 10*time.Millisecond)
+	// require.Never は、期限が来ると実行中の確認を待たずに戻るので使わない。
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); {
+		require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+		time.Sleep(10 * time.Millisecond)
+	}
 	f.requireCall(t, "device_info", deviceNotConnected, true)
 }

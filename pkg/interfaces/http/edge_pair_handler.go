@@ -32,8 +32,8 @@ type EdgePairHandler struct {
 // EdgePairHandlerOption は NewEdgePairHandler の任意の設定。
 type EdgePairHandlerOption func(*EdgePairHandler)
 
-// WithOnUnpair は、/edge/unpair で token を失効させたあとに fn を呼ぶ。接続していないデバイスの
-// 失効は edge 接続の側では分からないので、公開していたツールの一覧を消すのに使う。
+// WithOnUnpair は、/edge/unpair で token を失効させたあとに fn を呼ぶ。接続をその場で切り、公開して
+// いたツールの一覧を消すのに使う。
 func WithOnUnpair(fn func(ctx context.Context, deviceID string)) EdgePairHandlerOption {
 	return func(h *EdgePairHandler) { h.onUnpair = fn }
 }

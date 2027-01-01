@@ -476,9 +476,7 @@ func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 	reverseGateway.Init(ctx)
 	edgeWSHandler := httphandler.NewEdgeWSHandler(edgeCfg, pairingService, reverseGateway)
 	edgePairHandler := httphandler.NewEdgePairHandler(pairingService, edgeCfg,
-		httphandler.WithOnUnpair(func(ctx context.Context, deviceID string) {
-			reverseGateway.ForgetDevice(ctx, deviceID, nil)
-		}))
+		httphandler.WithOnUnpair(edgeWSHandler.DisconnectRevoked))
 
 	// identityResolvers backs mcpAuthMiddleware's remote-pairing branch (see
 	// docs/design/webmcp-reverse-gateway_ja.md「ユーザー識別」). A profile

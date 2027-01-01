@@ -26,8 +26,9 @@ const (
 	edgeHeartbeatSec     = 20
 	edgeHeartbeatTimeout = 2 * edgeHeartbeatSec * time.Second
 	edgeAuthTimeout      = 5 * time.Second
-	// edgeReauthInterval は、接続中の edge token を確かめ直す間隔。token を失効させても、
-	// 接続は（別の Pod のものも含めて）自分では切れないので、この間隔で気づいて閉じる。
+	// edgeReauthInterval は、接続中の edge token を確かめ直す間隔。/edge/unpair を受けた Pod の
+	// 接続はその場で切る（DisconnectRevoked）が、別の Pod の接続や、運用者がストアのキーを
+	// 消した場合は、この間隔で気づいて閉じる。
 	edgeReauthInterval = time.Minute
 	// edgeMaxFrameBytes は、認証済みの edge 接続から受け取る 1 フレームの上限。
 	// 超えるフレームを受け取ると、接続を 1009（Message Too Big）で閉じる。
@@ -112,6 +113,13 @@ func (c *edgeDeviceConns) earlier(s *edgeConnSession) []*edgeConnSession {
 	return slices.Clone(conns[:max(0, slices.Index(conns, s))])
 }
 
+// all は、deviceID のデバイスの開いている接続をすべて返す。
+func (c *edgeDeviceConns) all(deviceID string) []*edgeConnSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.byDevice[deviceID])
+}
+
 // NewEdgeWSHandler creates an EdgeWSHandler.
 func NewEdgeWSHandler(
 	edgeCfg config.EdgeConfig,
@@ -119,6 +127,16 @@ func NewEdgeWSHandler(
 	gateway *mcpsrv.ReverseGateway,
 ) *EdgeWSHandler {
 	return &EdgeWSHandler{edgeCfg: edgeCfg.WithDefaults(), pairing: pairing, gateway: gateway}
+}
+
+// DisconnectRevoked は、edge token が失効したデバイス（拡張を含む）の接続をすべて止め、公開していた
+// ツールの一覧を消す。token を失効させたあとに呼ぶこと。
+func (h *EdgeWSHandler) DisconnectRevoked(ctx context.Context, deviceID string) {
+	for _, session := range h.conns.all(deviceID) {
+		session.stop(ctx, closeStatusUnauthorized, "edge token revoked")
+	}
+	// 接続が無くても、前の接続が残した一覧がありうる。
+	h.gateway.ForgetDevice(ctx, deviceID, nil)
 }
 
 // ServeHTTP implements http.Handler for GET /edge/ws.
@@ -424,13 +442,17 @@ func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	if !running {
 		return // これから device.up を送る接続かもしれないので、閉じない
 	}
+	s.stop(ctx, closeStatusReplaced, "device.down was sent on a newer connection")
+}
+
+// stop は、この接続での呼び出しをすぐに止め、code で接続を閉じる。別のゴルーチンから呼んでよい。
+// タブのバインドは、接続が閉じたときに run が外す。
+func (s *edgeConnSession) stop(ctx context.Context, code websocket.StatusCode, reason string) {
 	if device := s.closeAllChannels(); device != nil {
 		s.gateway.HandleDeviceDown(ctx, s.identityKeys, s.deviceID, device)
 	}
-	// 切れかけた接続では Close も待たされるので、device.down の処理を止めない。
-	go func() {
-		_ = s.conn.Close(closeStatusReplaced, "device.down was sent on a newer connection")
-	}()
+	// 切れかけた接続では Close も待たされるので、呼び出し元を待たせない。
+	go func() { _ = s.conn.Close(code, reason) }()
 }
 
 // closeReplaced は、別のデバイスに置き換えられた接続を閉じる。別の接続のゴルーチンから

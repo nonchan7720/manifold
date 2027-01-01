@@ -56,6 +56,13 @@ mcpServers:
 - One device serves every server with `provider: device`. Give the servers different `packs` to expose the same device's tools separately.
 - Connections live in the process's memory, so run a [single replica](kubernetes.md), as for WebMCP.
 
+### Who can operate the device
+
+Anyone who can call `/mcp/{name}` as a user can call the tools of that user's device. Devices connect from another machine, so check the following before you expose the gateway to a network.
+
+- **Use `pairing.type: remote` (the default).** `static` does not authenticate callers: anyone who can reach the gateway can operate the paired device, or replace it with their own. Use it only where nobody but trusted clients can reach the gateway, such as with an app on the same machine. Combining `static` with `provider: device` logs a warning at startup.
+- **Set `packs` to only the packs you need.** When omitted, every tool the app has enabled is exposed.
+
 ## Pairing
 
 1. The agent calls the server's `create_pairing_code` and shows the 8-digit code to the user.
@@ -64,7 +71,7 @@ mcpServers:
 
 To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
-To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` within a minute, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
+To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
 
 ## Errors
 
@@ -159,6 +166,7 @@ Manifold records events in the [audit log](audit-log.md). It does not relay them
 
 ### Keeping the app safe
 
+- On the code entry screen, warn users to enter only a code they got from their own agent. Entering someone else's code lets that person's agent operate the device. Do not fill in and submit a code automatically from a link, QR code or notification.
 - Protect the edge token with the OS's secure storage (Android Keystore, iOS Keychain, ...).
 - Disable every pack by default, and list in `tools/list` only those the user enabled. With Manifold's `packs` and authorization, that makes three gates.
 - Ask for confirmation by default before running destructive tools and tools that send data out.

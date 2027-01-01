@@ -140,6 +140,16 @@ func (g *ReverseGateway) Init(ctx context.Context) {
 	if !g.edgeCfg.IsStaticPairing() {
 		return
 	}
+	if len(g.deviceServers) > 0 {
+		// 端末はたいてい別の機器なので、ゲートウェイをネットワークに出すことになる。static の
+		// ままだと、そこへ届く人は誰でも端末を操作できる。
+		slog.WarnContext(
+			ctx,
+			"provider: device with edge.pairing.type: static lets anyone who can "+
+				"reach this gateway call the paired device's tools without authentication; "+
+				"use edge.pairing.type: remote unless only trusted clients can reach it",
+		)
+	}
 	for name, srvCfg := range g.byName {
 		srv := g.newUserServer(ctx, name, domainedge.StaticIdentityKey)
 		g.mu.Lock()
