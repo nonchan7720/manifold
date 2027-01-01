@@ -58,7 +58,7 @@ var deviceSeq atomic.Uint64
 // バインドされていたことを表す。
 var errDeviceSuperseded = errors.New("replaced by another device")
 
-// errDeviceStopped は、接続の準備をしている間に device.down か失効で止められたことを表す。
+// errDeviceStopped は、接続の準備をしている間に、device.down、失効、切断で止められたことを表す。
 var errDeviceStopped = errors.New("stopped while connecting")
 
 // エージェントがそのままユーザーに案内できる文面（docs/device-tools_ja.md「エラー」）。
@@ -68,6 +68,7 @@ var (
 	)
 	errDeviceNotForeground = errors.New("アプリが前景にありません。画面を開いてください")
 	errDeviceScreenOff     = errors.New("端末の画面が消えています。画面を点けてください")
+	errDeviceSwitched      = errors.New("デバイスが切り替わりました。ツールの一覧を取得し直してください")
 )
 
 // devicePack は device.up で申告されたパック。Enabled と Reason は診断用で、公開するかどうかは
@@ -104,6 +105,9 @@ type EdgeDevice struct {
 	// 一覧を公開しても、後始末（ReleaseDevice）で消せるようにする。同じ appSession の device.up を
 	// 送り直したときは、前のものと共有する（Replaces）。
 	gone *atomic.Bool
+	// disconnected は、接続が閉じたことを表す。準備中の device.up が後から一覧を公開しないように
+	// する。gone と違い、前に公開した一覧は再接続で戻るので残す。
+	disconnected atomic.Bool
 
 	// platform と model は、デバイスが申告した表示用の情報（切り詰め済み）。
 	platform, model string
@@ -185,6 +189,10 @@ func (d *EdgeDevice) Model() string { return d.model }
 // Replaces は、d が同じ接続の previous を置き換えることを伝える。previous の device.up がまだ処理中
 // でも、以後に d を止めれば previous も止まる。d を HandleDeviceUp に渡す前に呼ぶこと。
 func (d *EdgeDevice) Replaces(previous *EdgeDevice) { d.gone = previous.gone }
+
+// Disconnected は、d の接続が閉じたことを伝える。以後、処理中の device.up は一覧を公開しない。
+// 公開を許すと、切断の後始末が済んだあとに失効したデバイスの一覧が、消されずに残る。
+func (d *EdgeDevice) Disconnected() { d.disconnected.Store(true) }
 
 func truncateDeviceLabel(s string) string {
 	if len(s) > deviceMaxLabelLen {
@@ -283,7 +291,7 @@ func (g *ReverseGateway) HandleDeviceUp(
 
 // displacedDevicesLocked は、handle が bindings を引き継ぐときに置き換えられる、ほかのデバイスの
 // ハンドルを返す。後から device.up を送ったデバイスがすでに 1 つでも持っていれば、
-// errDeviceSuperseded を、handle のデバイスが止められていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
+// errDeviceSuperseded を、handle のデバイスが止められているか接続が閉じていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
 //
 // Registry.Bind は、古いハンドルがほかの identityKey に残っていると置き換えを知らせない。タブは
 // それでよいが、デバイスは 1 人 1 台なので、1 つでも奪われたら接続ごと切る。残すと、アプリは
@@ -293,7 +301,7 @@ func (g *ReverseGateway) displacedDevicesLocked(
 	bindings []domainedge.Binding,
 	handle *deviceHandle,
 ) (displaced []any, err error) {
-	if handle.device.gone.Load() {
+	if handle.device.gone.Load() || handle.device.disconnected.Load() {
 		return nil, errDeviceStopped
 	}
 	for _, binding := range bindings {
