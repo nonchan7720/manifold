@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -92,6 +93,26 @@ func TestRecordDeviceEvent_StalledAudit_DoesNotBlock(t *testing.T) {
 	require.LessOrEqual(t, written(), deviceMaxQueuedEvents+1)
 	require.Contains(t, w.lines[0], "dev_a")
 	require.Contains(t, w.lines[deviceMaxEventsPerMinute], "dev_b")
+}
+
+// 終了時は、受け付けたイベントを書き終えてから戻る。出力先が詰まっていれば期限で諦める。
+func TestDeviceEventQueue_Close(t *testing.T) {
+	var q deviceEventQueue
+	require.Zero(t, q.close(t.Context()))
+	require.False(t, q.push(func() {}), "closed")
+
+	q = deviceEventQueue{}
+	release := make(chan struct{})
+	written := 0
+	for range 3 {
+		require.True(t, q.push(func() { <-release; written++ }))
+	}
+	expired, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.Equal(t, 3, q.close(expired))
+	close(release)
+	require.Zero(t, q.close(t.Context()))
+	require.Equal(t, 3, written)
 }
 
 func TestTruncateDeviceLabel(t *testing.T) {

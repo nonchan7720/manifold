@@ -62,7 +62,7 @@ mcpServers:
 2. The user enters the code in the app.
 3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`.
 
-To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token.
+To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` within a minute, and its tools disappear from the list. Every pairing has its own edge token, so other devices and the browser extension are unaffected.
 
@@ -87,7 +87,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | `auth` | app → Manifold | The first frame, within 5 seconds. `token` is the edge token |
 | `ready` | Manifold → app | Authenticated. `heartbeatSec`, `deviceId`, `servers` (`name` and `packs`; no `packs` means every pack is allowed). `origins` is for the extension; ignore it |
 | `device.up` | app → Manifold | Starts the device session (below) |
-| `device.down` | app → Manifold | Ends the device session. `appSession` |
+| `device.down` | app → Manifold | Ends the device session. `appSession`. Also stops an earlier connection of the same edge token that is still open |
 | `device.state` | app → Manifold | A state change. `appSession`, `state`; only the changed fields are needed |
 | `mcp` | both | `appSession`, `payload` (unmodified MCP JSON-RPC) |
 | `ping` / `pong` | both | The app sends `ping` every `heartbeatSec`. Manifold closes the connection after 40 seconds without any frame |
@@ -121,7 +121,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | Code | Reason | What the app does |
 | ---- | ------ | ----------------- |
 | `4401` | The edge token is invalid or was revoked | Do not reconnect; ask the user to pair again |
-| `4409` | Replaced by another device of the same user (one that sent `device.up` later) | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
+| `4409` | Replaced by another device of the same user (one that sent `device.up` later), or `device.down` was sent on another connection of the same device | **Do not reconnect automatically** (the two devices would keep disconnecting each other). Reconnect when the user asks |
 | Others | Network loss, Manifold restarting, ... | Reconnect with exponential backoff (1 s → 30 s, with jitter) and send `device.up` with a new `appSession` |
 
 Calls in progress fail when the connection is lost.

@@ -785,3 +785,56 @@ func TestEdgeDevice_DownFromAnotherDevice_KeepsCatalog(t *testing.T) {
 	down(f.dialDevice(t, "a", "s3"))
 	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 }
+
+// 前の接続がまだ切れていなくても、キルスイッチは同じデバイスの呼び出しをすべて止める。
+func TestEdgeDevice_DownWhilePreviousConnectionLives_StopsBoth(t *testing.T) {
+	for name, secondUp := range map[string]bool{
+		"before device.up": false, "while device.up is pending": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDeviceFixture(t)
+			token := issueEdgeToken(t, f.pairing)
+			first := f.dialDevice(t, token, "s1")
+			first.up(`[]`, `null`)
+			f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+			second := f.dialDevice(t, token, "s2")
+			if secondUp {
+				second.sendUpOnly()
+			}
+			second.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
+			second.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+			require.Contains(t, <-second.errors, "unknown frame type")
+			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+			f.requireCall(t, "device_info", deviceNotConnected, true)
+			first.requireReplaced()
+			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+
+			// device.down を送った接続は残り、上げ直せる。
+			second.appSession = "s3"
+			second.drainInbound()
+			second.up(`[]`, `null`)
+			f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+		})
+	}
+}
+
+// 前の接続の準備が終わっていなくても、あとからツールを公開しない。
+func TestEdgeDevice_DownWhilePreviousConnectionIsPending_StopsBoth(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueEdgeToken(t, f.pairing)
+	first := f.dialDevice(t, token, "s1")
+	first.sendUpOnly()
+	second := f.dialDevice(t, token, "s2")
+	second.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameDeviceDown, AppSession: "s2"})
+	first.requireReplaced()
+	f.requireCall(t, "device_info", deviceNotConnected, true)
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+}
+
+// drainInbound は、応答しなかった前のデバイスセッション宛ての要求を捨てる。
+func (d *fakeDevice) drainInbound() {
+	for len(d.inbound) > 0 {
+		<-d.inbound
+	}
+}

@@ -62,7 +62,7 @@ mcpServers:
 2. 利用者がコードをアプリに入力します。
 3. アプリが `POST /edge/pair` に `{"code": "12345678"}` を送り、`{"token": "<edge token>", "deviceId": "dev_..."}` を受け取ります。
 
-別の `identity` プロファイルのサーバーを足すときは、`{"code": "...", "token": "<今の edge token>"}` を送ると、同じ token に追加されます。
+別の `identity` プロファイルのサーバーを足すときは、`{"code": "...", "token": "<今の edge token>"}` を送ると、同じ token に追加されます。接続中のデバイスには、つなぎ直すまで反映されません。成功したら `/edge/ws` の接続を閉じて、つなぎ直してください。
 
 デバイスを失効させるには、アプリが `POST /edge/unpair` に `{"token": "<edge token>"}` を送ります。接続中のデバイスは 1 分以内に `4401` で切れ、公開していたツールも一覧から消えます。edge token はペアリングごとに別なので、ほかのデバイスやブラウザ拡張には影響しません。
 
@@ -87,7 +87,7 @@ mcpServers:
 | `auth` | アプリ → Manifold | 最初のフレーム。`token` に edge token。5 秒以内に送る |
 | `ready` | Manifold → アプリ | 認証成功。`heartbeatSec`、`deviceId`、`servers`（`name` と `packs`。`packs` が無ければすべて許可）。`origins` は拡張用なので無視する |
 | `device.up` | アプリ → Manifold | デバイスセッションの開始（下記） |
-| `device.down` | アプリ → Manifold | デバイスセッションの終了。`appSession` |
+| `device.down` | アプリ → Manifold | デバイスセッションの終了。`appSession`。同じ edge token の前の接続が残っていれば、そちらも止める |
 | `device.state` | アプリ → Manifold | 状態の変化。`appSession`、`state`。変わった項目だけでよい |
 | `mcp` | 双方向 | `appSession`、`payload`（加工しない MCP の JSON-RPC） |
 | `ping` / `pong` | 双方向 | アプリが `heartbeatSec` ごとに `ping` を送る。Manifold は、40 秒間何も届かないと接続を切る |
@@ -121,7 +121,7 @@ mcpServers:
 | コード | 理由 | アプリの動作 |
 | ------ | ---- | ------------ |
 | `4401` | edge token が無効か、失効した | 再接続しない。ペアリングし直すよう案内する |
-| `4409` | 同じ利用者の別のデバイス（後から `device.up` を送ったもの）に置き換えられた | **自動では再接続しない**（2 台が互いを切り合い続ける）。利用者が操作したら、つなぎ直す |
+| `4409` | 同じ利用者の別のデバイス（後から `device.up` を送ったもの）に置き換えられた。または、同じデバイスのほかの接続で `device.down` を送った | **自動では再接続しない**（2 台が互いを切り合い続ける）。利用者が操作したら、つなぎ直す |
 | それ以外 | 回線の切断、Manifold の再起動など | 指数バックオフ（1 秒 → 30 秒、ジッタ付き）で再接続し、新しい `appSession` で `device.up` を送る |
 
 接続が切れると、実行中の呼び出しはエラーになります。

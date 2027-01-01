@@ -47,6 +47,8 @@ const (
 	deviceMaxEventData       = 16 << 10
 	// deviceMaxQueuedEvents は、監査ログへの書き込みを待つイベントの上限（全デバイスの合計）。
 	deviceMaxQueuedEvents = 256
+	// deviceEventFlushTimeout は、終了時に書き込みを待つ上限。
+	deviceEventFlushTimeout = 5 * time.Second
 )
 
 // deviceSeq は、device.up を受け取った順に番号を振る。
@@ -55,6 +57,9 @@ var deviceSeq atomic.Uint64
 // errDeviceSuperseded は、接続の準備をしている間に、後から device.up を送ったデバイスが先に
 // バインドされていたことを表す。
 var errDeviceSuperseded = errors.New("replaced by another device")
+
+// errDeviceStopped は、接続の準備をしている間に device.down か失効で止められたことを表す。
+var errDeviceStopped = errors.New("stopped while connecting")
 
 // エージェントがそのままユーザーに案内できる文面（docs/device-tools_ja.md「エラー」）。
 var (
@@ -262,7 +267,7 @@ func (g *ReverseGateway) HandleDeviceUp(
 
 // displacedDevicesLocked は、handle が bindings を引き継ぐときに置き換えられる、ほかのデバイスの
 // ハンドルを返す。後から device.up を送ったデバイスがすでに 1 つでも持っていれば、
-// errDeviceSuperseded を返す。g.mu を持って呼ぶこと。
+// errDeviceSuperseded を、handle のデバイスが止められていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
 //
 // Registry.Bind は、古いハンドルがほかの identityKey に残っていると置き換えを知らせない。タブは
 // それでよいが、デバイスは 1 人 1 台なので、1 つでも奪われたら接続ごと切る。残すと、アプリは
@@ -272,6 +277,9 @@ func (g *ReverseGateway) displacedDevicesLocked(
 	bindings []domainedge.Binding,
 	handle *deviceHandle,
 ) (displaced []any, err error) {
+	if handle.device.gone.Load() {
+		return nil, errDeviceStopped
+	}
 	for _, binding := range bindings {
 		current, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
 		h, ok := current.(*deviceHandle)
@@ -316,18 +324,24 @@ func (g *ReverseGateway) ReleaseDevice(
 	identityKeys []domainedge.IdentityKey,
 	device *EdgeDevice,
 ) {
-	handles := make([]any, 0, len(identityKeys))
+	var handles []any
 	for _, identityKey := range identityKeys {
 		if handle, ok := g.registry.Unbind(
 			ctx, identityKey, domainedge.DeviceOrigin, device.appSession, device.connID,
-		); ok {
+		); ok && !slices.Contains(handles, handle) {
 			handles = append(handles, handle)
 		}
 	}
 	if device.gone.Load() {
 		g.ForgetDevice(ctx, device.id, device)
 	}
-	closeUniqueHandles(handles, closeSessionHandle)
+	for _, handle := range handles {
+		// セッションの Close は書き込みの終わりを待つことがある。切れかけた接続では長く掛かる
+		// ので、呼び出し元（接続の読み取りループ）を待たせない。
+		go closeDisplacedSession(
+			context.WithoutCancel(ctx), domainedge.DeviceOrigin, device.connID, handle,
+		)
+	}
 }
 
 // ForgetDevice は、もう戻らないデバイス（device.down か失効）が公開したツールの一覧を消す。まだつながっているデバイスの
@@ -446,7 +460,7 @@ func (g *ReverseGateway) RecordDeviceEvent(
 			g.audit.recordDeviceEvent(ctx, identityKey, device.id, event)
 		}
 	}) {
-		slog.WarnContext(ctx, "dropping a device event: the audit log is not keeping up",
+		slog.WarnContext(ctx, "dropping a device event: the audit queue is full or closed",
 			slog.String("deviceId", device.id))
 	}
 }
@@ -457,18 +471,21 @@ type deviceEventQueue struct {
 	mu      sync.Mutex
 	pending []func()
 	running bool
+	// idle は、running の間だけ持ち、溜まったものを書き終えると閉じる。
+	idle   chan struct{}
+	closed bool
 }
 
-// push は write を順番待ちに加える。いっぱいなら false を返す。
+// push は write を順番待ちに加える。いっぱいか、close のあとなら false を返す。
 func (q *deviceEventQueue) push(write func()) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.pending) >= deviceMaxQueuedEvents {
+	if q.closed || len(q.pending) >= deviceMaxQueuedEvents {
 		return false
 	}
 	q.pending = append(q.pending, write)
 	if !q.running {
-		q.running = true
+		q.running, q.idle = true, make(chan struct{})
 		go q.drain()
 	}
 	return true
@@ -479,6 +496,7 @@ func (q *deviceEventQueue) drain() {
 		q.mu.Lock()
 		if len(q.pending) == 0 {
 			q.running, q.pending = false, nil
+			close(q.idle)
 			q.mu.Unlock()
 			return
 		}
@@ -486,6 +504,40 @@ func (q *deviceEventQueue) drain() {
 		q.pending = slices.Delete(q.pending, 0, 1)
 		q.mu.Unlock()
 		runDeviceEventWrite(write)
+	}
+}
+
+// close は、以後の push を断り、溜まったものを書き終えるまで待つ。その前に ctx が終われば、
+// 書けていない数を返す。
+func (q *deviceEventQueue) close(ctx context.Context) (left int) {
+	q.mu.Lock()
+	q.closed = true
+	running, idle := q.running, q.idle
+	q.mu.Unlock()
+	if !running {
+		return 0
+	}
+	select {
+	case <-idle:
+		return 0
+	case <-ctx.Done():
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.running {
+		return 0
+	}
+	return len(q.pending) + 1 // 書き込み中の 1 件を含む
+}
+
+// Close は、受け付けたデバイスのイベントを監査ログに書き終えるまで待つ。監査ログを閉じる前に
+// 呼ぶこと。出力先が詰まっていても、deviceEventFlushTimeout で諦める。
+func (g *ReverseGateway) Close(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deviceEventFlushTimeout)
+	defer cancel()
+	if left := g.deviceEventQueue.close(ctx); left > 0 {
+		slog.WarnContext(ctx, "device events were not written to the audit log before shutdown",
+			slog.Int("count", left))
 	}
 }
 

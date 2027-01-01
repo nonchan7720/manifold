@@ -471,6 +471,8 @@ func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 		)),
 		mcpsrv.WithDeviceEventAudit(auditLogger),
 	)
+	// closeToolCallRecorders（監査ログを閉じる）より後に defer するので、先に動く。
+	defer reverseGateway.Close(ctx)
 	reverseGateway.Init(ctx)
 	edgeWSHandler := httphandler.NewEdgeWSHandler(edgeCfg, pairingService, reverseGateway)
 	edgePairHandler := httphandler.NewEdgePairHandler(pairingService, edgeCfg,
