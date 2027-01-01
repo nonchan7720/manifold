@@ -596,3 +596,41 @@ func TestEdgePairHandler_Pair_DeviceCodeFromExtension_IsRefused(t *testing.T) {
 	require.JSONEq(t, `{"error":"device_code"}`, rec.Body.String())
 	require.Equal(t, http.StatusOK, pair("").Code)
 }
+
+// タブ用のコードをアプリに入力しても、端末用に追加できたように見せない。すでに端末用の token があると、
+// つないで ready の deviceId を見ても区別できない。コードは残す。
+func TestEdgePairHandler_Pair_WebMCPCodeFromDeviceApp_IsRefused(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	pair := func(body map[string]string) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		handler.Pair(rec, httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/edge/pair", bytes.NewReader(raw)))
+		return rec
+	}
+	deviceCode, err := pairing.IssueDeviceCode(t.Context(), "profile-a")
+	require.NoError(t, err)
+	rec := pair(map[string]string{"code": deviceCode, "provider": "device"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var paired struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &paired))
+
+	tabCode, err := pairing.IssueCode(t.Context(), "profile-b")
+	require.NoError(t, err)
+	rec = pair(map[string]string{"code": tabCode, "token": paired.Token, "provider": "device"})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"webmcp_code"}`, rec.Body.String())
+	bindings, err := pairing.Authenticate(t.Context(), paired.Token)
+	require.NoError(t, err)
+	require.Equal(t, edgeservices.Bindings{
+		Device: []domainedge.IdentityKey{"profile-a"},
+	}, bindings)
+
+	rec = pair(map[string]string{"code": tabCode, "provider": "phone"})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+	require.Equal(t, http.StatusOK, pair(map[string]string{"code": tabCode}).Code)
+}

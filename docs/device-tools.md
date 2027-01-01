@@ -69,12 +69,13 @@ Anyone who can call `/mcp/{name}` as a user can call the tools of that user's de
 
 1. The agent calls the server's `create_pairing_code` and shows the 8-digit code to the user.
 2. The user enters the code in the app.
-3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`. A failure is answered with `{"error": "<code>"}`.
+3. The app sends `{"code": "12345678", "provider": "device"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`. A failure is answered with `{"error": "<code>"}`.
 
 | Status | `error` | What the app does |
 | ------ | ------- | ----------------- |
 | `400` | `invalid_code` | The code is wrong, expired or already used. Ask the user to enter it again or to get a new one |
-| `400` | `invalid_request` | The body has the wrong shape. Send `code` as a string |
+| `400` | `webmcp_code` | The code is from a WebMCP server. Ask the user for a code issued by a device server |
+| `400` | `invalid_request` | The body has the wrong shape. Send `code` as a string and `provider` as `"device"` |
 | `429` | `rate_limited` | Too many attempts from one IP address. Wait |
 | `500` | `internal_error` | The gateway has a problem. The code may have been used up, so get a new one if it keeps failing |
 
@@ -82,9 +83,9 @@ An edge token expires after 30 days without use.
 
 An edge token works only for the kind of server that issued its code. A token received with a code from a `provider: device` server cannot publish the tools of a browser tab (WebMCP), and the token of a browser extension cannot publish the tools of a device. Entering a code from a `provider: device` server in the browser extension is refused with `400` (`device_code`). The code is not used up, so it can still be entered in the app.
 
-The other way around, entering a code from a WebMCP server in the app cannot be refused and is answered with `200`. Before telling the user that pairing is complete, connect and check that `ready` has a `deviceId`. If it does not, ask the user for a code issued by a device server.
+The other way around, a code from a WebMCP server entered in the app is refused with `400` (`webmcp_code`) when the app sends `"provider": "device"`. That code is not used up either. Without `provider`, it is not refused and is answered with `200`. If the token is already paired for a device, connecting does not reveal the mistake, so always send it.
 
-To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. If the current token was revoked or has expired, a new token is issued instead, so always store the `token` and `deviceId` of the response. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
+To add a server that uses another `identity` profile, send `{"code": "...", "provider": "device", "token": "<current edge token>"}`; it is added to the same token. If the current token was revoked or has expired, a new token is issued instead, so always store the `token` and `deviceId` of the response. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every connection that uses the same edge token is closed. Success is answered with `204` (also for an unknown token). On `500` the token may not have been revoked, so keep it and send the request again. Every pairing has its own edge token, so devices and browser extensions that were paired separately are unaffected. A token to which codes of both kinds were added works for both, but revoking it also applies to both.
 

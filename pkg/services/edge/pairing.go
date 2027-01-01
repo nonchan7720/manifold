@@ -313,7 +313,7 @@ func (s *PairingService) ExchangeCode(
 	code string,
 	existingToken string,
 ) (string, error) {
-	return s.exchangeCode(ctx, code, existingToken, false)
+	return s.exchangeCode(ctx, code, existingToken, anyCode)
 }
 
 // ExchangeExtensionCode は、ブラウザ拡張からの ExchangeCode。デバイス用のコードは、使わずに
@@ -324,14 +324,34 @@ func (s *PairingService) ExchangeExtensionCode(
 	code string,
 	existingToken string,
 ) (string, error) {
-	return s.exchangeCode(ctx, code, existingToken, true)
+	return s.exchangeCode(ctx, code, existingToken, webMCPCodeOnly)
 }
+
+// ExchangeDeviceCode は、デバイスのアプリからの ExchangeCode。タブ用のコードは、使わずに
+// ErrWebMCPCode で断る。existingToken にデバイス用の結び付きがすでにあると、つないで確かめても、
+// 今回のコードで増えたのがタブ用のものだと気づけない。
+func (s *PairingService) ExchangeDeviceCode(
+	ctx context.Context,
+	code string,
+	existingToken string,
+) (string, error) {
+	return s.exchangeCode(ctx, code, existingToken, deviceCodeOnly)
+}
+
+// acceptedCode は、exchangeCode が受け付けるコードの種類。
+type acceptedCode int
+
+const (
+	anyCode acceptedCode = iota
+	webMCPCodeOnly
+	deviceCodeOnly
+)
 
 func (s *PairingService) exchangeCode(
 	ctx context.Context,
 	code string,
 	existingToken string,
-	fromExtension bool,
+	accepted acceptedCode,
 ) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/ExchangeCode")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -356,8 +376,12 @@ func (s *PairingService) exchangeCode(
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return "", fmt.Errorf("edge: decode pairing code data: %w", err)
 	}
-	if fromExtension && strings.HasPrefix(data.IdentityKey, deviceBindingPrefix) {
+	forDevice := strings.HasPrefix(data.IdentityKey, deviceBindingPrefix)
+	switch {
+	case accepted == webMCPCodeOnly && forDevice:
 		return "", ErrDeviceCode
+	case accepted == deviceCodeOnly && !forDevice:
+		return "", ErrWebMCPCode
 	}
 	// 読み出しと削除の間に同じコードの要求が並ぶと両方が通るので、先に使用済みの印を取った
 	// 要求だけを進める（別レプリカの要求も含めて 1 回だけ使える）。
