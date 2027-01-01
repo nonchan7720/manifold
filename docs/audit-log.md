@@ -2,7 +2,7 @@
 
 [← Documentation](../README.md#documentation) · [日本語](audit-log_ja.md)
 
-Every `tools/call`, `resources/read` and [device event](device-tools.md#events) writes one JSON line, separate from the application log.
+Every `tools/call`, `resources/read` and [device event](device-tools.md#events) writes one JSON line, separate from the application log. Device events are [dropped over the rate limit and while the output is stalled](device-tools.md#events), so a missing line does not prove that no event occurred.
 
 ```yaml
 audit:

@@ -948,21 +948,35 @@ func TestEdgeDevice_DisallowedPack_IsUnknownTool(t *testing.T) {
 	require.True(t, isError)
 }
 
-// 準備中に止めたデバイスは、使われているほかのデバイスを置き換えない。接続が切れたあとに失効したときも
-// 同じ。
+// 準備中に止めたか、接続が切れたデバイスは、使われているほかのデバイスを置き換えない。
 func TestEdgeDevice_StoppedDuringUp_KeepsOtherDevice(t *testing.T) {
+	disconnect := func(t *testing.T, f *deviceFixture, d *fakeDevice) {
+		t.Helper()
+		session := f.handler.conns.all(d.ready.DeviceID)[0]
+		require.NoError(t, d.conn.CloseNow())
+		require.Eventually(t, func() bool {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			return session.closed
+		}, 5*time.Second, 5*time.Millisecond)
+	}
 	for name, stop := range map[string]func(*testing.T, *deviceFixture, *fakeDevice, string){
 		"device.down": func(_ *testing.T, _ *deviceFixture, d *fakeDevice, _ string) { d.down("s2") },
+		"disconnect": func(t *testing.T, f *deviceFixture, d *fakeDevice, _ string) {
+			disconnect(t, f, d)
+		},
+		"disconnect after resent up": func(
+			t *testing.T, f *deviceFixture, d *fakeDevice, _ string,
+		) {
+			d.up(`[]`, `null`)
+			d.send(mcpsrv.EdgeEnvelope{Type: "unknown"})
+			require.Contains(t, <-d.errors, "unknown frame type") // 送り直した device.up は受け取り済み
+			disconnect(t, f, d)
+		},
 		"unpair after disconnect": func(
 			t *testing.T, f *deviceFixture, d *fakeDevice, token string,
 		) {
-			session := f.handler.conns.all(d.ready.DeviceID)[0]
-			require.NoError(t, d.conn.CloseNow())
-			require.Eventually(t, func() bool {
-				session.mu.Lock()
-				defer session.mu.Unlock()
-				return session.closed
-			}, 5*time.Second, 5*time.Millisecond)
+			disconnect(t, f, d)
 			require.NoError(t, f.pairing.Revoke(t.Context(), token))
 			f.handler.DisconnectRevoked(t.Context(), d.ready.DeviceID)
 		},
@@ -996,7 +1010,7 @@ func TestEdgeDevice_StoppedDuringUp_KeepsOtherDevice(t *testing.T) {
 			require.Eventually(t, func() bool {
 				session.mu.Lock()
 				defer session.mu.Unlock()
-				return session.pendingAppUps == 0 && len(session.startingDevices) == 0
+				return session.pendingAppUps == 0
 			}, 5*time.Second, 5*time.Millisecond)
 			f.requireCall(t, "device_info", "called device_info", false)
 			require.Empty(t, used.closed)
@@ -1230,6 +1244,8 @@ type hookedRegistry struct {
 	domainedge.Registry
 
 	beforeBind, beforeUnbind, afterUnbind func()
+	// beforeDrop は、接続のバインドをまとめて外す直前に呼ぶ。nil なら何もしない。
+	beforeDrop func()
 	// dropped は、最初に接続のバインドがまとめて外されたときに閉じる。
 	dropped  chan struct{}
 	dropOnce sync.Once
@@ -1253,6 +1269,9 @@ func (r *hookedRegistry) Unbind(
 func (r *hookedRegistry) DropConnection(
 	ctx context.Context, connID string,
 ) []domainedge.DroppedBinding {
+	if r.beforeDrop != nil {
+		r.beforeDrop()
+	}
 	defer r.dropOnce.Do(func() { close(r.dropped) })
 	return r.Registry.DropConnection(ctx, connID)
 }
@@ -1477,4 +1496,67 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// 一覧を公開したあとに切れた接続は、チャネルを閉じてからバインドを外すまでの間も、次の接続からの
+// device.down に従う。キルスイッチのあとに一覧を残さない。
+func TestEdgeDevice_DownWhilePreviousIsDropped_ClearsCatalog(t *testing.T) {
+	for name, afterDrop := range map[string]bool{"still bound": false, "after the drop": true} {
+		t.Run(name, func(t *testing.T) {
+			noop := func() {}
+			dropping, release := make(chan struct{}), make(chan struct{})
+			registry := &hookedRegistry{
+				Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
+				beforeBind: noop, beforeUnbind: noop, afterUnbind: noop,
+			}
+			registry.beforeDrop = sync.OnceFunc(func() {
+				close(dropping)
+				<-release
+			})
+			f := newDeviceFixtureWithRegistry(t, registry)
+			token := issueDeviceToken(t, f.pairing)
+			previous := f.dialDevice(t, token, "s1")
+			deviceID := previous.ready.DeviceID
+			previous.up(`[]`, `null`)
+			f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+			d := f.dialDevice(t, token, "s2")
+
+			require.NoError(t, previous.conn.CloseNow())
+			<-dropping
+			if afterDrop {
+				close(release)
+				<-registry.dropped
+			}
+			require.True(t, f.gateway.HasDeviceCatalog(deviceID))
+			d.down("s2")
+			if !afterDrop {
+				close(release)
+			}
+			require.Eventually(t, func() bool {
+				return len(f.handler.conns.all(deviceID)) == 1
+			}, 5*time.Second, 5*time.Millisecond)
+			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+		})
+	}
+}
+
+// 前の接続で受けた停止は、その接続でデバイスを動かしていなければ、あとから公開した一覧を消さない。
+func TestEdgeDevice_IdlePreviousCloses_KeepsLaterCatalog(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	idle := f.dialDevice(t, token, "s1")
+	deviceID := idle.ready.DeviceID
+	d := f.dialDevice(t, token, "s2")
+	d.down("s2")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+
+	for i, conn := range []*fakeDevice{d, idle} {
+		require.NoError(t, conn.conn.CloseNow())
+		require.Eventually(t, func() bool {
+			return len(f.handler.conns.all(deviceID)) == 1-i
+		}, 5*time.Second, 5*time.Millisecond)
+	}
+	require.Equal(t,
+		[]string{"browser_navigate", "create_pairing_code", "device_info"}, f.tools(t, "phone"))
 }

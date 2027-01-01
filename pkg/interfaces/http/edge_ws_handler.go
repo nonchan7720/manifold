@@ -307,9 +307,6 @@ type edgeConnSession struct {
 	// deviceStopped は、同じデバイスのあとから張った接続で device.down を受けたあと true。以後の
 	// device.up は受け付けない。
 	deviceStopped bool
-	// startingDevices は、device.up を処理中のデバイス。接続が切れて channels から消えたあとも、処理が
-	// 終わるまで残る。
-	startingDevices []*mcpsrv.EdgeDevice
 	// tokenRevoked は、この接続の edge token が失効したと分かっていれば true。
 	tokenRevoked bool
 }
@@ -418,22 +415,24 @@ func (s *edgeConnSession) run(ctx context.Context) {
 	// callTimeout まで待ち続ける。
 	device := s.closeAllChannels()
 	s.gateway.DropConnection(cleanupCtx, s.connID)
-	s.forgetIfRevoked(cleanupCtx, device)
+	s.forgetIfStopped(cleanupCtx, device)
 }
 
-// forgetIfRevoked は、切れた接続のデバイスが失効していれば、公開していたツールの一覧を消す。
-// 失効したデバイスは戻ってこない。アプリは失効（/edge/unpair）の直後に接続を閉じるので、
-// 接続中の定期的な確認（revoked）だけでは気づけない。
+// forgetIfStopped は、切れた接続のデバイスが失効したか、あとから張った接続で device.down を受けていれば、
+// 公開していたツールの一覧を消す。アプリは失効（/edge/unpair）の直後に接続を閉じるので、接続中の定期的な
+// 確認（revoked）だけでは気づけない。
 //
-// バインドを外す側は、外したあとに必ず呼ぶ。失効が先なら、ここで気づいて消す。あとなら、失効させた側が
-// 外れていることを見て消す。先に確かめると、確認とバインドの解除の間に失効したとき、
-// /edge/unpair の側（ForgetDevice）もつながっているとみなして残してしまう。
-func (s *edgeConnSession) forgetIfRevoked(ctx context.Context, device *mcpsrv.EdgeDevice) {
+// バインドを外す側は、外したあとに必ず呼ぶ。失効や device.down が先なら、ここで気づいて消す。あとなら、
+// それを処理する側（ForgetDevice）が、外れていることを見て消す。先に確かめると、確認とバインドの解除の
+// 間に止められたとき、ForgetDevice もつながっているとみなして残してしまう。
+func (s *edgeConnSession) forgetIfStopped(ctx context.Context, device *mcpsrv.EdgeDevice) {
 	s.mu.Lock()
-	revoked := s.tokenRevoked
+	// device.down は、この接続でデバイスを動かしていたときだけ効かせる。動かしていなければ、残って
+	// いるのは、ほかの接続があとから公開した一覧かもしれない。
+	stopped := s.tokenRevoked || (device != nil && s.deviceStopped)
 	s.mu.Unlock()
-	if revoked {
-		// 失効を知らされているので、ストアに確かめない。障害で確かめられないと、一覧が残る。
+	if stopped {
+		// 知らされているので、ストアに確かめない。障害で確かめられないと、一覧が残る。
 		s.gateway.ForgetDevice(ctx, s.deviceID, device)
 		return
 	}
@@ -460,6 +459,7 @@ func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	for key, tab := range s.channels {
 		if tab.device != nil {
 			device = tab.device
+			device.Disconnected()
 		}
 		close(tab.ch)
 		delete(s.channels, key)
@@ -473,7 +473,6 @@ func (s *edgeConnSession) markRevoked() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tokenRevoked = true
-	s.stopStartingDevicesLocked()
 }
 
 // stopDevice は、同じデバイスのあとから張った接続で device.down を受けたときに呼ぶ。この接続でデバイス
@@ -483,21 +482,12 @@ func (s *edgeConnSession) markRevoked() {
 func (s *edgeConnSession) stopDevice(ctx context.Context) {
 	s.mu.Lock()
 	s.deviceStopped = true
-	s.stopStartingDevicesLocked()
 	running := s.hasDeviceLocked()
 	s.mu.Unlock()
 	if !running {
 		return // ブラウザのタブをつないでいる接続かもしれないので、device.up が届くまでは閉じない
 	}
 	s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
-}
-
-// stopStartingDevicesLocked は、処理中の device.up を止める。接続が切れたあとも処理中のものは channels に
-// 無い。止めないと、あとから一覧を公開して残し、使われているほかのデバイスも置き換える。s.mu を持って呼ぶこと。
-func (s *edgeConnSession) stopStartingDevicesLocked() {
-	for _, device := range s.startingDevices {
-		device.Stop()
-	}
 }
 
 // stop は、この接続での呼び出しをすぐに止め、code で接続を閉じる。別のゴルーチンから呼んでよい。
@@ -680,9 +670,6 @@ func (s *edgeConnSession) startUp(
 		}
 	}
 	s.channels[key] = tab
-	if device != nil {
-		s.startingDevices = append(s.startingDevices, device)
-	}
 	s.pendingAppUps++
 	s.appUps.Add(1)
 	previousReady := s.lastAppUp[serialKey]
@@ -700,12 +687,6 @@ func (s *edgeConnSession) startUp(
 			close(tab.ready)
 			s.mu.Lock()
 			s.pendingAppUps--
-			s.startingDevices = slices.DeleteFunc(
-				s.startingDevices,
-				func(d *mcpsrv.EdgeDevice) bool {
-					return d == device
-				},
-			)
 			if s.lastAppUp[serialKey] == tab.ready {
 				delete(s.lastAppUp, serialKey)
 			}
@@ -845,8 +826,9 @@ func (s *edgeConnSession) bringAppUp(
 	if tab.device != nil {
 		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.bindings.Device, tab.device)
 		if !current {
-			// 切断の後始末が済んだあとに公開していると、その間の失効では一覧が消えていない。
-			s.forgetIfRevoked(context.WithoutCancel(ctx), tab.device)
+			// 切断の後始末が済んだあとに公開していると、その間の失効や device.down では一覧が消えて
+			// いない。
+			s.forgetIfStopped(context.WithoutCancel(ctx), tab.device)
 		}
 	} else {
 		s.gateway.HandleAppDown(
