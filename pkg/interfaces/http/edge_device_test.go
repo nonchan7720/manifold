@@ -1634,3 +1634,188 @@ func TestEdgeDevice_IdlePreviousCloses_KeepsLaterCatalog(t *testing.T) {
 	require.Equal(t,
 		[]string{"browser_navigate", "create_pairing_code", "device_info"}, f.tools(t, "phone"))
 }
+
+// blockFirst は、最初の呼び出しだけを release が閉じるまで止める関数を返す。止まったら reached を閉じる。
+func blockFirst() (hook func(), reached <-chan struct{}, release func()) {
+	var used atomic.Bool
+	reachedCh, releaseCh := make(chan struct{}), make(chan struct{})
+	return func() {
+		if used.CompareAndSwap(false, true) {
+			close(reachedCh)
+			<-releaseCh
+		}
+	}, reachedCh, func() { close(releaseCh) }
+}
+
+func (f *deviceFixture) waitConns(t *testing.T, deviceID string, want int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(f.handler.conns.all(deviceID)) == want
+	}, 5*time.Second, 5*time.Millisecond)
+}
+
+// device.down で止めた接続の後始末が遅れても、そのあとに公開した一覧は消さない。一覧は、切断だけなら
+// 残すため。
+func TestEdgeDevice_LateCleanupAfterDown_KeepsLaterCatalog(t *testing.T) {
+	later := []string{"browser_navigate", "create_pairing_code", "device_info"}
+
+	t.Run("dropped connection", func(t *testing.T) {
+		noop := func() {}
+		hook, dropping, release := blockFirst()
+		registry := &hookedRegistry{
+			Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
+			beforeBind: noop, beforeUnbind: noop, afterUnbind: noop, beforeDrop: hook,
+		}
+		f := newDeviceFixtureWithRegistry(t, registry)
+		token := issueDeviceToken(t, f.pairing)
+		previous := f.dialDevice(t, token, "s1")
+		deviceID := previous.ready.DeviceID
+		previous.up(`[]`, `null`)
+		f.eventuallyTools(t, "phone", later...)
+		d := f.dialDevice(t, token, "s2")
+		require.NoError(t, previous.conn.CloseNow())
+		<-dropping
+
+		d.down("s2")
+		d.up(`[]`, `null`)
+		f.eventuallyCall(t, "device_info", "called device_info")
+		require.NoError(t, d.conn.CloseNow())
+		f.waitConns(t, deviceID, 1)
+		release()
+		f.waitConns(t, deviceID, 0)
+		require.Equal(t, later, f.tools(t, "phone"))
+	})
+
+	t.Run("pending device.up", func(t *testing.T) {
+		var armed atomic.Bool
+		hook, building, release := blockFirst()
+		f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(
+			func(string) []mcp.Middleware {
+				if armed.Load() {
+					hook()
+				}
+				return nil
+			}))
+		token := issueDeviceToken(t, f.pairing)
+		pending := f.dialDevice(t, token, "s1")
+		deviceID := pending.ready.DeviceID
+		session := f.handler.conns.all(deviceID)[0]
+		armed.Store(true)
+		pending.up(`[]`, `null`)
+		<-building
+		pending.down("s1")
+
+		d := f.dialDevice(t, token, "s2")
+		d.up(`[]`, `null`)
+		f.eventuallyCall(t, "device_info", "called device_info")
+		require.NoError(t, d.conn.CloseNow())
+		f.waitConns(t, deviceID, 1)
+		release()
+		require.Eventually(t, func() bool {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			return session.pendingAppUps == 0
+		}, 5*time.Second, 5*time.Millisecond)
+		require.Equal(t, later, f.tools(t, "phone"))
+	})
+}
+
+func (f *deviceFixture) eventuallyCall(t *testing.T, tool, want string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		result, err := f.agent(t, "phone").CallTool(t.Context(), &mcp.CallToolParams{Name: tool})
+		if err != nil {
+			return false
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		return ok && strings.Contains(text.Text, want)
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// 一部の identityKey だけを別のデバイスに奪われて切られた接続も、後始末が終わるまでは次の接続からの
+// device.down に従う。
+func TestEdgeDevice_DownWhilePartlyReplacedIsDropped_ClearsCatalog(t *testing.T) {
+	noop := func() {}
+	hook, dropping, release := blockFirst()
+	registry := &hookedRegistry{
+		Registry: edgeservices.NewInMemoryRegistry(), dropped: make(chan struct{}),
+		beforeBind: noop, beforeUnbind: noop, afterUnbind: noop, beforeDrop: hook,
+	}
+	f := newDeviceFixtureWithRegistry(t, registry)
+	f.serveSessions(t, map[string][]domainedge.IdentityKey{
+		"both": {domainedge.StaticIdentityKey, "other"},
+		"one":  {domainedge.StaticIdentityKey},
+	}, func(session *edgeConnSession) {
+		session.conns = &f.handler.conns
+		session.conns.add(session)
+	})
+	both := f.dialDevice(t, "both", "s1")
+	both.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+	f.dialDevice(t, "one", "s2").up(`[]`, `null`)
+	both.requireReplaced()
+	<-dropping
+
+	again := f.dialDevice(t, "both", "s3")
+	again.down("s3")
+	require.True(t, f.gateway.HasDeviceCatalog("dev_both"))
+	release()
+	require.Eventually(t, func() bool {
+		return !f.gateway.HasDeviceCatalog("dev_both")
+	}, 3*time.Second, 5*time.Millisecond)
+}
+
+// 置き換えられた接続を切る処理が遅れても、その間に同じ接続で始め直したセッションは切らない。
+func TestEdgeDevice_LateCloseReplaced_KeepsRestartedSession(t *testing.T) {
+	f := newDeviceFixture(t)
+	d := f.dialDevice(t, issueDeviceToken(t, f.pairing), "s1")
+	d.up(`[]`, `null`)
+	f.eventuallyTools(t, "phone", "browser_navigate", "create_pairing_code", "device_info")
+	session := f.handler.conns.all(d.ready.DeviceID)[0]
+	session.mu.Lock()
+	replaced := session.channels[bindingChanKey("", "s1")].device
+	session.mu.Unlock()
+	require.NotNil(t, replaced)
+
+	d.down("s1")
+	d.send(mcpsrv.EdgeEnvelope{
+		Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s2",
+	})
+	require.Eventually(t, func() bool {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return session.channels[bindingChanKey("", "s2")] != nil
+	}, 5*time.Second, 5*time.Millisecond)
+	session.closeReplaced(replaced)
+	d.down("s2") // 接続が切れていれば、応答が返らない
+	require.Empty(t, d.closed)
+}
+
+// device.down は、届いた時点で残っている同じデバイスの一覧をすべて消す。処理中の device.up より
+// あとに、別の接続が公開したものも残さない。
+func TestEdgeDevice_DownWhilePending_ClearsLaterCatalog(t *testing.T) {
+	var armed atomic.Bool
+	hook, building, release := blockFirst()
+	f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(
+		func(string) []mcp.Middleware {
+			if armed.Load() {
+				hook()
+			}
+			return nil
+		}))
+	defer release()
+	token := issueDeviceToken(t, f.pairing)
+	pending := f.dialDevice(t, token, "s1")
+	armed.Store(true)
+	pending.up(`[]`, `null`)
+	<-building
+
+	d := f.dialDevice(t, token, "s2")
+	d.up(`[]`, `null`)
+	f.eventuallyCall(t, "device_info", "called device_info")
+	require.NoError(t, d.conn.CloseNow())
+	f.waitConns(t, d.ready.DeviceID, 1)
+	require.True(t, f.gateway.HasDeviceCatalog(d.ready.DeviceID))
+	pending.down("s1")
+	require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
+}

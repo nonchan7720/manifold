@@ -314,6 +314,8 @@ type edgeConnSession struct {
 	// deviceStopped は、同じデバイスのあとから張った接続で device.down を受けたあと true。以後の
 	// device.up は受け付けない。
 	deviceStopped bool
+	// closedDevice は、接続を閉じたときに動いていた（準備中を含む）デバイス。無ければ nil。
+	closedDevice *mcpsrv.EdgeDevice
 	// tokenRevoked は、この接続の edge token が失効したと分かっていれば true。
 	tokenRevoked bool
 }
@@ -438,9 +440,10 @@ func (s *edgeConnSession) run(ctx context.Context) {
 	// EOF になり、実行中の tools/call がすぐ失敗する。DropConnection（セッションの Close）を
 	// 先に呼ぶと、Close が実行中の呼び出しの終了を待ち、その呼び出しは応答の来ない接続を
 	// callTimeout まで待ち続ける。
-	device := s.closeAllChannels()
+	s.closeAllChannels()
 	s.gateway.DropConnection(cleanupCtx, s.connID)
-	s.forgetIfStopped(cleanupCtx, device)
+	// 先に stop や closeReplaced が閉じていることもあるので、閉じたときに動いていたものを使う。
+	s.forgetIfStopped(cleanupCtx, s.deviceAtClose())
 }
 
 // forgetIfStopped は、切れた接続のデバイスが失効したか、あとから張った接続で device.down を受けていれば、
@@ -454,12 +457,16 @@ func (s *edgeConnSession) forgetIfStopped(ctx context.Context, device *mcpsrv.Ed
 	s.mu.Lock()
 	// device.down は、この接続でデバイスを動かしていたときだけ効かせる。動かしていなければ、残って
 	// いるのは、ほかの接続があとから公開した一覧かもしれない。
-	stopped := s.tokenRevoked || (device != nil && s.deviceStopped)
+	revoked, stopped := s.tokenRevoked, device != nil && s.deviceStopped
 	s.mu.Unlock()
-	if stopped {
+	if revoked {
 		// 知らされているので、ストアに確かめない。障害で確かめられないと、一覧が残る。
 		s.gateway.ForgetDevice(ctx, s.deviceID, device)
 		return
+	}
+	if stopped {
+		// 失効と違い、止めたあとに公開し直していることがある。失効の確認は続ける。
+		s.gateway.ForgetStoppedDevice(ctx, device)
 	}
 	if s.reauthenticate == nil || (device == nil && !s.gateway.HasDeviceCatalog(s.deviceID)) {
 		return
@@ -480,16 +487,28 @@ func (s *edgeConnSession) forgetIfStopped(ctx context.Context, device *mcpsrv.Ed
 func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.closeAllChannelsLocked()
+}
+
+func (s *edgeConnSession) closeAllChannelsLocked() (device *mcpsrv.EdgeDevice) {
 	s.closed = true
 	for key, tab := range s.channels {
 		if tab.device != nil {
 			device = tab.device
 			device.Disconnected()
+			s.closedDevice = device
 		}
 		close(tab.ch)
 		delete(s.channels, key)
 	}
 	return device
+}
+
+// deviceAtClose は、接続を閉じたときに動いていたデバイスを返す。無ければ nil。
+func (s *edgeConnSession) deviceAtClose() *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closedDevice
 }
 
 // markRevoked は、この接続の edge token が失効したことを記録する。接続がすでに閉じかけていて stop が
@@ -525,10 +544,23 @@ func (s *edgeConnSession) stop(ctx context.Context, code websocket.StatusCode, r
 	go func() { _ = s.conn.Close(code, reason) }()
 }
 
-// closeReplaced は、別のデバイスに置き換えられた接続を閉じる。別の接続のゴルーチンから
+// closeReplaced は、device が別のデバイスに置き換えられた接続を閉じる。別の接続のゴルーチンから
 // 呼ばれる。Close は相手の応答を待つので、先にチャネルを閉じて実行中の呼び出しを止める。
-func (s *edgeConnSession) closeReplaced() {
-	s.closeAllChannels()
+//
+// 遅れて呼ばれるまでの間に、アプリが device.down や device.up を送り直していれば閉じない。閉じると、
+// あとから始めたセッションまで 4409 で切れ、利用者が操作するまで戻らない。
+func (s *edgeConnSession) closeReplaced(device *mcpsrv.EdgeDevice) {
+	s.mu.Lock()
+	running := false
+	for _, tab := range s.channels {
+		running = running || tab.device == device
+	}
+	if !running {
+		s.mu.Unlock()
+		return
+	}
+	s.closeAllChannelsLocked()
+	s.mu.Unlock()
 	_ = s.conn.Close(closeStatusReplaced, "replaced by another device")
 }
 
