@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.33.1](https://github.com/nonchan7720/manifold/compare/v1.33.0...v1.33.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update go patch dependencies ([#671](https://github.com/nonchan7720/manifold/issues/671)) ([1523d48](https://github.com/nonchan7720/manifold/commit/1523d483f8a10159c255a98572d27764fe896f04))
+* **deps:** update module github.com/aws/smithy-go to v1.32.1 ([#674](https://github.com/nonchan7720/manifold/issues/674)) ([68ace02](https://github.com/nonchan7720/manifold/commit/68ace0298e810f59e57eda50e578c054f11aed0c))
+* **deps:** update module github.com/go-viper/mapstructure/v2 to v2.6.0 ([#663](https://github.com/nonchan7720/manifold/issues/663)) ([ae443b0](https://github.com/nonchan7720/manifold/commit/ae443b08882661128406a6527391c667bc3b0a9f))
+* **openapi:** スキーマの無いメディアタイプと併記されたフォームの値を送る ([#669](https://github.com/nonchan7720/manifold/issues/669)) ([53bd3fa](https://github.com/nonchan7720/manifold/commit/53bd3fa863e1097799df5fe611df9818a574456f))
+* **security:** 保存したファイルの ID を、ログとトレースに残さない ([#666](https://github.com/nonchan7720/manifold/issues/666)) ([73a0cd3](https://github.com/nonchan7720/manifold/commit/73a0cd34e6d9701c40d2bb967db966fa0348501e))
+* **security:** 保存したファイルの署名付き URL と監査ログの引数にも、ID を残さない ([#678](https://github.com/nonchan7720/manifold/issues/678)) ([2145a59](https://github.com/nonchan7720/manifold/commit/2145a5984195e92ece085d840340a26e5907ece2))
+
+
+### Miscellaneous
+
+* **deps:** lock file maintenance ([#667](https://github.com/nonchan7720/manifold/issues/667)) ([a5b4d5c](https://github.com/nonchan7720/manifold/commit/a5b4d5cb6a896936bf386646eb82b523c5098f4c))
+* **deps:** lock file maintenance ([#668](https://github.com/nonchan7720/manifold/issues/668)) ([90cbcd5](https://github.com/nonchan7720/manifold/commit/90cbcd531efaf5e12a801b8f0f83c2dde7cae44e))
+* **deps:** update dependency vite to v8.4.5 ([#670](https://github.com/nonchan7720/manifold/issues/670)) ([7ecf695](https://github.com/nonchan7720/manifold/commit/7ecf695809ae59b1cc1fcdfbb1c09d3bceaf887a))
+* **deps:** update dependency vite to v8.4.6 ([#677](https://github.com/nonchan7720/manifold/issues/677)) ([325b9cd](https://github.com/nonchan7720/manifold/commit/325b9cd883868943cac7d5a525c8e0fba8e85cd6))
+* **deps:** update golangci/golangci-lint-action action to v10 ([#657](https://github.com/nonchan7720/manifold/issues/657)) ([37f9798](https://github.com/nonchan7720/manifold/commit/37f97983f05fbbd948b198d1e6a63fc7c8e69e5a))
+* **deps:** update jdx/mise-action action to v5.7.0 ([#675](https://github.com/nonchan7720/manifold/issues/675)) ([9e6ada2](https://github.com/nonchan7720/manifold/commit/9e6ada2dcedbcb3be7b82cbed578cbfcbfcaa6bc))
+* **deps:** update neo4j:5.26.35 docker digest to 1d8d184 ([#656](https://github.com/nonchan7720/manifold/issues/656)) ([672f0a1](https://github.com/nonchan7720/manifold/commit/672f0a1329e28d26dd6d1041327017acf631be3a))
+* GitHub Sponsors の支援導線を追加 ([#673](https://github.com/nonchan7720/manifold/issues/673)) ([a57bbe6](https://github.com/nonchan7720/manifold/commit/a57bbe60208d0466075fcbf1f89ddf125f4a2665))
+* **main:** release guardrails 1.26.4 ([#492](https://github.com/nonchan7720/manifold/issues/492)) ([dd446ac](https://github.com/nonchan7720/manifold/commit/dd446ac302d1d592ccf39b0bb5f9a31659572a68))
+* **main:** release guardrails 1.26.5 ([#672](https://github.com/nonchan7720/manifold/issues/672)) ([ead52af](https://github.com/nonchan7720/manifold/commit/ead52af2643d50c308c3137e9ae35bceb7554a1f))
+
+
+### Documentation
+
+* **a2a:** url にパスがあるときの Agent Card の取得先を、実際の動作に合わせる ([#676](https://github.com/nonchan7720/manifold/issues/676)) ([8603e57](https://github.com/nonchan7720/manifold/commit/8603e57c26fd2bcfd17f255e65a05fd0b41905df))
+
 ## [1.33.0](https://github.com/nonchan7720/manifold/compare/v1.32.1...v1.33.0) (2026-12-27)
 
 
