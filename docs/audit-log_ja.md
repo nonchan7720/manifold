@@ -2,7 +2,7 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](audit-log.md)
 
-`tools/call` と `resources/read`、[デバイスのイベント](device-tools_ja.md#イベント)ごとに、アプリケーションログとは別に JSON を 1 行書きます。ただし、デバイスのイベントは、[上限を超えた分や、出力が詰まっている間の分を捨てます](device-tools_ja.md#イベント)。行が無くても、イベントが無かったとは限りません。
+`tools/call` と `resources/read`、[デバイスのイベント](device-tools_ja.md#イベント)ごとに、アプリケーションログとは別に JSON を 1 行書きます。複数の `identity` プロファイルでペアリングしたデバイスのイベントは、プロファイルごとに 1 行になります。ただし、デバイスのイベントは、[形の違うもの、上限を超えた分、出力が詰まっている間の分を捨てます](device-tools_ja.md#イベント)。行が無くても、イベントが無かったとは限りません。
 
 ```yaml
 audit:
@@ -25,10 +25,10 @@ audit:
 
 ## 秘密情報を伏せる（`audit.redact`）
 
-記録を書く前に、記録する `arguments`・`resource`・`error` から秘密情報を `[REDACTED]` に置き換えます。外部は呼ばず、プロセス内で処理します。
+記録を書く前に、記録する `arguments`・`resource`・`error` と、デバイスのイベントの `type`・`at`・`data` から秘密情報を `[REDACTED]` に置き換えます。外部は呼ばず、プロセス内で処理します。
 
-- **キー名**: キー名が `password`・`passwd`・`secret`・`token`・`apikey`・`authorization`・`cookie`・`privatekey`・`credential`・`credentials` のいずれかで終わる引数の値を、階層を問わず伏せます。大文字小文字と `-`・`_`・`.` は無視します（`githubToken`・`client_secret`・`X-Api-Key` は一致し、`max_tokens` は一致しません）。`redact.keys` でこの一覧に名前を足せます。
-- **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値・リソースの URI・エラーメッセージの中の一致した部分を伏せます。
+- **キー名**: キー名が `password`・`passwd`・`secret`・`token`・`apikey`・`authorization`・`cookie`・`privatekey`・`credential`・`credentials` のいずれかで終わる引数（イベントの `data` も同じ）の値を、階層を問わず伏せます。大文字小文字と `-`・`_`・`.` は無視します（`githubToken`・`client_secret`・`X-Api-Key` は一致し、`max_tokens` は一致しません）。`redact.keys` でこの一覧に名前を足せます。
+- **パターン**: `redact.patterns` は正規表現（Go の RE2）で、文字列の引数の値・リソースの URI・エラーメッセージ・イベントの `type`・`at`・`data` の中の一致した部分を伏せます。
 - **保存したファイルの URL**: [`storage`](files_ja.md#バイナリの保存とリソースリンクstorage) に保存したファイルのダウンロード URL と署名付き URL は、引数の値だけでなくキー名の中でも、ファイルの ID を `REDACTED` に置き換えます。ID を知っていれば、認証なしでファイルを取得できるためです。設定では無効にできません。`redact.patterns` は、ID を置き換える前の値に当てます。署名付き URL の見分け方と、置き換えない ID については、[トレースとログに記録する URL](observability_ja.md#トレースとログに記録する-url)を参照してください。
 
 ```yaml
@@ -46,8 +46,8 @@ audit:
 
 | フィールド         | 型     | 説明 |
 | ------------------ | ------ | ---- |
-| `enabled`          | bool   | `tools/call` と `resources/read` ごとに JSON を 1 行書く（[監査ログ](#監査ログaudit) 参照） |
+| `enabled`          | bool   | `tools/call` と `resources/read`、デバイスのイベントごとに JSON を書く（[監査ログ](#監査ログaudit) 参照） |
 | `output`           | string | `stdout`・`stderr`（デフォルト）・ファイルパス（追記） |
-| `includeArguments` | bool   | 呼び出しの引数も記録する（デフォルト: `false`） |
-| `redact.keys`      | []string | 既定に加えて値を伏せる引数のキー名（[秘密情報を伏せる](#秘密情報を伏せるauditredact) 参照） |
-| `redact.patterns`  | []string | 文字列の引数の値とエラーメッセージから伏せる正規表現 |
+| `includeArguments` | bool   | 呼び出しの引数と、デバイスのイベントの `data` も記録する（デフォルト: `false`）。`data` には通知の本文などの個人情報が入りうる |
+| `redact.keys`      | []string | 既定に加えて値を伏せる、引数とイベントの `data` のキー名（[秘密情報を伏せる](#秘密情報を伏せるauditredact) 参照） |
+| `redact.patterns`  | []string | 文字列の引数の値、リソースの URI、エラーメッセージ、イベントの `type`・`at`・`data` から伏せる正規表現 |

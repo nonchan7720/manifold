@@ -14,6 +14,10 @@ var (
 	// revoked.
 	ErrInvalidToken = errors.New("edge: invalid or expired edge token")
 
+	// ErrRevokeIncomplete は、edge token は失効した（もう認証されない）が、古いエントリを消せなかった
+	// ときに返す。同じ token で Revoke をやり直すと、残りを消せる。
+	ErrRevokeIncomplete = errors.New("edge: the edge token is revoked, but its entries remain")
+
 	// ErrRateLimited is returned when a pairing code is requested again for
 	// the same identityKey within the rate-limit window.
 	ErrRateLimited = errors.New("edge: pairing code requested too soon, try again shortly")

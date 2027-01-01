@@ -624,7 +624,7 @@ const revokedTokenTTL = 2 * edgeTokenSlidingTTL
 //
 // エントリを消すだけでは足りない。appendMu は別のレプリカには効かないので、消す前の値を読んだ
 // レプリカが、旧形式からの引き継ぎやバインディングの追加で書き戻すことがある。そのため、
-// 書き戻されても認証しないように、別のキーに印を残す。
+// 書き戻されても認証しないように、別のキーに印を残す。印を残せたあとの失敗は ErrRevokeIncomplete になる。
 func (s *PairingService) Revoke(ctx context.Context, token string) (rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/Revoke")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -645,10 +645,10 @@ func (s *PairingService) Revoke(ctx context.Context, token string) (rErr error) 
 	// 含むので、その Del のエラー文は使わない。
 	legacyErr := s.store.Del(ctx, legacyEdgeTokenKey(token))
 	if err := s.store.Del(ctx, edgeTokenKey(token)); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrRevokeIncomplete, err)
 	}
 	if legacyErr != nil {
-		return errors.New("edge: delete legacy edge token")
+		return fmt.Errorf("%w: delete legacy edge token", ErrRevokeIncomplete)
 	}
 	return nil
 }

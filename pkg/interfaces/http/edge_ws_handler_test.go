@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -581,6 +583,99 @@ func TestEdgeConnSession_RechecksTheTokenOfALiveConnection(t *testing.T) {
 			require.Equal(t, mcpsrv.EdgeFramePong, frame.Type)
 		})
 	}
+}
+
+// writeSlowFrame は、frame を n 個に分け、interval ごとに送る。
+func writeSlowFrame(
+	t *testing.T, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope, n int, interval time.Duration,
+) error {
+	t.Helper()
+	// websocket は 4 KiB までをためてから送るので、分けたものが届くように大きくする。
+	frame.Message = strings.Repeat("x", n*(8<<10))
+	raw, err := json.Marshal(frame)
+	require.NoError(t, err)
+	w, err := conn.Writer(t.Context(), websocket.MessageText)
+	require.NoError(t, err)
+	for chunk := range slices.Chunk(raw, len(raw)/n+1) {
+		time.Sleep(interval)
+		if _, err := w.Write(chunk); err != nil {
+			return err
+		}
+	}
+	return w.Close()
+}
+
+// 遅い回線で大きなフレームを送っている間は切らない。届かなくなれば、フレームの途中でも切る。
+func TestReadEdgeFrame_TimesOutOnlyWhenNoDataArrives(t *testing.T) {
+	const idle = 500 * time.Millisecond
+	result := make(chan error, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow() //nolint: errcheck
+		conn.SetReadLimit(edgeMaxFrameBytes)
+		for range 2 {
+			var frame mcpsrv.EdgeEnvelope
+			err := readEdgeFrame(r.Context(), conn, idle, func() error { return nil }, &frame)
+			if err == nil && frame.Type != mcpsrv.EdgeFramePing {
+				err = fmt.Errorf("unexpected frame type %q", frame.Type)
+			}
+			result <- err
+		}
+	}))
+	defer server.Close()
+	conn, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow() //nolint: errcheck
+
+	require.NoError(t, writeSlowFrame(
+		t, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing}, 10, idle/5,
+	))
+	require.NoError(t, <-result)
+
+	w, err := conn.Writer(t.Context(), websocket.MessageText)
+	require.NoError(t, err)
+	_, err = w.Write([]byte(`{"type":"ping","message":"` + strings.Repeat("x", 8<<10)))
+	require.NoError(t, err)
+	select {
+	case err := <-result:
+		require.Error(t, err)
+	case <-time.After(10 * idle):
+		t.Fatal("a frame that stopped arriving must time out")
+	}
+}
+
+// 1 フレームを少しずつ送り続けても、失効の確認を避けられない。
+func TestEdgeConnSession_Revoked_ClosesWhileReceivingAFrame(t *testing.T) {
+	handler, _ := newTestEdgeWSHandler(t, staticEdgeConfigForWS())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow() //nolint: errcheck
+		conn.SetReadLimit(edgeMaxFrameBytes)
+		session := newEdgeConnSession("conn", conn, edgeservices.Bindings{}, handler.gateway)
+		session.reauthenticate = func(context.Context) error { return edgeservices.ErrInvalidToken }
+		session.authenticatedAt = time.Now().Add(300*time.Millisecond - edgeReauthInterval)
+		session.run(r.Context())
+	}))
+	defer server.Close()
+	conn, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow() //nolint: errcheck
+	closed := make(chan error, 1)
+	go func() {
+		_, _, err := conn.Read(context.Background())
+		closed <- err
+	}()
+
+	require.Error(t, writeSlowFrame(
+		t, conn, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing}, 100, 50*time.Millisecond,
+	), "the connection must close before the frame ends")
+	require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(<-closed))
 }
 
 // 書き込みの途中や順番待ちの間に呼び出しが終わったら、相手が読まなくてもすぐ戻る。ほかのタブも

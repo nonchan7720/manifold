@@ -148,6 +148,38 @@ func TestRecordDeviceEvent_Privacy(t *testing.T) {
 	}
 }
 
+// 長すぎる type と at は、切れ目にかかった秘匿値を伏せられないので、切り詰めずに捨てる。
+func TestRecordDeviceEvent_TooLongLabel_IsDropped(t *testing.T) {
+	fits := strings.Repeat("x", deviceMaxLabelLen-10)
+	for name, tt := range map[string]struct {
+		event   map[string]string
+		written bool
+	}{
+		"longest type": {map[string]string{"type": fits + " sk-abcdef"}, true},
+		"long type":    {map[string]string{"type": fits + " sk-abcdefg"}, false},
+		"long at":      {map[string]string{"type": "t", "at": fits + " sk-abcdefg"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := newAuditLoggerTo(&out, config.AuthzHeaders{}, false)
+			redactor, err := newAuditRedactor(
+				config.AuditRedactConfig{Patterns: []string{`sk-\w{6,}`}},
+			)
+			require.NoError(t, err)
+			logger.redactor = redactor
+			g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil, WithDeviceEventAudit(logger))
+			raw, err := json.Marshal(tt.event)
+			require.NoError(t, err)
+			g.RecordDeviceEvent(
+				t.Context(), []domainedge.IdentityKey{"someone"}, &EdgeDevice{id: "dev_1"}, raw,
+			)
+			g.Close(t.Context())
+			require.Equal(t, tt.written, out.Len() > 0, out.String())
+			require.NotContains(t, out.String(), "sk-")
+		})
+	}
+}
+
 // 1 件の書き込みで panic しても、プロセスも後の書き込みも止めない。
 func TestDeviceEventQueue_PanickingWrite_DoesNotStopOthers(t *testing.T) {
 	var q deviceEventQueue
@@ -176,6 +208,27 @@ func TestDeviceEventQueue_Close(t *testing.T) {
 	close(release)
 	require.Zero(t, q.close(t.Context()))
 	require.Equal(t, 3, written)
+}
+
+// 書けなかった数には、書き始める前のものを二重に数えない。
+func TestDeviceEventQueue_Close_CountsUnwrittenEvents(t *testing.T) {
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// push は書き込むゴルーチンを起こすだけなので、始まる前の状態を作る。
+	notStarted := deviceEventQueue{
+		pending: []func(){func() {}}, running: true, idle: make(chan struct{}),
+	}
+	require.Equal(t, 1, notStarted.close(expired))
+
+	var started deviceEventQueue
+	writing, release := make(chan struct{}), make(chan struct{})
+	require.True(t, started.push(func() { close(writing); <-release }))
+	<-writing
+	require.True(t, started.push(func() {}))
+	require.Equal(t, 2, started.close(expired))
+	close(release)
+	require.Zero(t, started.close(t.Context()))
 }
 
 func TestTruncateDeviceLabel(t *testing.T) {
@@ -215,7 +268,7 @@ func TestDeviceCall_ReplacedAfterCheck_ChecksNewDevice(t *testing.T) {
 					Packs: json.RawMessage(
 						`[{"name":"browser","enabled":true,"requires":["foreground"]}]`,
 					),
-				}, connID, nil)
+				}, connID, 0, nil)
 				require.NoError(t, err)
 				handle := &deviceHandle{session: &mcp.ClientSession{}, device: device}
 				binding.ConnID, binding.AppSession = connID, "s"

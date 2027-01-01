@@ -93,10 +93,21 @@ type deviceState struct {
 	ScreenOn   *bool `json:"screenOn"`
 }
 
-// catalogDevice は、一覧を公開したデバイスの deviceId と、そのときの EdgeDevice.seq。
+// catalogDevice は、一覧を公開したデバイスの deviceId と順番（EdgeDevice の connSeq と seq）。
 type catalogDevice struct {
-	id  string
-	seq uint64
+	id      string
+	connSeq uint64
+	seq     uint64
+}
+
+// newerThan は、c が other よりあとのデバイスセッションかを返す。違うデバイスは device.up を受け取った順、
+// 同じデバイスは接続を張った順で決まる。切れかけた前の接続に残っていた device.up は、使っている接続の
+// ものよりあとに届くことがある。
+func (c catalogDevice) newerThan(other catalogDevice) bool {
+	if c.id == other.id && c.connSeq != other.connSeq {
+		return c.connSeq > other.connSeq
+	}
+	return c.seq > other.seq
 }
 
 // EdgeDevice は、edge 接続の上で動く 1 つのデバイスセッション（device.up 1 回分）。
@@ -104,6 +115,8 @@ type EdgeDevice struct {
 	id         string
 	appSession string
 	connID     string
+	// connSeq は接続を張った順の番号。同じデバイスの接続どうしで比べる。
+	connSeq uint64
 	// seq は device.up を受け取った順の番号。大きいほうが新しい。
 	seq        uint64
 	requires   map[string]deviceRequirement
@@ -122,18 +135,21 @@ type EdgeDevice struct {
 	state deviceState
 }
 
-// NewEdgeDevice は device.up フレームからデバイスセッションを作る。disconnect は、別の接続の
-// デバイスに置き換えられたときに、この接続を切るために、置き換えられたデバイスを渡して呼ぶ。遅れて呼ぶ
-// ことがあるので、そのデバイスがまだ接続で動いているかは受け取った側で確かめること。
+// NewEdgeDevice は device.up フレームからデバイスセッションを作る。connSeq は、同じデバイスの接続のうち
+// あとから張ったものほど大きい番号。disconnect は、別の接続のデバイスに置き換えられたときに、この接続を
+// 切るために、置き換えられたデバイスを渡して呼ぶ。遅れて呼ぶことがあるので、そのデバイスがまだ接続で
+// 動いているかは受け取った側で確かめること。
 func NewEdgeDevice(
 	frame EdgeEnvelope,
 	connID string,
+	connSeq uint64,
 	disconnect func(*EdgeDevice),
 ) (*EdgeDevice, error) {
 	d := &EdgeDevice{
 		id:           frame.DeviceID,
 		appSession:   frame.AppSession,
 		connID:       connID,
+		connSeq:      connSeq,
 		seq:          deviceSeq.Add(1),
 		requires:     map[string]deviceRequirement{},
 		disconnect:   disconnect,
@@ -295,9 +311,15 @@ func (g *ReverseGateway) HandleDeviceUp(
 	return err
 }
 
+// order は、d の順番を返す。
+func (d *EdgeDevice) order() catalogDevice {
+	return catalogDevice{id: d.id, connSeq: d.connSeq, seq: d.seq}
+}
+
 // displacedDevicesLocked は、handle が bindings を引き継ぐときに置き換えられる、ほかのデバイスの
-// ハンドルを返す。後から device.up を送ったデバイスがすでに 1 つでも持っていれば、
-// errDeviceSuperseded を、handle のデバイスが止められているか接続が閉じていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
+// ハンドルを返す。handle より新しい（newerThan）デバイスがすでに 1 つでも持っているか、別のデバイスが
+// 切れたあとに残した一覧のほうが新しければ errDeviceSuperseded を、handle のデバイスが止められているか
+// 接続が閉じていれば errDeviceStopped を返す。g.mu を持って呼ぶこと。
 //
 // Registry.Bind は、古いハンドルがほかの identityKey に残っていると置き換えを知らせない。タブは
 // それでよいが、デバイスは 1 人 1 台なので、1 つでも奪われたら接続ごと切る。残すと、アプリは
@@ -311,12 +333,18 @@ func (g *ReverseGateway) displacedDevicesLocked(
 		return nil, errDeviceStopped
 	}
 	for _, binding := range bindings {
+		// 同じデバイスの新しい接続が残した一覧は妨げない。その接続が切れていれば、残っている前の接続で
+		// 使い続けられる。
+		owner := g.catalogDevices[binding.IdentityKey]
+		if owner.id != handle.device.id && owner.newerThan(handle.device.order()) {
+			return nil, errDeviceSuperseded
+		}
 		current, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
 		h, ok := current.(*deviceHandle)
 		if !ok || h == handle {
 			continue
 		}
-		if h.device.seq > handle.device.seq {
+		if !h.device.disconnected.Load() && h.device.order().newerThan(handle.device.order()) {
 			return nil, errDeviceSuperseded
 		}
 		if !slices.Contains(displaced, current) {
@@ -367,42 +395,67 @@ func (g *ReverseGateway) ReleaseDevice(
 	if device.gone.Load() {
 		g.ForgetStoppedDevice(ctx, device)
 	}
+	g.closeStoppedDevices(ctx, handles)
+}
+
+// closeStoppedDevices は、バインドを外したデバイスのセッションを閉じる。接続は閉じない。
+//
+// セッションの Close は書き込みの終わりを待つことがある。切れかけた接続では長く掛かるので、呼び出し元
+// （接続の読み取りループ）を待たせない。
+func (g *ReverseGateway) closeStoppedDevices(ctx context.Context, handles []any) {
 	for _, handle := range handles {
-		// セッションの Close は書き込みの終わりを待つことがある。切れかけた接続では長く掛かる
-		// ので、呼び出し元（接続の読み取りループ）を待たせない。
-		go closeDisplacedSession(
-			context.WithoutCancel(ctx), domainedge.DeviceOrigin, device.connID, handle,
-		)
+		if h, ok := handle.(*deviceHandle); ok {
+			go closeDisplacedSession(
+				context.WithoutCancel(ctx), domainedge.DeviceOrigin, h.device.connID, handle,
+			)
+		}
 	}
 }
 
-// ForgetDevice は、もう戻らないデバイス（device.down か失効）が公開したツールの一覧を消す。まだつながっているデバイスの
-// ものは残す（接続を閉じる側が、閉じたあとに失効を確かめて呼び直す）。ほかのデバイスが公開した
-// 一覧には触らない。device は、分かっていれば渡す。
+// ForgetDevice は、もう戻らないデバイス（device.down か失効）が公開したツールの一覧を消す。まだ
+// つながっていて、止められてもいない接続のものは残す（失効なら、その接続が閉じたあとに呼び直す）。
+// ほかのデバイスが公開した一覧には触らない。device は、分かっていれば渡す。
 func (g *ReverseGateway) ForgetDevice(ctx context.Context, deviceID string, device *EdgeDevice) {
 	if device != nil {
 		device.gone.Store(true)
 	}
-	g.forgetCatalogs(ctx, catalogDevice{id: deviceID, seq: math.MaxUint64})
+	g.forgetCatalogs(ctx, catalogDevice{
+		id: deviceID, connSeq: math.MaxUint64, seq: math.MaxUint64,
+	})
 }
 
 // ForgetStoppedDevice は、device.down で止めた device の後始末で一覧を消す。止めたあとに同じデバイスが
 // 公開し直したものは残す。切断だけなら残すものなので、遅れた後始末で消さない。
 func (g *ReverseGateway) ForgetStoppedDevice(ctx context.Context, device *EdgeDevice) {
 	device.gone.Store(true)
-	g.forgetCatalogs(ctx, catalogDevice{id: device.id, seq: device.seq})
+	g.forgetCatalogs(ctx, device.order())
 }
 
 // forgetCatalogs は、last のデバイスが last の順番までに公開した一覧を消す。つながっているものは残す。
+//
+// 止められた（gone）デバイスのバインドは、つながっているとはみなさず、一緒に外す。公開してよいと判定した
+// 直後に止められると、止める側がバインドを外したあとで、バインドと一覧が増えるため。公開は g.mu を持って
+// 行うので、gone を記録してから呼べば、戻ったときにはどちらも残っていない。
 func (g *ReverseGateway) forgetCatalogs(ctx context.Context, last catalogDevice) {
+	var stopped []any
+	defer func() { g.closeStoppedDevices(ctx, stopped) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for identityKey, owner := range g.catalogDevices {
-		if owner.id != last.id || owner.seq > last.seq {
+		if owner.id != last.id || owner.newerThan(last) {
 			continue
 		}
-		if _, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
-			continue
+		if handle, live := g.registry.Resolve(ctx, identityKey, domainedge.DeviceOrigin); live {
+			h, ok := handle.(*deviceHandle)
+			if !ok || !h.device.gone.Load() {
+				continue
+			}
+			g.registry.Unbind(
+				ctx, identityKey, domainedge.DeviceOrigin, h.device.appSession, h.device.connID,
+			)
+			if !slices.Contains(stopped, handle) {
+				stopped = append(stopped, handle)
+			}
 		}
 		for _, srv := range g.deviceServers {
 			delete(g.userServers, userServerKey(identityKey, serverScope(srv)))
@@ -493,14 +546,14 @@ func (g *ReverseGateway) RecordDeviceEvent(
 	if g.audit == nil || !g.deviceEvents.allow(ctx, device.id, time.Now()) {
 		return
 	}
+	// 長すぎる type と at は切り詰めない。切れ目にかかった秘匿値が、伏せるパターンに一致しなくなる。
 	var event deviceEvent
-	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" {
+	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" ||
+		len(event.Type) > deviceMaxLabelLen || len(event.At) > deviceMaxLabelLen {
 		slog.WarnContext(ctx, "ignoring an invalid device event",
 			slog.String("deviceId", device.id))
 		return
 	}
-	event.Type = truncateDeviceLabel(event.Type)
-	event.At = truncateDeviceLabel(event.At)
 	if size := len(event.Data); size > deviceMaxEventData {
 		// 途中で切ると JSON として読めず、キー名で伏せられなくなるので、丸ごと省く。
 		event.Data, event.omittedBytes = nil, size
@@ -525,6 +578,8 @@ type deviceEventQueue struct {
 	// idle は、running の間だけ持ち、溜まったものを書き終えると閉じる。
 	idle   chan struct{}
 	closed bool
+	// writing は、いま書いている（pending から外した）ものがあることを表す。
+	writing bool
 }
 
 // push は write を順番待ちに加える。いっぱいか、close のあとなら false を返す。
@@ -545,6 +600,7 @@ func (q *deviceEventQueue) push(write func()) bool {
 func (q *deviceEventQueue) drain() {
 	for {
 		q.mu.Lock()
+		q.writing = false
 		if len(q.pending) == 0 {
 			q.running, q.pending = false, nil
 			close(q.idle)
@@ -553,6 +609,7 @@ func (q *deviceEventQueue) drain() {
 		}
 		write := q.pending[0]
 		q.pending = slices.Delete(q.pending, 0, 1)
+		q.writing = true
 		q.mu.Unlock()
 		runDeviceEventWrite(write)
 	}
@@ -575,10 +632,11 @@ func (q *deviceEventQueue) close(ctx context.Context) (left int) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.running {
-		return 0
+	left = len(q.pending)
+	if q.writing {
+		left++
 	}
-	return len(q.pending) + 1 // 書き込み中の 1 件を含む
+	return left
 }
 
 // Close は、受け付けたデバイスのイベントを監査ログに書き終えるまで待つ。監査ログを閉じる前に

@@ -308,7 +308,11 @@ func (g *ReverseGateway) connectApp(
 		},
 	)
 	var err error
-	connected, err = client.Connect(ctx, app.transport, app.sessionOptions)
+	// 答えないアプリでは、接続が切れるまで app.up が終わらず、エラーも返せない。期限は準備の間だけの
+	// もので、つながったセッションは（SDK が ctx の取り消しを引き継がないので）そのあとも使える。
+	connectCtx, cancel := context.WithTimeout(ctx, listTimeout(app.servers))
+	connected, err = client.Connect(connectCtx, app.transport, app.sessionOptions)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", label, err)
 	}
@@ -326,7 +330,7 @@ func (g *ReverseGateway) connectApp(
 		if !bound {
 			_ = connected.Close()
 		}
-		slog.ErrorContext(ctx, "reverse app.up panicked",
+		slog.ErrorContext(ctx, "connecting a reverse app panicked",
 			slog.String("origin", origin), slog.Any("panic", r),
 			slog.String("stack", string(debug.Stack())))
 		rErr = fmt.Errorf("initialize tool server for %s: internal error", label)
@@ -407,10 +411,7 @@ func (g *ReverseGateway) publishAndBind(
 			return nil, err
 		}
 		for _, binding := range bindings {
-			g.catalogDevices[binding.IdentityKey] = catalogDevice{
-				id:  h.device.id,
-				seq: h.device.seq,
-			}
+			g.catalogDevices[binding.IdentityKey] = h.device.order()
 		}
 	}
 	maps.Copy(g.userServers, servers)
@@ -545,13 +546,9 @@ func (g *ReverseGateway) buildSessionServers(
 		return map[string]*mcp.Server{}, nil
 	}
 	origin := bindings[0].Origin
-	var listTimeout time.Duration
-	for _, srv := range servedBy {
-		listTimeout = max(listTimeout, srv.CallTimeoutOrDefault())
-	}
 	// 応答しないタブで app.up の処理が止まらないよう、tools/list にも
 	// callTimeout を掛ける。
-	listCtx, cancel := context.WithTimeout(ctx, listTimeout)
+	listCtx, cancel := context.WithTimeout(ctx, listTimeout(servedBy))
 	result, err := session.ListTools(listCtx, nil)
 	cancel()
 	if err != nil {
@@ -578,6 +575,15 @@ func (g *ReverseGateway) buildSessionServers(
 		}
 	}
 	return servers, nil
+}
+
+// listTimeout は、アプリとの接続の準備で、initialize と tools/list のそれぞれに掛ける期限を返す。
+func listTimeout(servedBy []*config.Server) time.Duration {
+	var timeout time.Duration
+	for _, srv := range servedBy {
+		timeout = max(timeout, srv.CallTimeoutOrDefault())
+	}
+	return timeout
 }
 
 // allowedDeviceTools は、デバイスが宣言した tools のうち srv の packs が許可するものを返す。
@@ -741,11 +747,11 @@ func dropReservedSessionTools(ctx context.Context, origin string, tools []*mcp.T
 		if tool == nil {
 			// 不正な "tools":[null] の要素。RegisterSessionTools でも読み飛ばされるが、
 			// その前にここで tool.Name を読むと panic する。
-			slog.WarnContext(ctx, "ignoring null tab tool", slog.String("origin", origin))
+			slog.WarnContext(ctx, "ignoring null app tool", slog.String("origin", origin))
 			continue
 		}
 		if tool.Name == createPairingCodeToolName {
-			slog.WarnContext(ctx, "ignoring tab tool that shadows a gateway tool",
+			slog.WarnContext(ctx, "ignoring app tool that shadows a gateway tool",
 				slog.String("origin", origin), slog.String("tool", tool.Name))
 			continue
 		}
