@@ -2,7 +2,7 @@
 
 [← ドキュメント一覧](../README_ja.md#ドキュメント) · [English](audit-log.md)
 
-`tools/call` と `resources/read` ごとに、アプリケーションログとは別に JSON を 1 行書きます。
+`tools/call` と `resources/read` ごとに、アプリケーションログとは別に JSON を 1 行書きます。ディスク不足などで書き込みに失敗しても、呼び出しの結果は変わりません。その記録は失われ（途中で切れた行が残ることもあります）、アプリケーションログに `failed to write an audit record` というエラーを出します。アプリケーションログも同じ理由で書けないときは、このエラーも残りません。
 
 ```yaml
 audit:
