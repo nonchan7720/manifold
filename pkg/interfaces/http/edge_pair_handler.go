@@ -134,11 +134,19 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.pairing.ExchangeCode(ctx, req.Code, req.Token)
+	exchange := h.pairing.ExchangeCode
+	if r.Header.Get("Origin") != "" {
+		// Web ページは上で断ったので、Origin を送るのはブラウザ拡張だけ。
+		exchange = h.pairing.ExchangeExtensionCode
+	}
+	token, err := exchange(ctx, req.Code, req.Token)
 	if err != nil {
-		if errors.Is(err, edgeservices.ErrInvalidCode) {
+		switch {
+		case errors.Is(err, edgeservices.ErrInvalidCode):
 			writeError(http.StatusBadRequest, "invalid_code")
-		} else {
+		case errors.Is(err, edgeservices.ErrDeviceCode):
+			writeError(http.StatusBadRequest, "device_code")
+		default:
 			writeError(http.StatusInternalServerError, "internal_error")
 		}
 		return

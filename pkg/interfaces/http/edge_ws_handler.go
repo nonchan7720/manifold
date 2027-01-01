@@ -192,7 +192,14 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 張られた順と入れ替わることがある。
 	session.conns = &h.conns
 	h.conns.add(session)
-	defer h.conns.remove(session)
+	// 切れたあとも、処理中の device.up が一覧を公開することがある。それが終わるまでは、失効
+	// （DisconnectRevoked）を伝えられるように残しておく。
+	defer func() {
+		go func() {
+			session.appUps.Wait()
+			h.conns.remove(session)
+		}()
+	}()
 	// 認証してから加えるまでの間に失効すると、DisconnectRevoked はこの接続を見つけられない。
 	if err = session.reauthenticate(ctx); err != nil {
 		h.closeUnauthenticated(ctx, conn, err)
@@ -286,6 +293,8 @@ type edgeConnSession struct {
 	channels map[string]*edgeTabChannel
 	// pendingAppUps は処理中の app.up の数。
 	pendingAppUps int
+	// appUps は処理中の app.up と device.up を待つのに使う。closed にしたあとは増えない。
+	appUps sync.WaitGroup
 	// lastAppUp は、タブごとの最後の app.up の ready。処理中のものだけを持つ。app.down で
 	// channels から消えたあとも残り、次の app.up が前の処理の終了を待てるようにする。
 	lastAppUp map[string]chan struct{}
@@ -412,7 +421,8 @@ func (s *edgeConnSession) run(ctx context.Context) {
 // 失効したデバイスは戻ってこない。アプリは失効（/edge/unpair）の直後に接続を閉じるので、
 // 接続中の定期的な確認（revoked）だけでは気づけない。
 //
-// 必ずバインドを外したあとに呼ぶ。先に確かめると、確認とバインドの解除の間に失効したとき、
+// バインドを外す側は、外したあとに必ず呼ぶ。失効が先なら、ここで気づいて消す。あとなら、失効させた側が
+// 外れていることを見て消す。先に確かめると、確認とバインドの解除の間に失効したとき、
 // /edge/unpair の側（ForgetDevice）もつながっているとみなして残してしまう。
 func (s *edgeConnSession) forgetIfRevoked(ctx context.Context, device *mcpsrv.EdgeDevice) {
 	s.mu.Lock()
@@ -446,7 +456,6 @@ func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	for key, tab := range s.channels {
 		if tab.device != nil {
 			device = tab.device
-			device.Disconnected()
 		}
 		close(tab.ch)
 		delete(s.channels, key)
@@ -658,6 +667,7 @@ func (s *edgeConnSession) startUp(
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
+	s.appUps.Add(1)
 	previousReady := s.lastAppUp[serialKey]
 	if s.lastAppUp == nil {
 		s.lastAppUp = map[string]chan struct{}{}
@@ -668,6 +678,7 @@ func (s *edgeConnSession) startUp(
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
 	// 塞がないよう非同期に実行する。
 	go func() {
+		defer s.appUps.Done()
 		defer func() {
 			close(tab.ready)
 			s.mu.Lock()
@@ -810,6 +821,10 @@ func (s *edgeConnSession) bringAppUp(
 	}
 	if tab.device != nil {
 		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.bindings.Device, tab.device)
+		if !current {
+			// 切断の後始末が済んだあとに公開していると、その間の失効では一覧が消えていない。
+			s.forgetIfRevoked(context.WithoutCancel(ctx), tab.device)
+		}
 	} else {
 		s.gateway.HandleAppDown(
 			context.WithoutCancel(ctx), s.bindings.WebMCP, frame.Origin, frame.AppSession, s.connID,

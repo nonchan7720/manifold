@@ -312,6 +312,26 @@ func (s *PairingService) ExchangeCode(
 	ctx context.Context,
 	code string,
 	existingToken string,
+) (string, error) {
+	return s.exchangeCode(ctx, code, existingToken, false)
+}
+
+// ExchangeExtensionCode は、ブラウザ拡張からの ExchangeCode。デバイス用のコードは、使わずに
+// ErrDeviceCode で断る。拡張は token を受け取るとペアリング済みと表示するが、デバイス用の token
+// ではタブをつなげないので、利用者が間違いに気づけない。
+func (s *PairingService) ExchangeExtensionCode(
+	ctx context.Context,
+	code string,
+	existingToken string,
+) (string, error) {
+	return s.exchangeCode(ctx, code, existingToken, true)
+}
+
+func (s *PairingService) exchangeCode(
+	ctx context.Context,
+	code string,
+	existingToken string,
+	fromExtension bool,
 ) (_ string, rErr error) {
 	ctx = trace.StartSpan(ctx, "edge/PairingService/ExchangeCode")
 	defer func() { trace.EndSpan(ctx, rErr) }()
@@ -332,6 +352,13 @@ func (s *PairingService) ExchangeCode(
 		}
 		return "", ErrInvalidCode
 	}
+	var data pairingCodeData
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		return "", fmt.Errorf("edge: decode pairing code data: %w", err)
+	}
+	if fromExtension && strings.HasPrefix(data.IdentityKey, deviceBindingPrefix) {
+		return "", ErrDeviceCode
+	}
 	// 読み出しと削除の間に同じコードの要求が並ぶと両方が通るので、先に使用済みの印を取った
 	// 要求だけを進める（別レプリカの要求も含めて 1 回だけ使える）。
 	claimed, err := s.store.SetIfAbsent(ctx, pairingUsedKey(code), "1", pairingCodeTTL)
@@ -342,11 +369,6 @@ func (s *PairingService) ExchangeCode(
 		return "", ErrInvalidCode
 	}
 	_ = s.store.Del(ctx, key)
-
-	var data pairingCodeData
-	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return "", fmt.Errorf("edge: decode pairing code data: %w", err)
-	}
 
 	if existingToken != "" {
 		token, err := s.appendBinding(ctx, existingToken, data.IdentityKey)

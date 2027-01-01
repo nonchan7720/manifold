@@ -1083,29 +1083,34 @@ func TestEdgeDevice_UnpairBeforeRegistration_IsRefused(t *testing.T) {
 	require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err), "got %+v", frame)
 }
 
-// device.up の処理中に接続が切れ、後始末が済んでから失効しても、あとから一覧を公開しない。
-func TestEdgeDevice_UnpairAfterDisconnectDuringUp_DoesNotPublish(t *testing.T) {
-	for name, resend := range map[string]bool{"single up": false, "resent up": true} {
+// device.up の処理中に接続が切れ、後始末が済んでから失効しても、あとから公開した一覧を残さない。
+func TestEdgeDevice_RevokedAfterDisconnectDuringUp_ClearsCatalog(t *testing.T) {
+	for name, tt := range map[string]struct{ resend, elsewhere bool }{
+		"unpair":                   {},
+		"unpair after resent up":   {resend: true},
+		"revoked on another pod":   {elsewhere: true},
+		"another pod after resent": {resend: true, elsewhere: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			var armed atomic.Bool
 			building, release := make(chan struct{}), make(chan struct{})
 			// tools/list の応答を受けてから公開するまでの間で、device.up を止める。
-			f := newDeviceFixture(
-				t,
-				mcpsrv.WithReverseServerMiddleware(func(string) []mcp.Middleware {
+			f := newDeviceFixture(t, mcpsrv.WithReverseServerMiddleware(
+				func(string) []mcp.Middleware {
 					if armed.CompareAndSwap(true, false) {
 						close(building)
 						<-release
 					}
 					return nil
-				}),
-			)
+				}))
 			token := issueDeviceToken(t, f.pairing)
 			d := f.dialDevice(t, token, "s1")
+			conns := func() []*edgeConnSession { return f.handler.conns.all(d.ready.DeviceID) }
+			session := conns()[0]
 			armed.Store(true)
 			d.up(`[]`, `null`)
 			<-building
-			if resend {
+			if tt.resend {
 				// 先の device.up の処理が止まったまま、同じ appSession で送り直す。
 				d.send(mcpsrv.EdgeEnvelope{
 					Type: mcpsrv.EdgeFrameDeviceUp, DeviceID: d.ready.DeviceID, AppSession: "s1",
@@ -1115,16 +1120,23 @@ func TestEdgeDevice_UnpairAfterDisconnectDuringUp_DoesNotPublish(t *testing.T) {
 			}
 			require.NoError(t, d.conn.CloseNow())
 			require.Eventually(t, func() bool {
-				return len(f.handler.conns.all(d.ready.DeviceID)) == 0
+				session.mu.Lock()
+				defer session.mu.Unlock()
+				return session.closed
 			}, 5*time.Second, 5*time.Millisecond)
-			require.NoError(t, f.pairing.Revoke(t.Context(), token))
-			f.handler.DisconnectRevoked(t.Context(), d.ready.DeviceID)
-			close(release)
+			time.Sleep(20 * time.Millisecond) // 切断の後始末を先に済ませる
+			// 処理中の device.up がある間は、失効を伝えられる。
+			require.Len(t, conns(), 1)
 
-			for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); {
-				require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
-				time.Sleep(10 * time.Millisecond)
+			require.NoError(t, f.pairing.Revoke(t.Context(), token))
+			if !tt.elsewhere {
+				f.handler.DisconnectRevoked(t.Context(), d.ready.DeviceID)
 			}
+			close(release)
+			require.Eventually(t, func() bool {
+				return len(conns()) == 0
+			}, 5*time.Second, 5*time.Millisecond)
+			require.Equal(t, []string{"create_pairing_code"}, f.tools(t, "phone"))
 		})
 	}
 }
