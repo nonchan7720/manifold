@@ -8,9 +8,10 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "audio": "node scripts/generate-audio.ts",
-    "studio": "pnpm run audio && remotion studio src/index.ts",
-    "render": "pnpm run audio && remotion render src/index.ts Promo out/manifold-promo.mp4",
+    "effects": "node scripts/generate-effects.ts",
+    "narration": "node scripts/generate-narration.ts",
+    "studio": "pnpm run effects && remotion studio src/index.ts",
+    "render": "pnpm run effects && remotion render src/index.ts Promo out/manifold-promo.mp4",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

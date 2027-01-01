@@ -1,4 +1,4 @@
 node_modules/
 out/
-# scripts/generate-audio.ts が作る
-public/soundtrack.wav
+# scripts/generate-effects.ts が作る
+public/effects.wav

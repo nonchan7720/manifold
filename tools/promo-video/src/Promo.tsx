@@ -1,7 +1,6 @@
-import {Audio} from '@remotion/media';
 import {linearTiming, TransitionSeries} from '@remotion/transitions';
 import {slide} from '@remotion/transitions/slide';
-import {AbsoluteFill, Easing, staticFile} from 'remotion';
+import {AbsoluteFill, Easing} from 'remotion';
 import {Backends} from './scenes/Backends';
 import {Compare} from './scenes/Compare';
 import {Filter} from './scenes/Filter';
@@ -11,6 +10,7 @@ import {Scopes} from './scenes/Scopes';
 import {Spec} from './scenes/Spec';
 import {Tangle} from './scenes/Tangle';
 import {Title} from './scenes/Title';
+import {Sound} from './parts/Sound';
 import {SCENES, TRANSITION} from './parts/timeline';
 import {INK, PAPER} from './parts/colors';
 
@@ -65,6 +65,6 @@ export const Promo = () => (
         <Outro />
       </TransitionSeries.Sequence>
     </TransitionSeries>
-    <Audio name="Soundtrack" src={staticFile('soundtrack.wav')} />
+    <Sound />
   </AbsoluteFill>
 );

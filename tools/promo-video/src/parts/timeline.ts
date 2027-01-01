@@ -1,4 +1,4 @@
-// 動画と音（scripts/generate-audio.ts）が共有するタイミング。単位はフレーム（30fps）。
+// 動画と音（scripts/generate-effects.ts）が共有するタイミング。単位はフレーム（30fps）。
 // 配管を流れる燃料の模様は 20 フレームで 1 周期なので、シーンの開始は 20 の倍数にする
 // （ずれると、カメラが次のシーンへ移るときに流れが途切れて見える）。
 export const FPS = 30;
@@ -20,7 +20,7 @@ export const SCENES = {
   gates: scene(260),
   backends: scene(200),
   filter: scene(200),
-  compare: scene(340),
+  compare: scene(380),
   outro: scene(160),
 };
 export const TOTAL = end;
