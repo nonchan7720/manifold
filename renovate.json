@@ -111,6 +111,17 @@
       "groupName": "@mcp-b"
     },
     {
+      "description": "Remotion のパッケージは全部同じバージョンでないと動かないので major も含めてまとめる",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "remotion",
+        "@remotion/**"
+      ],
+      "groupName": "remotion"
+    },
+    {
       "description": "Vite / Vitest と関連プラグインは互換性が連動するので major も含めてまとめる",
       "matchManagers": [
         "npm"

@@ -1,0 +1,9 @@
+# esbuild は postinstall なしでも動く（プラットフォーム別のパッケージにバイナリが入っている）
+allowBuilds:
+  esbuild: false
+
+# @remotion/renderer が固定している ws に High の脆弱性（DoS）があるため上書きする。
+# GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525
+# 手元でのレンダリングにしか使わない。@remotion/renderer が修正版に追随したら削除する。
+overrides:
+  "@remotion/renderer>ws": ^8.23.4

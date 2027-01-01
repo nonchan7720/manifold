@@ -1,0 +1,4 @@
+node_modules/
+out/
+# scripts/generate-effects.ts が作る
+public/*effects.wav

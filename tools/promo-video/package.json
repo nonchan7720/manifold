@@ -1,0 +1,36 @@
+{
+  "name": "@manifold/promo-video",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Promotional video for Manifold, built with Remotion",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "effects": "node scripts/generate-effects.ts",
+    "narration": "node scripts/generate-narration.ts",
+    "studio": "pnpm run effects && remotion studio src/index.ts",
+    "render": "pnpm run effects && remotion render src/index.ts Promo out/manifold-promo.mp4",
+    "render:story": "pnpm run effects && remotion render src/index.ts Story out/manifold-story.mp4",
+    "render:alice": "pnpm run effects && remotion render src/index.ts Alice out/manifold-alice.mp4",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "6.0.3",
+    "@fontsource/ibm-plex-mono": "6.0.2",
+    "@fontsource/zen-kaku-gothic-new": "6.0.1",
+    "@remotion/cli": "4.0.553",
+    "@remotion/media": "4.0.553",
+    "@remotion/transitions": "4.0.553",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.553"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "@types/react": "19.3.0",
+    "@types/web": "0.0.166",
+    "typescript": "7.1.2"
+  }
+}

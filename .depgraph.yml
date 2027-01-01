@@ -40,8 +40,10 @@ rules:
   # typescript は package.json の scripts（`tsc --noEmit`）からしか使わない。node_modules が無い状態
   # （CI の depgraph ジョブや clone 直後）では bin（tsc）を読めず「未使用かもしれない」と報告されるので、
   # インストールの有無で結果が変わらないよう除外する。
+  # react-dom は Remotion（remotion / @remotion/cli / @remotion/transitions）の peerDependencies で、
+  # tools/promo-video のコードからは直接 import しない。
   unused-dependency:
-    ignore: ["javascript:typescript"]
+    ignore: ["javascript:typescript", "javascript:react-dom"]
   # 拡張の入口。background は manifest.json の service_worker、content は vite.config.ts の
   # additionalInputs から読み込まれるので、import をたどっても見つからない。
   unreachable-file:
