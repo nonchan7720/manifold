@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	"github.com/nonchan7720/manifold/pkg/infrastructure/sqlite"
 	"github.com/nonchan7720/manifold/pkg/infrastructure/store"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/nonchan7720/manifold/pkg/services/identity"
@@ -168,20 +169,36 @@ func withPairingService(
 // openSharedStore は、動いているゲートウェイと共有しているストアを開く。共有していないストアを
 // 開くと、何も失効していないのに成功したように見えるので、エラーにする。
 func openSharedStore(ctx context.Context) (store.Client, error) {
-	sqlite := globalConfig.SQLite
-	usesSQLite := sqlite != nil && sqlite.Path != ""
-	if globalConfig.UsesEphemeralStore() ||
-		usesSQLite && strings.Contains(sqlite.Path, ":memory:") {
-		return nil, errors.New("the in-memory store is not shared with the running gateway; " +
-			"restarting the gateway revokes every device")
+	errNotShared := errors.New("the in-memory store is not shared with the running gateway; " +
+		"restarting the gateway revokes every device")
+	path := ""
+	if globalConfig.SQLite != nil {
+		path = globalConfig.SQLite.Path
 	}
-	if usesSQLite {
+	if globalConfig.UsesEphemeralStore() || strings.Contains(path, ":memory:") {
+		return nil, errNotShared
+	}
+	if path != "" {
 		// 無いファイルは新しく作られてしまう。相対パスを別のディレクトリで使ったときに起こる。
-		if _, err := os.Stat(sqliteFile(sqlite.Path, runtime.GOOS)); err != nil {
+		if _, err := os.Stat(sqliteFile(path, runtime.GOOS)); err != nil {
 			return nil, fmt.Errorf("open the gateway's sqlite database: %w", err)
 		}
 	}
-	return newStoreClient(ctx)
+	client, err := newStoreClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if db, ok := client.(*sqlite.Client); ok {
+		inMemory, err := db.InMemory(ctx)
+		if err == nil && inMemory {
+			err = errNotShared
+		}
+		if err != nil {
+			client.Close()
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 // sqliteFile は、sqlite.path が指すファイルの名前を、SQLite と同じ規則で返す。file: で始まるものは

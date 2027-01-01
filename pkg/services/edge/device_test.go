@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -244,45 +243,122 @@ func TestPairingService_DeviceRecorded_RequiresEveryUser(t *testing.T) {
 	}
 }
 
-type failingSetStore struct {
+// addDeviceUser は、token に identityKey をデバイス用として足す。token が空なら新しく発行する。
+func addDeviceUser(
+	t *testing.T, s *PairingService, token string, identityKey domainedge.IdentityKey,
+) string {
+	t.Helper()
+	code, err := s.IssueDeviceCode(t.Context(), identityKey)
+	require.NoError(t, err)
+	token, err = s.ExchangeDeviceCode(t.Context(), code, token)
+	require.NoError(t, err)
+	return token
+}
+
+// expireStore は、Expire に渡された期限を順に記録する。failKey のときは失敗する。
+type expireStore struct {
 	store.Client
-	keyPrefix string
-	extended  map[string]time.Duration
+	failKey string
+	keys    []string
+	ttls    []time.Duration
 }
 
-func (s *failingSetStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	if strings.HasPrefix(key, s.keyPrefix) {
-		return errors.New("OOM")
+func (s *expireStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if key == s.failKey {
+		return errors.New("down")
 	}
-	return s.Client.Set(ctx, key, value, ttl)
-}
-
-func (s *failingSetStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
-	s.extended[key] = ttl
+	s.keys, s.ttls = append(s.keys, key), append(s.ttls, ttl)
 	return s.Client.Expire(ctx, key, ttl)
 }
 
-// 書き込みだけが失敗している間も token の期限は延びるので、記録の期限も延ばす。
-func TestPairingService_RecordDevice_WriteFails_ExtendsPreviousRecord(t *testing.T) {
-	keys := []domainedge.IdentityKey{"oauth:alice", "apikey:alice"}
-	for _, keyPrefix := range []string{
-		deviceKeyPrefix, identityDevicesKey(keys[0]), identityDevicesKey(keys[1]),
+// token だけが残ると運用者が失効させられないので、記録と一覧の期限を延ばせたときだけ token を延ばす。
+func TestPairingService_Authenticate_ExtendsRecordBeforeToken(t *testing.T) {
+	const alice, bob = domainedge.IdentityKey("oauth:alice"), domainedge.IdentityKey("apikey:bob")
+	keys := []domainedge.IdentityKey{alice, bob}
+	setup := func(t *testing.T) (*PairingService, *expireStore, string) {
+		s := newTestPairingService(t)
+		token := addDeviceUser(t, s, addDeviceUser(t, s, "", alice), bob)
+		st := &expireStore{Client: s.store}
+		s.store = st
+		return s, st, token
+	}
+
+	t.Run("recorded", func(t *testing.T) {
+		s, st, token := setup(t)
+		require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+		_, err := s.Authenticate(t.Context(), token)
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			deviceKey(DeviceID(token)), identityDevicesKey(alice), identityDevicesKey(bob),
+			edgeTokenKey(token),
+		}, st.keys)
+		for _, ttl := range st.ttls[:3] {
+			require.Greater(t, ttl, st.ttls[3])
+		}
+	})
+	for name, recorded := range map[string][]domainedge.IdentityKey{
+		"not recorded": nil, "not listed for one user": {alice},
 	} {
-		t.Run(keyPrefix, func(t *testing.T) {
-			s := newTestPairingService(t)
-			require.NoError(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
-			failing := &failingSetStore{
-				Client: s.store, keyPrefix: keyPrefix, extended: map[string]time.Duration{},
+		t.Run(name, func(t *testing.T) {
+			s, st, token := setup(t)
+			if recorded != nil {
+				require.NoError(t, s.RecordDevice(t.Context(), token, recorded, "", ""))
 			}
-			s.store = failing
-			require.Error(t, s.RecordDevice(t.Context(), "token", keys, "", ""))
-			for _, key := range []string{
-				deviceKey(DeviceID("token")), identityDevicesKey(keys[0]), identityDevicesKey(keys[1]),
-			} {
-				require.Greater(t, failing.extended[key], edgeTokenSlidingTTL, key)
-			}
+			bindings, err := s.Authenticate(t.Context(), token)
+			require.NoError(t, err)
+			require.Equal(t, keys, bindings.Device)
+			require.NotContains(t, st.keys, edgeTokenKey(token))
 		})
 	}
+	t.Run("browser extension", func(t *testing.T) {
+		s, st, _ := setup(t)
+		token := pairDevice(t, s, "oauth:carol") // タブ用の結び付きだけを持つ
+		_, err := s.Authenticate(t.Context(), token)
+		require.NoError(t, err)
+		require.Equal(t, []string{edgeTokenKey(token)}, st.keys)
+	})
+	t.Run("store fails", func(t *testing.T) {
+		s, st, token := setup(t)
+		require.NoError(t, s.RecordDevice(t.Context(), token, keys, "", ""))
+		for _, key := range []string{deviceKey(DeviceID(token)), identityDevicesKey(bob)} {
+			st.failKey = key
+			_, err := s.Authenticate(t.Context(), token)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrInvalidToken)
+			require.NotContains(t, st.keys, edgeTokenKey(token))
+		}
+	})
+}
+
+// 利用者を足すときも token の期限が延びるので、記録の期限も延ばす。
+func TestPairingService_ExchangeCode_ExtendsDeviceRecord(t *testing.T) {
+	s := newTestPairingService(t)
+	token := addDeviceUser(t, s, "", "oauth:alice")
+	require.NoError(t, s.RecordDevice(
+		t.Context(), token, []domainedge.IdentityKey{"oauth:alice"}, "", "",
+	))
+	st := &expireStore{Client: s.store}
+	s.store = st
+	require.Equal(t, token, addDeviceUser(t, s, token, "apikey:bob"))
+	require.Contains(t, st.keys, deviceKey(DeviceID(token)))
+	require.Contains(t, st.keys, identityDevicesKey("oauth:alice"))
+}
+
+// 記録の期限を延ばせなければ、利用者を足さずにエラーにする。今の token はそのまま使える。
+func TestPairingService_ExchangeCode_RecordNotExtended_KeepsToken(t *testing.T) {
+	s := newTestPairingService(t)
+	token := addDeviceUser(t, s, "", "oauth:alice")
+	before, err := s.store.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
+	code, err := s.IssueDeviceCode(t.Context(), "apikey:bob")
+	require.NoError(t, err)
+	s.store = &expireStore{Client: s.store, failKey: deviceKey(DeviceID(token))}
+	got, err := s.ExchangeCode(t.Context(), code, token)
+	require.Error(t, err)
+	require.Empty(t, got)
+	after, err := s.store.Get(t.Context(), edgeTokenKey(token))
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 // 記録は、一覧に載せてから残す。

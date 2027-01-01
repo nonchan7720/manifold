@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
+	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
@@ -193,13 +195,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deviceID := edgeservices.DeviceID(token)
 	session := newEdgeConnSession(uuid.NewString(), conn, bindings, h.gateway)
 	session.deviceID = deviceID
-	session.reauthenticate = func(ctx context.Context) error {
-		_, err := h.pairing.Authenticate(ctx, token)
-		return err
-	}
-	session.recordDevice = func(ctx context.Context, platform, model string) error {
-		return h.pairing.RecordDevice(ctx, token, bindings.Device, platform, model)
-	}
+	h.useToken(session, token)
 	// ready より前に加える。あとにすると、ready を受けたアプリがすぐ次の接続を張ったときに、
 	// 張られた順と入れ替わることがある。
 	session.conns = &h.conns
@@ -212,12 +208,6 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.conns.remove(session)
 		}()
 	}()
-	// 認証してから加えるまでの間に失効すると、DisconnectRevoked はこの接続を見つけられない。
-	if err = session.reauthenticate(ctx); err != nil {
-		h.closeUnauthenticated(ctx, conn, err)
-		return
-	}
-
 	ready := mcpsrv.EdgeEnvelope{
 		Type:         mcpsrv.EdgeFrameReady,
 		HeartbeatSec: edgeHeartbeatSec,
@@ -230,12 +220,40 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 認証してから加えるまでの間に失効すると、DisconnectRevoked はこの接続を見つけられない。初めて
+	// 接続したデバイスの token の期限は、記録したあとの、この認証で延びる。
+	if err = session.reauthenticate(ctx); err != nil {
+		h.closeUnauthenticated(ctx, conn, err)
+		return
+	}
 	err = writeEdgeFrame(ctx, conn, ready)
 	if err != nil {
 		return
 	}
 
 	session.run(ctx)
+}
+
+// useToken は、token を確かめ直す処理と、token のデバイスを記録する処理を session に持たせる。
+func (h *EdgeWSHandler) useToken(session *edgeConnSession, token string) {
+	// 接続している間に利用者を足すと、token の期限はその利用者の一覧にも載るまで延びない。つなぎ直さない
+	// アプリでも載せるように、最後に確かめたときの利用者で記録する。
+	var identityKeys atomic.Pointer[[]domainedge.IdentityKey]
+	identityKeys.Store(&session.bindings.Device)
+	session.reauthenticate = func(ctx context.Context) error {
+		bindings, err := h.pairing.Authenticate(ctx, token)
+		if err == nil {
+			identityKeys.Store(&bindings.Device)
+		}
+		return err
+	}
+	session.recordDevice = func(ctx context.Context, platform, model string) error {
+		keys := *identityKeys.Load()
+		if len(keys) == 0 {
+			return nil
+		}
+		return h.pairing.RecordDevice(ctx, token, keys, platform, model)
+	}
 }
 
 // authenticate reads the first frame (must arrive within edgeAuthTimeout) and
@@ -432,7 +450,7 @@ func (s *edgeConnSession) revoked(ctx context.Context) bool {
 // record は、この接続のデバイスをストアに記録する。device は動いているデバイスで、nil なら機種などは
 // 前の記録のままにする。
 func (s *edgeConnSession) record(ctx context.Context, device *mcpsrv.EdgeDevice) error {
-	if s.recordDevice == nil || len(s.bindings.Device) == 0 {
+	if s.recordDevice == nil {
 		return nil
 	}
 	var platform, model string

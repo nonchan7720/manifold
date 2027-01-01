@@ -187,17 +187,32 @@ func TestEdgeCmd_SQLiteURI(t *testing.T) {
 // ゲートウェイと共有していないストアでは、失効したと見せかけずにエラーにする。
 func TestEdgeCmd_StoreNotSharedWithGateway_Error(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.db")
+	existing := filepath.Join(t.TempDir(), "k.db")
+	require.NoError(t, os.WriteFile(existing, nil, 0o600))
 	for name, cfg := range map[string]*config.Config{
 		"no store":         {},
 		"memory":           {Memory: &config.MemoryConfig{Enabled: true}},
 		"in-memory sqlite": {SQLite: &config.SQLiteConfig{Path: ":memory:"}},
+		"in-memory uri": {SQLite: &config.SQLiteConfig{
+			Path: "file:" + existing + "?mode=memory&cache=shared",
+		}},
+		"in-memory uri, escaped": {SQLite: &config.SQLiteConfig{
+			Path: "file:" + existing + "?m%6Fde=memory",
+		}},
+		"in-memory vfs": {SQLite: &config.SQLiteConfig{
+			Path: "file:" + existing + "?vfs=memdb",
+		}},
 		"missing file":     {SQLite: &config.SQLiteConfig{Path: missing}},
 		"missing file uri": {SQLite: &config.SQLiteConfig{Path: "file:" + missing + "?mode=rwc"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withGlobalConfig(t, cfg)
 			_, _, err := execEdge(t, "revoke", edgeservices.DeviceID("token"))
-			require.ErrorContains(t, err, "gateway")
+			want := "not shared with the running gateway"
+			if strings.HasPrefix(name, "missing") {
+				want = "open the gateway's sqlite database"
+			}
+			require.ErrorContains(t, err, want)
 			require.NoFileExists(t, missing)
 		})
 	}

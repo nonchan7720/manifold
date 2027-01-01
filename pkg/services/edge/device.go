@@ -73,13 +73,10 @@ type Device struct {
 
 // RecordDevice は、token で接続しているデバイスを、identityKeys の一覧に記録する。接続している間は
 // 繰り返し呼ぶこと。記録は、token の有効期間（最後の認証から edgeTokenSlidingTTL）より長く残す。
-// 先に消えると、まだ使える token を運用者が失効させられない。
+// 先に消えると、まだ使える token を運用者が失効させられない（extendDeviceRecord）。
 //
 // platform と model は、分からなければ空にする。前の記録にあれば、それを残す（別のレプリカの記録と
 // 重なると消えることがある。次にデバイスが申告したときに戻る）。
-//
-// 書けなくても、前の記録があれば期限は延ばす。token の期限は延ばせるのに記録を書けない間（Redis の
-// メモリ不足など）に、記録だけが消えないようにする。
 func (s *PairingService) RecordDevice(
 	ctx context.Context,
 	token string,
@@ -90,15 +87,6 @@ func (s *PairingService) RecordDevice(
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
 	id := DeviceID(token)
-	defer func() {
-		if rErr == nil {
-			return
-		}
-		_ = s.store.Expire(ctx, deviceKey(id), deviceRecordSlidingTTL)
-		for _, identityKey := range identityKeys {
-			_ = s.store.Expire(ctx, identityDevicesKey(identityKey), deviceRecordSlidingTTL)
-		}
-	}()
 	for _, identityKey := range identityKeys {
 		if err := s.addIdentityDevice(ctx, identityKey, id); err != nil {
 			return err
@@ -128,6 +116,32 @@ func (s *PairingService) RecordDevice(
 		return fmt.Errorf("edge: store device: %w", err)
 	}
 	return nil
+}
+
+// extendDeviceRecord は、token のデバイスの記録と、identityKeys の一覧の期限を延ばす。どれかが無ければ
+// false を返す。
+//
+// token の期限を延ばす前に呼ぶこと。記録を書けない状態が続いても（Redis のメモリ不足など）、token が
+// 記録より長く残らないようにする。
+func (s *PairingService) extendDeviceRecord(
+	ctx context.Context,
+	token string,
+	identityKeys []domainedge.IdentityKey,
+) (bool, error) {
+	keys := []string{deviceKey(DeviceID(token))}
+	for _, identityKey := range identityKeys {
+		keys = append(keys, identityDevicesKey(identityKey))
+	}
+	extended := true
+	for _, key := range keys {
+		err := s.store.Expire(ctx, key, deviceRecordSlidingTTL)
+		if errors.Is(err, store.ErrNotFound) {
+			extended = false
+		} else if err != nil {
+			return false, fmt.Errorf("edge: slide device record ttl: %w", err)
+		}
+	}
+	return extended, nil
 }
 
 // DeviceRecorded は、token のデバイスの記録があり、identityKeys のどの利用者の一覧にも載っているかを

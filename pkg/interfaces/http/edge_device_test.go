@@ -1215,10 +1215,16 @@ func TestEdgeDevice_RecordFails_IsRefusedUnlessRecordedBefore(t *testing.T) {
 
 // 拡張だけの token は、デバイスとして記録しない。
 func TestEdgeConnSession_Record_SkipsTokenWithoutDevice(t *testing.T) {
-	session := &edgeConnSession{recordDevice: func(context.Context, string, string) error {
-		return errors.New("must not be called")
-	}}
+	f := newDeviceFixture(t)
+	handler := NewEdgeWSHandler(staticEdgeConfigForWS(), f.pairing, f.gateway)
+	session := newEdgeConnSession("conn", nil, edgeservices.Bindings{
+		WebMCP: []domainedge.IdentityKey{domainedge.StaticIdentityKey},
+	}, f.gateway)
+	handler.useToken(session, "token")
 	require.NoError(t, session.record(t.Context(), nil))
+	recorded, err := f.pairing.DeviceRecorded(t.Context(), "token", nil)
+	require.NoError(t, err)
+	require.False(t, recorded)
 }
 
 // 接続中のデバイスは、次に token を確かめ直したときに記録を更新し、失効していれば切る。
@@ -1403,6 +1409,75 @@ func TestEdgeDevice_UnpairBeforeRegistration_IsRefused(t *testing.T) {
 	var frame mcpsrv.EdgeEnvelope
 	err = wsjson.Read(t.Context(), conn, &frame)
 	require.Equal(t, closeStatusUnauthorized, websocket.CloseStatus(err), "got %+v", frame)
+}
+
+// tokenExpireStore は、edge token の期限を延ばした回数を数える。
+type tokenExpireStore struct {
+	store.Client
+	extended atomic.Int32
+}
+
+func (s *tokenExpireStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if strings.Contains(key, "edge:token:") {
+		s.extended.Add(1)
+	}
+	return s.Client.Expire(ctx, key, ttl)
+}
+
+// 初めての接続で token の期限を延ばさないと、30 日以内に使ったデバイスが期限切れになる。
+func TestEdgeDevice_FirstConnection_ExtendsToken(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	counting := &tokenExpireStore{Client: f.store}
+	server := httptest.NewServer(NewEdgeWSHandler(
+		staticEdgeConfigForWS(), edgeservices.NewPairingService(counting), f.gateway,
+	))
+	t.Cleanup(server.Close)
+	conn, _, err := websocket.Dial(t.Context(), wsURL(server), nil) //nolint:bodyclose
+	require.NoError(t, err)
+	defer conn.CloseNow() //nolint: errcheck
+	require.NoError(t, wsjson.Write(t.Context(), conn,
+		mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameAuth, Token: token}))
+	var ready mcpsrv.EdgeEnvelope
+	require.NoError(t, wsjson.Read(t.Context(), conn, &ready))
+	require.Equal(t, mcpsrv.EdgeFrameReady, ready.Type)
+	require.Positive(t, counting.extended.Load())
+}
+
+// 接続中に利用者を足し、つなぎ直さずに使い続けても、token が期限切れにならない。
+func TestEdgeDevice_UserAddedWhileConnected_KeepsExtendingToken(t *testing.T) {
+	f := newDeviceFixture(t)
+	token := issueDeviceToken(t, f.pairing)
+	counting := &tokenExpireStore{Client: f.store}
+	pairing := edgeservices.NewPairingService(counting)
+	handler := NewEdgeWSHandler(staticEdgeConfigForWS(), pairing, f.gateway)
+	for name, device := range map[string][]domainedge.IdentityKey{
+		"device": {domainedge.StaticIdentityKey}, "browser extension": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := newEdgeConnSession(
+				"conn",
+				nil,
+				edgeservices.Bindings{Device: device},
+				f.gateway,
+			)
+			handler.useToken(session, token)
+			user := domainedge.IdentityKey("oauth:" + name)
+			code, err := pairing.IssueDeviceCode(t.Context(), user)
+			require.NoError(t, err)
+			_, err = pairing.ExchangeDeviceCode(t.Context(), code, token)
+			require.NoError(t, err)
+
+			require.NoError(t, session.reauthenticate(t.Context()))
+			require.NoError(t, session.record(t.Context(), nil))
+			counting.extended.Store(0)
+			require.NoError(t, session.reauthenticate(t.Context()))
+			require.Positive(t, counting.extended.Load())
+			devices, err := pairing.Devices(t.Context(), user)
+			require.NoError(t, err)
+			require.Len(t, devices, 1)
+		})
+	}
 }
 
 // device.up の処理中に接続が切れ、後始末が済んでから失効しても、あとから公開した一覧を残さない。

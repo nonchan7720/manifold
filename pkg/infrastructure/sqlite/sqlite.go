@@ -70,6 +70,22 @@ func withBusyTimeout(path string) string {
 	return path + separator + "_pragma=busy_timeout(5000)"
 }
 
+// InMemory は、データベースがファイルに保存されず、ほかのプロセスと共有できないかを返す。インメモリに
+// する書き方はいくつもある（:memory:、mode=memory、vfs=memdb、空の名前）ので、SQLite に聞く。
+func (c *Client) InMemory(ctx context.Context) (_ bool, rErr error) {
+	ctx = trace.StartSpan(ctx, "sqlite/Client/InMemory")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	var file string
+	err := c.db.QueryRowContext(
+		ctx, `SELECT COALESCE(file, '') FROM pragma_database_list WHERE name = 'main'`,
+	).Scan(&file)
+	if err != nil {
+		return false, fmt.Errorf("sqlite InMemory: %w", err)
+	}
+	return file == "", nil
+}
+
 // Set はキーに値をTTL付きで保存する。
 func (c *Client) Set(
 	ctx context.Context,
