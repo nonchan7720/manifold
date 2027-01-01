@@ -92,7 +92,8 @@ func (h *EdgePairHandler) resolveIP(r *http.Request) string {
 
 // Pair handles POST /edge/pair {"code": "12345678", "token": "<existing edge
 // token, optional>"} -> {"token": "...", "deviceId": "..."}. deviceId is what a
-// device app sends back in device.up; the browser extension ignores it.
+// device app sends back in device.up; the browser extension ignores it. A device app
+// adds "provider": "device" so that a code for browser tabs is refused, not used up.
 func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 	ctx := trace.StartSpan(r.Context(), "httphandler/EdgePairHandler/Pair")
 	var err error
@@ -122,22 +123,26 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
 	var req struct {
-		Code  string `json:"code"`
-		Token string `json:"token"`
+		Code     string                 `json:"code"`
+		Token    string                 `json:"token"`
+		Provider config.ReverseProvider `json:"provider"`
 	}
 	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if req.Code == "" {
+	if req.Code == "" || (req.Provider != "" && req.Provider != config.ReverseProviderDevice) {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
 
 	exchange := h.pairing.ExchangeCode
-	if r.Header.Get("Origin") != "" {
+	switch {
+	case r.Header.Get("Origin") != "":
 		// Web ページは上で断ったので、Origin を送るのはブラウザ拡張だけ。
 		exchange = h.pairing.ExchangeExtensionCode
+	case req.Provider == config.ReverseProviderDevice:
+		exchange = h.pairing.ExchangeDeviceCode
 	}
 	token, err := exchange(ctx, req.Code, req.Token)
 	if err != nil {
@@ -146,6 +151,8 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 			writeError(http.StatusBadRequest, "invalid_code")
 		case errors.Is(err, edgeservices.ErrDeviceCode):
 			writeError(http.StatusBadRequest, "device_code")
+		case errors.Is(err, edgeservices.ErrWebMCPCode):
+			writeError(http.StatusBadRequest, "webmcp_code")
 		default:
 			writeError(http.StatusInternalServerError, "internal_error")
 		}

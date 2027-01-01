@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -98,6 +103,154 @@ func TestRecordDeviceEvent_StalledAudit_DoesNotBlock(t *testing.T) {
 	require.LessOrEqual(t, written(), deviceMaxQueuedEvents+1)
 	require.Contains(t, w.lines[0], "dev_a")
 	require.Contains(t, w.lines[deviceMaxEventsPerMinute], "dev_b")
+}
+
+// stallLogs は、アプリケーションログの出力先を、詰まったものに替える。
+func stallLogs(t *testing.T) *stalledWriter {
+	t.Helper()
+	w := &stalledWriter{release: make(chan struct{})}
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, nil)))
+	return w
+}
+
+// アプリケーションログだけが詰まっても、監査ログには書き続け、終了もできる。
+func TestRecordDeviceEvent_StalledLog_DoesNotStopAudit(t *testing.T) {
+	w := stallLogs(t)
+	var audit bytes.Buffer
+	g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil,
+		WithDeviceEventAudit(newAuditLoggerTo(&audit, config.AuthzHeaders{}, true)))
+	// 監査ログを書くゴルーチンがログを出しても、監査ログの書き込みは止まらない。
+	require.True(t, g.deviceEventQueue.push(func() { panic("boom") }))
+	for _, params := range []string{`{"type":1}`, `{"type":"first"}`, `{"type":1}`, `{"type":"last"}`} {
+		g.RecordDeviceEvent(t.Context(), []domainedge.IdentityKey{domainedge.StaticIdentityKey},
+			&EdgeDevice{id: "dev_1"}, json.RawMessage(params))
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		g.Close(t.Context())
+	}()
+	select {
+	case <-closed:
+	case <-time.After(deviceEventFlushTimeout):
+		close(w.release)
+		t.Fatal("Close must not wait for the application log")
+	}
+	require.Contains(t, audit.String(), `"type":"first"`)
+	require.Contains(t, audit.String(), `"type":"last"`)
+
+	close(w.release)
+	g.deviceEventQueue.logs.wait(t.Context())
+	require.Equal(t, 2, warnedTimes(t, w.lines, "invalid device event"))
+	require.Equal(t, 1, warnedTimes(t, w.lines, "panicked"))
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// 監査ログに書けなかったイベントは、捨てたものと同じように件数を知らせる。
+func TestRecordDeviceEvent_FailedWrite_IsLogged(t *testing.T) {
+	w := stallLogs(t)
+	close(w.release)
+	g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil,
+		WithDeviceEventAudit(newAuditLoggerTo(failingWriter{}, config.AuthzHeaders{}, false)))
+	for range 3 {
+		g.RecordDeviceEvent(t.Context(), []domainedge.IdentityKey{"user:a", "user:b"},
+			&EdgeDevice{id: "dev_1"}, json.RawMessage(`{"type":"x"}`))
+	}
+	g.Close(t.Context())
+	require.Equal(t, 3, warnedTimes(t, w.lines, "no space left on device"))
+}
+
+// 監査ログが詰まったまま終了するときは、待つのを諦め、書けなかった件数を知らせる。
+func TestReverseGateway_Close_StalledAudit_ReportsLostEvents(t *testing.T) {
+	w := stallLogs(t)
+	close(w.release)
+	synctest.Test(t, func(t *testing.T) {
+		audit := &stalledWriter{release: make(chan struct{})}
+		defer close(audit.release)
+		g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil,
+			WithDeviceEventAudit(newAuditLoggerTo(audit, config.AuthzHeaders{}, false)))
+		for range 3 {
+			g.RecordDeviceEvent(t.Context(), []domainedge.IdentityKey{"user:a"},
+				&EdgeDevice{id: "dev_1"}, json.RawMessage(`{"type":"x"}`))
+		}
+		start := time.Now()
+		g.Close(t.Context())
+		require.Equal(t, deviceEventFlushTimeout, time.Since(start))
+	})
+	require.Equal(t, 3, warnedTimes(t, w.lines, "before shutdown"))
+}
+
+// 捨てたことの警告も、読み取りループからは書かない。監査ログとアプリケーションログは、どちらも標準出力に
+// 出せるので、一緒に詰まる。
+func TestRecordDeviceEvent_StalledLog_DoesNotBlock(t *testing.T) {
+	w := stallLogs(t)
+	g := NewReverseGateway(nil, nil, config.EdgeConfig{}, nil,
+		WithDeviceEventAudit(newAuditLoggerTo(w, config.AuthzHeaders{}, true)))
+	record := func(id, params string) {
+		g.RecordDeviceEvent(t.Context(), []domainedge.IdentityKey{domainedge.StaticIdentityKey},
+			&EdgeDevice{id: id}, json.RawMessage(params))
+	}
+
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		record("dev_long", `{"type":"`+strings.Repeat("x", deviceMaxLabelLen+1)+`"}`)
+		record("dev_long", `{"type":1}`)
+		for range deviceMaxEventsPerMinute + 2 {
+			record("dev_many", `{"type":"t"}`)
+		}
+		for i := range deviceMaxQueuedEvents + 2 {
+			record("dev_"+strconv.Itoa(i), `{"type":"t"}`)
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		close(w.release)
+		t.Fatal("RecordDeviceEvent must not wait for the application log")
+	}
+	close(w.release)
+	require.Zero(t, g.deviceEventQueue.close(t.Context()))
+	g.deviceEventQueue.logs.wait(t.Context())
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	logged := strings.Join(w.lines, "")
+	require.Contains(t, logged, `msg="ignoring an invalid device event" deviceId=dev_long`)
+	require.Contains(
+		t,
+		logged,
+		`msg="dropping device events: too many in a minute" deviceId=dev_many`,
+	)
+	require.Contains(t, logged, `msg="dropping a device event: the audit queue is full or closed"`)
+	require.Equal(t, 2, warnedTimes(t, w.lines, "invalid device event"))
+	require.Equal(t, 1, warnedTimes(t, w.lines, "too many in a minute"))
+	// 受け付けた数と、満杯で捨てた数の合計は、送った数になる。
+	require.Equal(t, deviceMaxEventsPerMinute+deviceMaxQueuedEvents+2,
+		strings.Count(logged, `"event":"device_event"`)+warnedTimes(t, w.lines, "queue is full"))
+}
+
+// warnedTimes は、lines のうち message を含む警告の count を合計する。
+func warnedTimes(t *testing.T, lines []string, message string) int {
+	t.Helper()
+	total := 0
+	for _, line := range lines {
+		if !strings.Contains(line, message) {
+			continue
+		}
+		_, times, ok := strings.Cut(strings.TrimSpace(line), "count=")
+		require.True(t, ok, line)
+		n, err := strconv.Atoi(times)
+		require.NoError(t, err)
+		total += n
+	}
+	return total
 }
 
 // data には個人情報が入りうるので、includeArguments が false なら大きさも含めて残さない。
@@ -229,6 +382,40 @@ func TestDeviceEventQueue_Close_CountsUnwrittenEvents(t *testing.T) {
 	require.Equal(t, 2, started.close(expired))
 	close(release)
 	require.Zero(t, started.close(t.Context()))
+}
+
+// 書けない間に溜まる警告は、同じものをまとめ、種類の数にも上限を設ける。デバイスごとでないものは、
+// 種類が決まっているので、上限に達していても捨てない。
+func TestDeviceLogQueue_IsBounded(t *testing.T) {
+	var q deviceLogQueue
+	writing, release := make(chan struct{}), make(chan struct{})
+	q.add(deviceLogKey{message: "first"}, 1, func(int) { close(writing); <-release })
+	<-writing
+	var counts []int
+	for i := range deviceMaxQueuedLogs + 1 {
+		for range 3 {
+			q.add(deviceLogKey{"warning", strconv.Itoa(i)}, 1, func(count int) {
+				counts = append(counts, count)
+			})
+		}
+	}
+	failures := 0
+	q.add(deviceLogKey{message: "failure"}, 1, func(count int) { failures += count })
+	close(release)
+	q.wait(t.Context())
+	require.Equal(t, slices.Repeat([]int{3}, deviceMaxQueuedLogs), counts)
+	require.Equal(t, 1, failures)
+}
+
+// ログの書き込みで panic しても、プロセスも後の書き込みも止めない。
+func TestDeviceLogQueue_PanickingWrite_DoesNotStopOthers(t *testing.T) {
+	var q deviceLogQueue
+	q.add(deviceLogKey{message: "first"}, 1, func(int) { panic("boom") })
+	q.wait(t.Context())
+	written := false
+	q.add(deviceLogKey{message: "second"}, 1, func(int) { written = true })
+	q.wait(t.Context())
+	require.True(t, written)
 }
 
 func TestTruncateDeviceLabel(t *testing.T) {

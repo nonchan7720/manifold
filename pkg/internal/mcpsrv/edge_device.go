@@ -50,6 +50,10 @@ const (
 	deviceMaxQueuedEvents = 256
 	// deviceEventFlushTimeout は、終了時に書き込みを待つ上限。
 	deviceEventFlushTimeout = 5 * time.Second
+	// deviceMaxQueuedLogs は、書き込みを待つデバイスごとの警告の種類の上限。
+	deviceMaxQueuedLogs = 256
+	// deviceLogFlushTimeout は、終了時にアプリケーションログの書き込みを待つ上限。
+	deviceLogFlushTimeout = time.Second
 )
 
 // deviceSeq は、device.up を受け取った順に番号を振る。
@@ -544,39 +548,61 @@ func ParseDeviceEvent(payload json.RawMessage) (params json.RawMessage, ok bool)
 
 // RecordDeviceEvent は、デバイスのイベントを監査ログに残す。エージェントへは中継しない。
 //
-// 接続の読み取りループから呼ばれるので、書き込みは待たない。待つと、監査ログの出力先が詰まった
-// ときに、同じ接続で返ってきたツールの結果まで受け取れなくなる。
+// 接続の読み取りループから呼ばれるので、書き込みは待たない。待つと、出力先が詰まったときに、同じ接続で
+// 返ってきたツールの結果まで受け取れなくなる。捨てたことの警告も、監査ログと同じ標準出力に出ることが
+// あるので、ここでは書かない。
 func (g *ReverseGateway) RecordDeviceEvent(
 	ctx context.Context,
 	identityKeys []domainedge.IdentityKey,
 	device *EdgeDevice,
 	params json.RawMessage,
 ) {
+	if g.audit == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
 	// 不正なイベントの警告もログを埋めうるので、内容を読む前に数える。
-	if g.audit == nil || !g.deviceEvents.allow(ctx, device.id, time.Now()) {
+	if count := g.deviceEvents.add(device.id, time.Now()); count > deviceMaxEventsPerMinute {
+		if count == deviceMaxEventsPerMinute+1 { // 超えている間に何度も書かない
+			g.warnDeviceEvent(ctx, "dropping device events: too many in a minute", device.id)
+		}
 		return
 	}
 	// 長すぎる type と at は切り詰めない。切れ目にかかった秘匿値が、伏せるパターンに一致しなくなる。
 	var event deviceEvent
 	if err := json.Unmarshal(params, &event); err != nil || event.Type == "" ||
 		len(event.Type) > deviceMaxLabelLen || len(event.At) > deviceMaxLabelLen {
-		slog.WarnContext(ctx, "ignoring an invalid device event",
-			slog.String("deviceId", device.id))
+		g.warnDeviceEvent(ctx, "ignoring an invalid device event", device.id)
 		return
 	}
 	if size := len(event.Data); size > deviceMaxEventData {
 		// 途中で切ると JSON として読めず、キー名で伏せられなくなるので、丸ごと省く。
 		event.Data, event.omittedBytes = nil, size
 	}
-	ctx = context.WithoutCancel(ctx)
 	if !g.deviceEventQueue.push(func() {
+		var err error
 		for _, identityKey := range identityKeys {
-			g.audit.recordDeviceEvent(ctx, identityKey, device.id, event)
+			err = errors.Join(err, g.audit.recordDeviceEvent(ctx, identityKey, device.id, event))
+		}
+		if err != nil {
+			const message = "failed to write device events to the audit log"
+			g.deviceEventQueue.logs.add(deviceLogKey{message: message}, 1, func(count int) {
+				slog.ErrorContext(ctx, message, slog.Any("error", err), slog.Int("count", count))
+			})
 		}
 	}) {
-		slog.WarnContext(ctx, "dropping a device event: the audit queue is full or closed",
-			slog.String("deviceId", device.id))
+		g.warnDeviceEvent(
+			ctx, "dropping a device event: the audit queue is full or closed", device.id,
+		)
 	}
+}
+
+// warnDeviceEvent は、イベントを捨てたことの警告を、書き終えるのを待たずに出す。
+func (g *ReverseGateway) warnDeviceEvent(ctx context.Context, message, deviceID string) {
+	g.deviceEventQueue.logs.add(deviceLogKey{message, deviceID}, 1, func(count int) {
+		slog.WarnContext(ctx, message,
+			slog.String("deviceId", deviceID), slog.Int("count", count))
+	})
 }
 
 // deviceEventQueue は、監査ログへの書き込みを 1 つずつ、届いた順に行う。溜まっている間だけ
@@ -590,6 +616,85 @@ type deviceEventQueue struct {
 	closed bool
 	// writing は、いま書いている（pending から外した）ものがあることを表す。
 	writing bool
+	// logs は、イベントの処理で出すアプリケーションログ。出力先が監査ログと別なら、片方が詰まっても
+	// もう片方を止めないよう、別に書く。
+	logs deviceLogQueue
+}
+
+// deviceLogQueue は、アプリケーションログへの書き込みを、呼び出し元を待たせずに行う。書けない間に溜まった
+// 同じ key のものは、件数だけを足して 1 つにまとめる。
+type deviceLogQueue struct {
+	mu      sync.Mutex
+	pending map[deviceLogKey]*deviceLog
+	// idle は、書き込むゴルーチンが動いている間だけ持ち、溜まったものを書き終えると閉じる。
+	idle chan struct{}
+}
+
+// deviceLogKey の deviceID は、デバイスごとの警告でなければ空。
+type deviceLogKey struct{ message, deviceID string }
+
+type deviceLog struct {
+	write func(count int)
+	count int
+}
+
+// add は write を順番待ちに加える。デバイスごとの警告は、種類が多すぎれば捨てる。
+func (q *deviceLogQueue) add(key deviceLogKey, count int, write func(count int)) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	entry, ok := q.pending[key]
+	if !ok {
+		if key.deviceID != "" && len(q.pending) >= deviceMaxQueuedLogs {
+			return
+		}
+		if q.pending == nil {
+			q.pending = map[deviceLogKey]*deviceLog{}
+		}
+		entry = &deviceLog{write: write}
+		q.pending[key] = entry
+	}
+	entry.count += count
+	if q.idle == nil {
+		q.idle = make(chan struct{})
+		go q.drain()
+	}
+}
+
+func (q *deviceLogQueue) drain() {
+	for entry := q.next(); entry != nil; entry = q.next() {
+		func() {
+			// ログを書く処理の panic なので、記録しようとすると繰り返す。
+			defer func() { _ = recover() }()
+			entry.write(entry.count)
+		}()
+	}
+}
+
+// next は、次に書くものを取り出す。無ければ、書き終えたことを記録して nil を返す。
+func (q *deviceLogQueue) next() *deviceLog {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for key, entry := range q.pending {
+		delete(q.pending, key)
+		return entry
+	}
+	close(q.idle)
+	q.idle = nil
+	return nil
+}
+
+// wait は、溜まったものを書き終えるか、ctx が終わるまで待つ。
+func (q *deviceLogQueue) wait(ctx context.Context) {
+	q.mu.Lock()
+	idle := q.idle
+	q.mu.Unlock()
+	if idle == nil {
+		return
+	}
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
 }
 
 // push は write を順番待ちに加える。いっぱいか、close のあとなら false を返す。
@@ -621,7 +726,7 @@ func (q *deviceEventQueue) drain() {
 		q.pending = slices.Delete(q.pending, 0, 1)
 		q.writing = true
 		q.mu.Unlock()
-		runDeviceEventWrite(write)
+		q.run(write)
 	}
 }
 
@@ -650,22 +755,32 @@ func (q *deviceEventQueue) close(ctx context.Context) (left int) {
 }
 
 // Close は、受け付けたデバイスのイベントを監査ログに書き終えるまで待つ。監査ログを閉じる前に
-// 呼ぶこと。出力先が詰まっていても、deviceEventFlushTimeout で諦める。
+// 呼ぶこと。出力先が詰まっていても、deviceEventFlushTimeout と deviceLogFlushTimeout で諦める。
 func (g *ReverseGateway) Close(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deviceEventFlushTimeout)
+	ctx = context.WithoutCancel(ctx)
+	eventCtx, cancel := context.WithTimeout(ctx, deviceEventFlushTimeout)
 	defer cancel()
-	if left := g.deviceEventQueue.close(ctx); left > 0 {
-		slog.WarnContext(ctx, "device events were not written to the audit log before shutdown",
-			slog.Int("count", left))
+	if left := g.deviceEventQueue.close(eventCtx); left > 0 {
+		const message = "device events were not written to the audit log before shutdown"
+		g.deviceEventQueue.logs.add(deviceLogKey{message: message}, left, func(count int) {
+			slog.WarnContext(ctx, message, slog.Int("count", count))
+		})
 	}
+	logCtx, cancel := context.WithTimeout(ctx, deviceLogFlushTimeout)
+	defer cancel()
+	g.deviceEventQueue.logs.wait(logCtx)
 }
 
-// runDeviceEventWrite は write を呼ぶ。内容は信頼できない入力なので、panic でプロセスを落とさない。
-func runDeviceEventWrite(write func()) {
+// run は write を呼ぶ。内容は信頼できない入力なので、panic でプロセスを落とさない。
+func (q *deviceEventQueue) run(write func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("recording a device event panicked", slog.Any("panic", r),
-				slog.String("stack", string(debug.Stack())))
+			stack := string(debug.Stack())
+			const message = "recording a device event panicked"
+			q.logs.add(deviceLogKey{message: message}, 1, func(count int) {
+				slog.Error(message, slog.Any("panic", r),
+					slog.String("stack", stack), slog.Int("count", count))
+			})
 		}
 	}()
 	write()
@@ -683,7 +798,8 @@ type deviceEventWindow struct {
 	count int
 }
 
-func (l *deviceEventLimiter) allow(ctx context.Context, deviceID string, now time.Time) bool {
+// add は、deviceID のイベントを 1 件数え、直近 1 分の件数を返す。
+func (l *deviceEventLimiter) add(deviceID string, now time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w, ok := l.windows[deviceID]
@@ -699,11 +815,7 @@ func (l *deviceEventLimiter) allow(ctx context.Context, deviceID string, now tim
 		l.windows[deviceID] = w
 	}
 	w.count++
-	if w.count == deviceMaxEventsPerMinute+1 {
-		slog.WarnContext(ctx, "dropping device events: too many in a minute",
-			slog.String("deviceId", deviceID), slog.Int("limit", deviceMaxEventsPerMinute))
-	}
-	return w.count <= deviceMaxEventsPerMinute
+	return w.count
 }
 
 // deviceEvent は notifications/device/event の params。

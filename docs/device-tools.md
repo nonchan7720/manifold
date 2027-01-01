@@ -55,7 +55,7 @@ mcpServers:
 - **Each user has one device per `identity` profile.** When another device connects, it takes over and the earlier connection is closed. With `pairing.type: static` everyone is the same user, so there is one device for the whole gateway.
 - One device serves every `provider: device` server that uses the `identity` profile it was paired for. To have it serve the servers of another profile too, [add a code](#pairing). Give the servers different `packs` to expose the same device's tools separately.
 - Connections live in the process's memory, so run a [single replica](kubernetes.md), as for WebMCP.
-- **Before rolling back to 1.33.x or earlier, remove the `provider: device` servers from the configuration.** Those versions do not know `provider` and fail to start, reporting that `origin` is missing. They also cannot tell a code for a device apart: entering one that was already issued in the browser extension shows it as paired although it does not work (it cannot publish the tools of a tab). Ask users not to enter a code they received before the rollback (a code is valid for 5 minutes).
+- **Before rolling back to 1.33.x or earlier, remove the `provider: device` servers from the configuration.** Those versions do not know `provider` and fail to start, reporting that `origin` is missing. They also cannot tell a code for a device apart: entering one that was already issued in the browser extension shows it as paired although it does not work (it cannot publish the tools of a tab). Ask users not to enter a code they received before the rollback (a code is valid for 5 minutes). Also ask them not to enter any code in the app while rolled back: those versions cannot refuse the code of a WebMCP server entered in the app. They add a WebMCP pairing to the current token if the app sends it, and issue a new WebMCP token if the app sends none or an invalid one. The pairing stays after you upgrade again. If that happened, upgrade first, then [revoke](#pairing) the device from the app and pair it again.
 
 ### Who can operate the device
 
@@ -69,12 +69,13 @@ Anyone who can call `/mcp/{name}` as a user can call the tools of that user's de
 
 1. The agent calls the server's `create_pairing_code` and shows the 8-digit code to the user.
 2. The user enters the code in the app.
-3. The app sends `{"code": "12345678"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`. A failure is answered with `{"error": "<code>"}`.
+3. The app sends `{"code": "12345678", "provider": "device"}` to `POST /edge/pair` and receives `{"token": "<edge token>", "deviceId": "dev_..."}`. A failure is answered with `{"error": "<code>"}`.
 
 | Status | `error` | What the app does |
 | ------ | ------- | ----------------- |
 | `400` | `invalid_code` | The code is wrong, expired or already used. Ask the user to enter it again or to get a new one |
-| `400` | `invalid_request` | The body has the wrong shape. Send `code` as a string |
+| `400` | `webmcp_code` | The code is from a WebMCP server. Ask the user for a code issued by a device server |
+| `400` | `invalid_request` | The body has the wrong shape. Send `code` as a string and `provider` as `"device"` |
 | `429` | `rate_limited` | Too many attempts from one IP address. Wait |
 | `500` | `internal_error` | The gateway has a problem. The code may have been used up, so get a new one if it keeps failing |
 
@@ -82,9 +83,9 @@ An edge token expires after 30 days without use.
 
 An edge token works only for the kind of server that issued its code. A token received with a code from a `provider: device` server cannot publish the tools of a browser tab (WebMCP), and the token of a browser extension cannot publish the tools of a device. Entering a code from a `provider: device` server in the browser extension is refused with `400` (`device_code`). The code is not used up, so it can still be entered in the app.
 
-The other way around, entering a code from a WebMCP server in the app cannot be refused and is answered with `200`. Before telling the user that pairing is complete, connect and check that `ready` has a `deviceId`. If it does not, ask the user for a code issued by a device server.
+The other way around, a code from a WebMCP server entered in the app is refused with `400` (`webmcp_code`) when the app sends `"provider": "device"`. That code is not used up either. Without `provider`, it is not refused and is answered with `200`. If the token is already paired for a device, connecting does not reveal the mistake, so always send it.
 
-To add a server that uses another `identity` profile, send `{"code": "...", "token": "<current edge token>"}`; it is added to the same token. If the current token was revoked or has expired, a new token is issued instead, so always store the `token` and `deviceId` of the response. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
+To add a server that uses another `identity` profile, send `{"code": "...", "provider": "device", "token": "<current edge token>"}`; it is added to the same token. If the current token was revoked or has expired, a new token is issued instead, so always store the `token` and `deviceId` of the response. A connected device does not pick it up until it reconnects, so close the `/edge/ws` connection and open a new one after it succeeds.
 
 To revoke a device, the app sends `{"token": "<edge token>"}` to `POST /edge/unpair`. A connected device is disconnected with `4401` right away and can no longer be called, and its tools disappear from the list. Every connection that uses the same edge token is closed. Success is answered with `204` (also for an unknown token). On `500` the token may not have been revoked, so keep it and send the request again. Every pairing has its own edge token, so devices and browser extensions that were paired separately are unaffected. A token to which codes of both kinds were added works for both, but revoking it also applies to both.
 
@@ -141,7 +142,7 @@ Connect to `GET /edge/ws` with a WebSocket. Every frame is JSON text and carries
 | `ping` / `pong` | both | The app sends `ping` every `heartbeatSec`. Manifold closes the connection when no data at all arrives for 40 seconds. While a large frame is being sent, it stays open as long as data keeps arriving. Pings in WebSocket control frames do not count, so a library's automatic ping is no substitute |
 | `error` | Manifold → app | `message` holds the reason. The connection stays open |
 
-- After an `error` for `device.up`, no tools are published. Fix the cause and send `device.up` again. Not answering `initialize` or `tools/list` within the limit (`callTimeout`) is also an `error`.
+- After an `error` for `device.up`, the tools of that `device.up` are not published. Fix the cause and send `device.up` again. A list published earlier stays visible to agents, and a device session that is already running keeps working. The exception is a `device.up` sent again on the same connection with the `appSession` of the device session running on it: once Manifold starts connecting to the app, the earlier session has ended, so if it then fails, calls return a "not connected" tool error until a `device.up` succeeds. Not answering `initialize` or `tools/list` within the limit (`callTimeout`) is also an `error`.
 - `mcp` and `device.state` with an `appSession` other than that of the running `device.up` are ignored without an `error`.
 - A frame that is not valid JSON, or has a field of the wrong type, such as an `appSession` that is not a string, closes the whole connection with `1007`.
 
@@ -213,7 +214,13 @@ Anything of a different shape, or longer than that, is dropped without an `error
 
 Manifold records events in the [audit log](audit-log.md). It does not relay them to agents, and drops them when `audit.enabled` is `false`. `data` is recorded only when `audit.includeArguments` is `true` (default `false`), and even then not when it is larger than 16 KiB.
 
-It accepts up to 60 events a minute from each device, counting those of the wrong shape, and drops the rest. It also drops events (and logs a warning) while the output of the audit log is stalled and 256 events from all devices are waiting to be written. Events are not resent across reconnections.
+It accepts up to 60 events a minute from each device, counting those of the wrong shape, and drops the rest. The following events are also missing from the audit log and are not written again later (a warning or an error is logged):
+
+- Events that arrive while writes are behind and 256 events from all devices are already waiting, for example because the output of the audit log is stalled.
+- Events whose write fails, for example because the disk is full. A partial line can remain.
+- Events that arrive after Manifold has started to close on shutdown, and those not written within 5 seconds of waiting at shutdown.
+
+Events are not resent across reconnections.
 
 ### Keeping the app safe
 

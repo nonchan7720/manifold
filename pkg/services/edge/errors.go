@@ -10,6 +10,10 @@ var (
 	// ErrDeviceCode は、デバイス（provider: device）用のコードをブラウザ拡張で使おうとしたときに返す。
 	ErrDeviceCode = errors.New("edge: this pairing code is for a device app")
 
+	// ErrWebMCPCode は、ブラウザのタブ（provider: webmcp）用のコードをデバイスのアプリで使おうとしたときに
+	// 返す。
+	ErrWebMCPCode = errors.New("edge: this pairing code is for the browser extension")
+
 	// ErrInvalidToken is returned when an edge token is unknown, expired, or
 	// revoked.
 	ErrInvalidToken = errors.New("edge: invalid or expired edge token")

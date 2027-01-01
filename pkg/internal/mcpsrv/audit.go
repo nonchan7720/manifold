@@ -199,15 +199,15 @@ func (l *AuditLogger) record(
 }
 
 // recordDeviceEvent は、デバイスが送ったイベントを 1 行書く。data には通知の本文などの個人情報が
-// 入りうるので、引数と同じく includeArguments のときだけ、伏せたうえで記録する。
+// 入りうるので、引数と同じく includeArguments のときだけ、伏せたうえで記録する。書けなければエラーを返す。
 func (l *AuditLogger) recordDeviceEvent(
 	ctx context.Context,
 	identityKey domainedge.IdentityKey,
 	deviceID string,
 	event deviceEvent,
-) {
+) error {
 	if l == nil {
-		return
+		return nil
 	}
 	attrs := []slog.Attr{
 		slog.String("event", "device_event"),
@@ -225,7 +225,10 @@ func (l *AuditLogger) recordDeviceEvent(
 	case len(event.Data) > 0:
 		attrs = append(attrs, slog.Any("data", l.redactor.redactArguments(event.Data)))
 	}
-	l.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", attrs...)
+	// Logger のメソッドは書き込みのエラーを捨てるので、Handler を直接呼ぶ。
+	record := slog.NewRecord(time.Now(), slog.LevelInfo, "audit", 0)
+	record.AddAttrs(attrs...)
+	return l.logger.Handler().Handle(context.WithoutCancel(ctx), record)
 }
 
 // newAuditMiddleware returns the middleware recording every tools/call and resources/read on
