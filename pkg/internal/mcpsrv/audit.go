@@ -44,21 +44,20 @@ type AuditLogger struct {
 // caller's user ID and groups (authz.headers, whether or not authz is on).
 func NewAuditLogger(cfg config.AuditConfig, headers config.AuthzHeaders) (*AuditLogger, error) {
 	var (
-		w      io.Writer
+		out    *os.File
 		closer io.Closer
 	)
 	switch output := cfg.OutputOrDefault(); output {
 	case config.AuditOutputStdout:
-		w = os.Stdout
+		out = os.Stdout
 	case config.AuditOutputStderr:
-		w = os.Stderr
+		out = os.Stderr
 	default:
 		f, err := os.OpenFile(output, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint: gosec
 		if err != nil {
 			return nil, fmt.Errorf("open audit output %q: %w", output, err)
 		}
-		// 前回の最後の行が途中で切れていることもある。
-		w, closer = &auditLineWriter{w: f, torn: endsMidLine(f)}, f
+		out, closer = f, f
 	}
 	redactor, err := newAuditRedactor(cfg.Redact)
 	if err != nil {
@@ -66,6 +65,13 @@ func NewAuditLogger(cfg config.AuditConfig, headers config.AuthzHeaders) (*Audit
 			_ = closer.Close()
 		}
 		return nil, err
+	}
+	// stdout と stderr も、ファイルへ追記されていることがある。
+	w := &auditLineWriter{w: out}
+	if endsMidLine(out) {
+		// 最初の記録を待たない。stdout には、その前にアプリケーションログが書かれる。
+		_, err := io.WriteString(out, "\n")
+		w.torn = err != nil
 	}
 	l := newAuditLoggerTo(w, headers, cfg.IncludeArguments)
 	l.redactor = redactor
@@ -116,7 +122,8 @@ func endsMidLine(f *os.File) bool {
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return false
 	}
-	// 書き込みだけを許したファイルでも起動できるよう、f は読み取り用には開いていない。
+	// 書き込みだけを許したファイルでも起動できるよう、f は読み取り用には開いていない。stdout と
+	// stderr の Name は /dev/stdout などで、Linux では、開くと今の出力先のファイルになる。
 	r, err := os.Open(f.Name())
 	if err != nil {
 		return false

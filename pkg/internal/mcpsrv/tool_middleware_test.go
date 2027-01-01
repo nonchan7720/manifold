@@ -419,26 +419,46 @@ func TestAuditLogger_PartialWrite_DoesNotCorruptNextRecord(t *testing.T) {
 	}
 }
 
-// 途中で切れた行を残して再起動しても、そのあとの記録は 1 行ずつ読める。
+// 途中で切れた行を残して再起動しても、そのあとの記録は 1 行ずつ読める。stdout と stderr をファイルへ
+// 追記しているときも同じ。
 func TestNewAuditLogger_AppendsAfterPartialLine(t *testing.T) {
 	for name, tc := range map[string]struct{ existing, want string }{
 		"partial line":  {`{"time":"2`, `{"time":"2` + "\n"},
 		"complete line": {"{}\n", "{}\n"},
 		"empty file":    {"", ""},
 	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "audit.jsonl")
-			require.NoError(t, os.WriteFile(path, []byte(tc.existing), 0o600))
-			l, err := NewAuditLogger(config.AuditConfig{Output: path}, config.AuthzHeaders{})
-			require.NoError(t, err)
-			require.NoError(t, l.write(t.Context(), nil))
-			require.NoError(t, l.Close())
-			got, err := os.ReadFile(path)
-			require.NoError(t, err)
-			record, ok := strings.CutPrefix(string(got), tc.want)
-			require.True(t, ok, "%s", got)
-			require.True(t, json.Valid([]byte(record)), "%s", got)
-		})
+		for output, stream := range map[string]**os.File{
+			"file":                   nil,
+			config.AuditOutputStdout: &os.Stdout,
+			config.AuditOutputStderr: &os.Stderr,
+		} {
+			t.Run(name+"/"+output, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "audit.jsonl")
+				require.NoError(t, os.WriteFile(path, []byte(tc.existing), 0o600))
+				if stream == nil {
+					output = path
+				} else {
+					f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+					require.NoError(t, err)
+					previous := *stream
+					*stream = f
+					t.Cleanup(func() { *stream = previous; _ = f.Close() })
+				}
+				l, err := NewAuditLogger(config.AuditConfig{Output: output}, config.AuthzHeaders{})
+				require.NoError(t, err)
+				// stdout には、最初の監査記録より前にアプリケーションログも書かれる。
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, string(got))
+				require.NoError(t, l.write(t.Context(), nil))
+				require.NoError(t, l.Close())
+				got, err = os.ReadFile(path)
+				require.NoError(t, err)
+				record, ok := strings.CutPrefix(string(got), tc.want)
+				require.True(t, ok, "%s", got)
+				require.True(t, json.Valid([]byte(record)), "%s", got)
+			})
+		}
 	}
 }
 
