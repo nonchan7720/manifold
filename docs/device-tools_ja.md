@@ -62,6 +62,7 @@ mcpServers:
 
 - **`pairing.type: remote`（既定）を使います。** `static` は呼び出し元を認証しないので、ゲートウェイに届く人は誰でも、ペアリング済みの端末を操作でき、自分の端末に置き換えることもできます。同じマシンのアプリだけをつなぐ場合など、信頼できる相手しか届かない構成でだけ使ってください。`static` と `provider: device` を組み合わせると、起動時に警告を出します。
 - **`packs` を書き、必要なパックだけに絞ります。** 省略すると、アプリが有効にしたツールをすべて公開します。
+- **ペアリング済みのブラウザ拡張の edge token でも、端末としてつなげます。** edge token は `provider` ごとに分かれていません。`provider: device` のサーバーを足すと、同じ `identity` でペアリング済みの拡張の token を持つ人も、そのサーバーにツールを公開できるようになります。
 
 ## ペアリング
 
@@ -96,7 +97,7 @@ mcpServers:
 | `auth` | アプリ → Manifold | 最初のフレーム。`token` に edge token。5 秒以内に送る |
 | `ready` | Manifold → アプリ | 認証成功。`heartbeatSec`、`deviceId`、`servers`（`name` と `packs`。`packs` が無ければすべて許可）。`origins` は拡張用なので無視する |
 | `device.up` | アプリ → Manifold | デバイスセッションの開始（下記） |
-| `device.down` | アプリ → Manifold | デバイスセッションの終了。`appSession`。同じ edge token の前の接続が残っていれば、そちらも止める |
+| `device.down` | アプリ → Manifold | デバイスセッションの終了。`appSession`。同じ edge token の前の接続が残っていれば、そちらも止め、あとから届いた `device.up` も受け付けない（どちらも `4409` で切る） |
 | `device.state` | アプリ → Manifold | 状態の変化。`appSession`、`state`。変わった項目だけでよい |
 | `mcp` | 双方向 | `appSession`、`payload`（加工しない MCP の JSON-RPC） |
 | `ping` / `pong` | 双方向 | アプリが `heartbeatSec` ごとに `ping` を送る。Manifold は、40 秒間何も届かないと接続を切る |

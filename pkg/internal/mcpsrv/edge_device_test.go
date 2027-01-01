@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nonchan7720/manifold/pkg/config"
 	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
+	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
 	"github.com/stretchr/testify/require"
 )
 
@@ -121,4 +123,61 @@ func TestTruncateDeviceLabel(t *testing.T) {
 	require.Len(t, truncateDeviceLabel(strings.Repeat("a", 1000)), deviceMaxLabelLen)
 	// 文字の途中で切れても、壊れた文字を残さない。
 	require.Equal(t, strings.Repeat("あ", 42), truncateDeviceLabel(strings.Repeat("あ", 100)))
+}
+
+// 状態を確かめたあとにデバイスが入れ替わったら、呼び出しを送る新しいデバイスの状態で判定し直す。
+func TestDeviceCall_ReplacedAfterCheck_ChecksNewDevice(t *testing.T) {
+	for name, tt := range map[string]struct {
+		newState string
+		want     error
+	}{
+		"new device is in the background": {`{"foreground":false}`, errDeviceNotForeground},
+		"new device is callable":          {`{"foreground":true}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			phone := &config.Server{
+				Name: "phone", Transport: config.MCPTransportReverse,
+				Provider: config.ReverseProviderDevice,
+			}
+			registry := edgeservices.NewInMemoryRegistry()
+			g := NewReverseGateway(
+				registry, nil, config.EdgeConfig{}, config.Servers{"phone": phone},
+			)
+			binding := domainedge.Binding{
+				IdentityKey: domainedge.StaticIdentityKey, Origin: domainedge.DeviceOrigin,
+			}
+			connect := func(connID, state string) *mcp.ClientSession {
+				device, err := NewEdgeDevice(t.Context(), EdgeEnvelope{
+					DeviceID: connID, AppSession: "s", State: json.RawMessage(state),
+					Packs: json.RawMessage(
+						`[{"name":"browser","enabled":true,"requires":["foreground"]}]`,
+					),
+				}, connID, nil)
+				require.NoError(t, err)
+				session := &mcp.ClientSession{}
+				binding.ConnID, binding.AppSession = connID, "s"
+				registry.Bind(t.Context(), binding, &deviceHandle{session: session, device: device})
+				return session
+			}
+			connect("old", `{"foreground":true}`)
+
+			reached := false
+			call := g.deviceGuardMiddleware(phone, binding.IdentityKey)(
+				func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+					reached = true
+					replacement := connect("new", tt.newState)
+					session, err := g.sessionResolver(binding)(ctx, "browser_navigate")
+					require.ErrorIs(t, err, tt.want)
+					if tt.want == nil {
+						require.Same(t, replacement, session)
+					}
+					return &mcp.CallToolResult{}, nil
+				})
+			_, err := call(t.Context(), authzMethodToolsCall, &mcp.CallToolRequest{
+				Params: &mcp.CallToolParamsRaw{Name: "browser_navigate"},
+			})
+			require.NoError(t, err)
+			require.True(t, reached)
+		})
+	}
 }

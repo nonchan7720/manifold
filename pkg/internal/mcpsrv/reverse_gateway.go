@@ -613,10 +613,18 @@ func (g *ReverseGateway) newUserServer(
 // sessionResolver looks up the live session for binding at call time, rather
 // than closing over the session available when the tool was registered, so
 // that a call after the tab disconnects reports tabNotConnectedMessage.
+//
+// デバイスの状態は、呼び出しを送る相手そのものについて確かめる。deviceGuardMiddleware が確かめた
+// あとにデバイスが入れ替わると、前のデバイスの状態で通した呼び出しが、新しいほうへ届いてしまう。
 func (g *ReverseGateway) sessionResolver(binding domainedge.Binding) SessionResolver {
-	return func(ctx context.Context) (*mcp.ClientSession, error) {
+	return func(ctx context.Context, tool string) (*mcp.ClientSession, error) {
 		// バインドが無いときの handle は nil で、sessionOf も nil を返す。
 		handle, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
+		if h, ok := handle.(*deviceHandle); ok {
+			if err := h.device.checkCallable(tool); err != nil {
+				return nil, err
+			}
+		}
 		if session := sessionOf(handle); session != nil {
 			return session, nil
 		}
