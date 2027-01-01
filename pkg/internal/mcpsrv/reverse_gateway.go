@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"maps"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
@@ -30,8 +33,17 @@ func tabNotConnectedMessage(origin string) string {
 	)
 }
 
-func userServerKey(identityKey domainedge.IdentityKey, origin string) string {
-	return string(identityKey) + "|" + origin
+func userServerKey(identityKey domainedge.IdentityKey, scope string) string {
+	return string(identityKey) + "|" + scope
+}
+
+// serverScope は、userServerKey で srv を見分ける値を返す。タブのサーバーは origin と 1 対 1 だが、
+// デバイスは 1 台で複数のサーバーを担当するので、サーバー名で分ける。
+func serverScope(srv *config.Server) string {
+	if srv.IsDeviceBackend() {
+		return domainedge.DeviceOrigin + "/" + srv.Name
+	}
+	return srv.Origin
 }
 
 // ReverseGateway builds and resolves the per-(identityKey, origin) mcp.Server
@@ -45,6 +57,8 @@ type ReverseGateway struct {
 
 	byName   map[string]*config.Server
 	byOrigin map[string]*config.Server
+	// deviceServers は provider: device のサーバー（名前順）。
+	deviceServers []*config.Server
 
 	mu sync.Mutex
 	// userServers holds the servers Init built and those of identityKeys that
@@ -53,7 +67,15 @@ type ReverseGateway struct {
 	// an unauthenticated caller could grow it without bound.
 	userServers map[string]*mcp.Server
 
+	// catalogDevices は、provider: device の一覧を最後に公開したデバイス。
+	catalogDevices map[domainedge.IdentityKey]catalogDevice
+
+	deviceEvents     deviceEventLimiter
+	deviceEventQueue deviceEventQueue
+
 	middlewareFn func(name string) []mcp.Middleware
+	// audit はデバイスのイベントの記録先。nil なら記録しない。
+	audit *AuditLogger
 }
 
 // ReverseGatewayOption configures optional behavior of a ReverseGateway
@@ -65,6 +87,11 @@ type ReverseGatewayOption func(*ReverseGateway)
 // construction.
 func WithReverseServerMiddleware(fn func(name string) []mcp.Middleware) ReverseGatewayOption {
 	return func(g *ReverseGateway) { g.middlewareFn = fn }
+}
+
+// WithDeviceEventAudit は、デバイスのイベント（notifications/device/event）を l に記録する。
+func WithDeviceEventAudit(l *AuditLogger) ReverseGatewayOption {
+	return func(g *ReverseGateway) { g.audit = l }
 }
 
 // NewReverseGateway creates a ReverseGateway for the reverse-transport
@@ -83,14 +110,23 @@ func NewReverseGateway(
 		byName:      map[string]*config.Server{},
 		byOrigin:    map[string]*config.Server{},
 		userServers: map[string]*mcp.Server{},
+
+		catalogDevices: map[domainedge.IdentityKey]catalogDevice{},
 	}
 	for name, srv := range servers {
 		if !srv.IsReverseBackend() {
 			continue
 		}
 		g.byName[name] = srv
+		if srv.IsDeviceBackend() {
+			g.deviceServers = append(g.deviceServers, srv)
+			continue
+		}
 		g.byOrigin[srv.Origin] = srv
 	}
+	slices.SortFunc(g.deviceServers, func(a, b *config.Server) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	for _, opt := range opts {
 		opt(g)
 	}
@@ -104,13 +140,20 @@ func (g *ReverseGateway) Init(ctx context.Context) {
 	if !g.edgeCfg.IsStaticPairing() {
 		return
 	}
+	if len(g.deviceServers) > 0 {
+		// 端末はたいてい別の機器なので、ゲートウェイをネットワークに出すことになる。static の
+		// ままだと、そこへ届く人は誰でも端末を操作できる。
+		slog.WarnContext(
+			ctx,
+			"provider: device with edge.pairing.type: static lets anyone who can "+
+				"reach this gateway call the paired device's tools without authentication; "+
+				"use edge.pairing.type: remote unless only trusted clients can reach it",
+		)
+	}
 	for name, srvCfg := range g.byName {
-		binding := domainedge.Binding{
-			IdentityKey: domainedge.StaticIdentityKey, Origin: srvCfg.Origin,
-		}
-		srv := g.newUserServer(ctx, name, binding)
+		srv := g.newUserServer(ctx, name, domainedge.StaticIdentityKey)
 		g.mu.Lock()
-		g.userServers[userServerKey(binding.IdentityKey, binding.Origin)] = srv
+		g.userServers[userServerKey(domainedge.StaticIdentityKey, serverScope(srvCfg))] = srv
 		g.mu.Unlock()
 	}
 }
@@ -131,6 +174,7 @@ func (g *ReverseGateway) ServerNames() []string {
 }
 
 // Origins returns the configured reverse origins, for the edge WS "ready" frame.
+// Servers with provider: device have none (see DeviceServers).
 func (g *ReverseGateway) Origins() []string {
 	origins := make([]string, 0, len(g.byOrigin))
 	for origin := range g.byOrigin {
@@ -162,29 +206,57 @@ func (g *ReverseGateway) HandleAppUp(
 	origin, appSession, connID string,
 	sender EdgeFrameSender,
 	incoming <-chan json.RawMessage,
-) (rErr error) {
-	ctx = trace.StartSpan(ctx, "mcpsrv/ReverseGateway/HandleAppUp")
-	defer func() { trace.EndSpan(ctx, rErr) }()
-
+) error {
 	srvCfg, ok := g.byOrigin[origin]
 	if !ok {
 		return fmt.Errorf("origin %q is not declared in any reverse mcpServers entry", origin)
 	}
+	return g.connectApp(ctx, identityKeys, reverseApp{
+		origin:  origin,
+		connID:  connID,
+		servers: []*config.Server{srvCfg},
+		transport: &EdgeTransport{
+			Origin:     origin,
+			AppSession: appSession,
+			Sender:     sender,
+			Incoming:   incoming,
+		},
+		newHandle: func(session *mcp.ClientSession) any { return session },
+	})
+}
 
-	transport := &EdgeTransport{
-		Origin:     origin,
-		AppSession: appSession,
-		Sender:     sender,
-		Incoming:   incoming,
-	}
+// reverseApp は、edge 接続の向こう側にある 1 つの MCP サーバー（タブ、またはデバイス上の
+// アプリ）と、そのツールを公開するサーバー。
+type reverseApp struct {
+	origin    string
+	connID    string
+	servers   []*config.Server
+	transport *EdgeTransport
+	// newHandle は、Registry に持たせるハンドルを session から作る。
+	newHandle func(*mcp.ClientSession) any
+	// sessionOptions は MCP の接続に渡す。nil なら SDK の既定。
+	sessionOptions *mcp.ClientSessionOptions
+}
+
+// connectApp connects to app's MCP server, builds the per-user servers from its
+// tools/list, and binds that one connection under every one of identityKeys.
+func (g *ReverseGateway) connectApp(
+	ctx context.Context,
+	identityKeys []domainedge.IdentityKey,
+	app reverseApp,
+) (rErr error) {
+	ctx = trace.StartSpan(ctx, "mcpsrv/ReverseGateway/connectApp")
+	defer func() { trace.EndSpan(ctx, rErr) }()
+
+	origin, label := app.origin, appLabel(app.origin)
 
 	bindings := make([]domainedge.Binding, 0, len(identityKeys))
 	for _, identityKey := range identityKeys {
 		bindings = append(bindings, domainedge.Binding{
 			IdentityKey: identityKey,
 			Origin:      origin,
-			AppSession:  appSession,
-			ConnID:      connID,
+			AppSession:  app.transport.AppSession,
+			ConnID:      app.connID,
 		})
 	}
 
@@ -203,6 +275,7 @@ func (g *ReverseGateway) HandleAppUp(
 	// merged into one more rebuild.
 	var (
 		connected   *mcp.ClientSession
+		handle      any
 		rebuildMu   sync.Mutex
 		rebuilding  = true
 		listChanged bool
@@ -217,7 +290,7 @@ func (g *ReverseGateway) HandleAppUp(
 			}
 			listChanged = false
 			rebuildMu.Unlock()
-			g.rebuildAfterListChange(ctx, srvCfg.Name, bindings, connected)
+			g.rebuildAfterListChange(ctx, app.servers, bindings, connected, handle)
 		}
 	}
 	client := mcp.NewClient(
@@ -235,10 +308,15 @@ func (g *ReverseGateway) HandleAppUp(
 		},
 	)
 	var err error
-	connected, err = client.Connect(ctx, transport, nil)
+	// 答えないアプリでは、接続が切れるまで app.up が終わらず、エラーも返せない。期限は準備の間だけの
+	// もので、つながったセッションは（SDK が ctx の取り消しを引き継がないので）そのあとも使える。
+	connectCtx, cancel := context.WithTimeout(ctx, listTimeout(app.servers))
+	connected, err = client.Connect(connectCtx, app.transport, app.sessionOptions)
+	cancel()
 	if err != nil {
-		return fmt.Errorf("connect to app %s: %w", origin, err)
+		return fmt.Errorf("connect to %s: %w", label, err)
 	}
+	handle = app.newHandle(connected)
 	// 下のバインドがすべて済むまでは、connected を所有しているのはこの関数だけ。
 	// ここから先で panic すると（タブの tools/list は信頼できない入力）、セッションと
 	// その読み取りゴルーチンが残り続ける。panic したらセッションを閉じ、呼び出し元には
@@ -252,26 +330,31 @@ func (g *ReverseGateway) HandleAppUp(
 		if !bound {
 			_ = connected.Close()
 		}
-		slog.ErrorContext(ctx, "reverse app.up panicked",
+		slog.ErrorContext(ctx, "connecting a reverse app panicked",
 			slog.String("origin", origin), slog.Any("panic", r),
 			slog.String("stack", string(debug.Stack())))
-		rErr = fmt.Errorf("initialize tool server for app %s: internal error", origin)
+		rErr = fmt.Errorf("initialize tool server for %s: internal error", label)
 	}()
 	// Two passes: build every identityKey's server before publishing or binding
 	// any of them, so a failure (e.g. tools/list timing out) leaves both the
 	// registry and the published catalogs untouched instead of some
 	// identityKeys bound to, or advertising the tools of, a connection the
 	// other branch is about to close.
-	servers, err := g.buildSessionServers(ctx, srvCfg.Name, bindings, connected)
+	servers, err := g.buildSessionServers(ctx, app.servers, bindings, connected, handle)
 	if err != nil {
 		connected.Close()
-		return fmt.Errorf("initialize tool server for app %s: %w", origin, err)
+		return fmt.Errorf("initialize tool server for %s: %w", label, err)
+	}
+	displaced, err := g.publishAndBind(ctx, servers, bindings, handle)
+	if err != nil {
+		connected.Close()
+		return fmt.Errorf("initialize tool server for %s: %w", label, err)
 	}
 	bound = true
-	for _, previous := range g.publishAndBind(ctx, servers, bindings, connected) {
+	for _, previous := range displaced {
 		// セッションの Close は実行中の呼び出しが終わるのを待つ。ここで待つと、置き換えた
 		// 古いタブの遅い呼び出しが終わるまで、新しいタブの次の app.up を処理できない。
-		go closeDisplacedSession(context.WithoutCancel(ctx), origin, previous)
+		go closeDisplacedSession(context.WithoutCancel(ctx), origin, app.connID, previous)
 	}
 
 	// The tab's list may have changed after the tools/list above was answered.
@@ -287,9 +370,10 @@ func (g *ReverseGateway) HandleAppUp(
 // terminate the whole gateway process.
 func (g *ReverseGateway) rebuildAfterListChange(
 	ctx context.Context,
-	name string,
+	servedBy []*config.Server,
 	bindings []domainedge.Binding,
 	session *mcp.ClientSession,
+	handle any,
 ) {
 	origin := bindings[0].Origin
 	defer func() {
@@ -299,55 +383,66 @@ func (g *ReverseGateway) rebuildAfterListChange(
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	servers, err := g.buildSessionServers(ctx, name, bindings, session)
+	servers, err := g.buildSessionServers(ctx, servedBy, bindings, session, handle)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to rebuild reverse tool server",
 			slog.String("origin", origin), slog.Any("error", err))
 		return
 	}
-	g.publishStillBound(ctx, servers, bindings, session)
+	g.publishStillBound(ctx, servedBy, servers, bindings, handle)
 }
 
-// publishAndBind publishes servers and binds every one of bindings to session,
-// returning the sessions that no identityKey uses any more. Both happen under
+// publishAndBind publishes servers and binds every one of bindings to handle,
+// returning the sessions that no identityKey uses any more, and for a device
+// those of every device it took an identityKey from. It publishes and binds
+// nothing if a newer device already holds one (errDeviceSuperseded). All happens under
 // g.mu so that publishStillBound of the tab being replaced cannot publish its
 // catalog in between.
 func (g *ReverseGateway) publishAndBind(
 	ctx context.Context,
 	servers map[string]*mcp.Server,
 	bindings []domainedge.Binding,
-	session *mcp.ClientSession,
-) (displaced []any) {
+	handle any,
+) (displaced []any, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if h, ok := handle.(*deviceHandle); ok {
+		if displaced, err = g.displacedDevicesLocked(ctx, bindings, h); err != nil {
+			return nil, err
+		}
+		for _, binding := range bindings {
+			g.catalogDevices[binding.IdentityKey] = h.device.order()
+		}
+	}
 	maps.Copy(g.userServers, servers)
 	for _, binding := range bindings {
-		if previous, ok := g.registry.Bind(ctx, binding, session); ok {
+		previous, ok := g.registry.Bind(ctx, binding, handle)
+		if ok && !slices.Contains(displaced, previous) {
 			displaced = append(displaced, previous)
 		}
 	}
-	return displaced
+	return displaced, nil
 }
 
-// publishStillBound publishes the servers of those bindings that session still
+// publishStillBound publishes the servers of those bindings that handle still
 // holds. Another tab may have taken over some of its identityKeys, and their
 // catalog is that tab's.
 func (g *ReverseGateway) publishStillBound(
 	ctx context.Context,
+	servedBy []*config.Server,
 	servers map[string]*mcp.Server,
 	bindings []domainedge.Binding,
-	session *mcp.ClientSession,
+	handle any,
 ) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, binding := range bindings {
-		if h, ok := g.registry.Resolve(
-			ctx,
-			binding.IdentityKey,
-			binding.Origin,
-		); ok &&
-			h == session {
-			key := userServerKey(binding.IdentityKey, binding.Origin)
+		h, ok := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
+		if !ok || h != handle {
+			continue
+		}
+		for _, srv := range servedBy {
+			key := userServerKey(binding.IdentityKey, serverScope(srv))
 			g.userServers[key] = servers[key]
 		}
 	}
@@ -420,11 +515,10 @@ func (g *ReverseGateway) ResolveServer(ctx context.Context, name string) (*mcp.S
 		return nil, fmt.Errorf("mcpsrv: no identityKey in request context for server %s", name)
 	}
 
-	if srv, ok := g.lookupUserServer(userServerKey(identityKey, srvCfg.Origin)); ok {
+	if srv, ok := g.lookupUserServer(userServerKey(identityKey, serverScope(srvCfg))); ok {
 		return srv, nil
 	}
-	binding := domainedge.Binding{IdentityKey: identityKey, Origin: srvCfg.Origin}
-	return g.newUserServer(ctx, name, binding), nil
+	return g.newUserServer(ctx, name, identityKey), nil
 }
 
 func (g *ReverseGateway) lookupUserServer(key string) (*mcp.Server, bool) {
@@ -434,42 +528,76 @@ func (g *ReverseGateway) lookupUserServer(key string) (*mcp.Server, bool) {
 	return srv, ok
 }
 
-// buildSessionServers builds the per-user server of every binding (all on the
-// same tab, so they share session) by merging create_pairing_code with the
-// tab's tools/list, which is fetched once, under callTimeout. It publishes
+// buildSessionServers builds the per-user servers of every binding (all on the
+// same tab or device, so they share session), one per entry of servedBy, by
+// merging create_pairing_code with the app's tools/list, which is fetched once,
+// under the longest callTimeout of servedBy. A device's tools are limited to the
+// packs each server allows. It publishes
 // nothing: on error no catalog is left advertising tools of a session that is
 // not bound.
 func (g *ReverseGateway) buildSessionServers(
 	ctx context.Context,
-	name string,
+	servedBy []*config.Server,
 	bindings []domainedge.Binding,
 	session *mcp.ClientSession,
+	handle any,
 ) (map[string]*mcp.Server, error) {
 	if len(bindings) == 0 {
 		return map[string]*mcp.Server{}, nil
 	}
 	origin := bindings[0].Origin
-	callTimeout := config.DefaultCallTimeout
-	if cfg := g.byName[name]; cfg != nil {
-		callTimeout = cfg.CallTimeoutOrDefault()
-	}
 	// 応答しないタブで app.up の処理が止まらないよう、tools/list にも
 	// callTimeout を掛ける。
-	listCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	listCtx, cancel := context.WithTimeout(ctx, listTimeout(servedBy))
 	result, err := session.ListTools(listCtx, nil)
 	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("list tools for app %s: %w", origin, err)
+		return nil, fmt.Errorf("list tools for %s: %w", appLabel(origin), err)
 	}
 	tools := dropReservedSessionTools(ctx, origin, result.Tools)
 
-	servers := make(map[string]*mcp.Server, len(bindings))
-	for _, binding := range bindings {
-		srv := g.newUserServer(ctx, name, binding)
-		RegisterSessionTools(ctx, srv, tools, g.sessionResolver(binding), callTimeout)
-		servers[userServerKey(binding.IdentityKey, binding.Origin)] = srv
+	servers := make(map[string]*mcp.Server, len(bindings)*len(servedBy))
+	for _, srvCfg := range servedBy {
+		allowed := tools
+		if srvCfg.IsDeviceBackend() {
+			allowed = allowedDeviceTools(ctx, srvCfg, tools)
+		}
+		for _, binding := range bindings {
+			srv := g.newUserServer(ctx, srvCfg.Name, binding.IdentityKey)
+			RegisterSessionTools(
+				ctx,
+				srv,
+				allowed,
+				g.sessionResolver(binding, handle),
+				srvCfg.CallTimeoutOrDefault(),
+			)
+			servers[userServerKey(binding.IdentityKey, serverScope(srvCfg))] = srv
+		}
 	}
 	return servers, nil
+}
+
+// listTimeout は、アプリとの接続の準備で、initialize と tools/list のそれぞれに掛ける期限を返す。
+func listTimeout(servedBy []*config.Server) time.Duration {
+	var timeout time.Duration
+	for _, srv := range servedBy {
+		timeout = max(timeout, srv.CallTimeoutOrDefault())
+	}
+	return timeout
+}
+
+// allowedDeviceTools は、デバイスが宣言した tools のうち srv の packs が許可するものを返す。
+func allowedDeviceTools(ctx context.Context, srv *config.Server, tools []*mcp.Tool) []*mcp.Tool {
+	out := make([]*mcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if srv.AllowsDeviceTool(tool.Name) {
+			out = append(out, tool)
+			continue
+		}
+		slog.DebugContext(ctx, "hiding a device tool whose pack is not allowed",
+			slog.String("server", srv.Name), slog.String("tool", tool.Name))
+	}
+	return out
 }
 
 // newUserServer builds an unregistered per-user server carrying only
@@ -477,33 +605,94 @@ func (g *ReverseGateway) buildSessionServers(
 func (g *ReverseGateway) newUserServer(
 	ctx context.Context,
 	name string,
-	binding domainedge.Binding,
+	identityKey domainedge.IdentityKey,
 ) *mcp.Server {
 	srv := mcp.NewServer(
 		&mcp.Implementation{Name: name, Version: version.MarkVersion},
 		&mcp.ServerOptions{},
 	)
+	srvCfg := g.byName[name]
+	isDevice := srvCfg.IsDeviceBackend()
+	if isDevice {
+		// 後から足したミドルウェアほど外側になる。認可と監査の内側に置くため、先に足す。
+		srv.AddReceivingMiddleware(g.deviceGuardMiddleware(srvCfg, identityKey))
+	}
 	if g.middlewareFn != nil {
 		srv.AddReceivingMiddleware(g.middlewareFn(name)...)
 	}
-	g.registerPairingTool(ctx, srv, binding.IdentityKey)
+	g.registerPairingTool(ctx, srv, identityKey, isDevice)
 	return srv
 }
 
 // sessionResolver looks up the live session for binding at call time, rather
 // than closing over the session available when the tool was registered, so
 // that a call after the tab disconnects reports tabNotConnectedMessage.
-func (g *ReverseGateway) sessionResolver(binding domainedge.Binding) SessionResolver {
-	return func(ctx context.Context) (*mcp.ClientSession, error) {
-		handle, ok := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
-		if !ok {
-			return nil, errors.New(tabNotConnectedMessage(binding.Origin))
+//
+// デバイスの状態は、呼び出しを送る相手そのものについて確かめる。deviceGuardMiddleware が確かめた
+// あとにつなぎ直すと、前の接続の状態で通した呼び出しが、新しいほうへ届いてしまう。
+// publisher は、ツールの一覧を公開したハンドル。別のデバイスに入れ替わっていれば、そのデバイスに
+// 向けた操作ではないので送らない。
+func (g *ReverseGateway) sessionResolver(
+	binding domainedge.Binding,
+	publisher any,
+) SessionResolver {
+	return func(ctx context.Context, tool string) (*mcp.ClientSession, error) {
+		// バインドが無いときの handle は nil で、sessionOf も nil を返す。
+		handle, _ := g.registry.Resolve(ctx, binding.IdentityKey, binding.Origin)
+		if h, ok := handle.(*deviceHandle); ok {
+			if p, ok := publisher.(*deviceHandle); ok && p.device.id != h.device.id {
+				return nil, errDeviceSwitched
+			}
+			if err := h.device.checkCallable(tool); err != nil {
+				return nil, err
+			}
 		}
-		session, ok := handle.(*mcp.ClientSession)
-		if !ok || session == nil {
-			return nil, errors.New(tabNotConnectedMessage(binding.Origin))
+		if session := sessionOf(handle); session != nil {
+			return session, nil
 		}
-		return session, nil
+		if binding.Origin == domainedge.DeviceOrigin {
+			return nil, errDeviceNotConnected
+		}
+		return nil, errors.New(tabNotConnectedMessage(binding.Origin))
+	}
+}
+
+// pairingToolTexts は create_pairing_code の文面。コードを入力する相手（ブラウザ拡張か、
+// デバイスのアプリか）で変わる。
+type pairingToolTexts struct {
+	description string
+	// result の %s はコードに置き換える。
+	result string
+}
+
+const pairingCodeRules = " and usable once: show it to the user and ask them to enter it in the %s. " +
+	"Requesting another code within 30 seconds fails; wait and retry. Takes no arguments."
+
+func pairingTexts(isDevice bool) pairingToolTexts {
+	if isDevice {
+		return pairingToolTexts{
+			description: "Issue a one-time code that links the user's device app to this session. " +
+				"Once linked, the tools the app offers on that device are listed and callable " +
+				"through this server. Call it when the user wants to use the device's tools and " +
+				"they are not listed yet. The result is an 8-digit code, valid for 5 minutes" +
+				fmt.Sprintf(
+					pairingCodeRules,
+					"app",
+				),
+			result: "Pairing code: %s (valid for 5 minutes, single use). " +
+				"Ask the user to enter this code into the app on their device to link it.",
+		}
+	}
+	return pairingToolTexts{
+		description: "Issue a one-time code that links the user's Manifold browser " +
+			"extension to this session. Once linked, the WebMCP tools of the app open " +
+			"in that browser's tab are listed and callable through this server. Call it " +
+			"when the user wants to use the app's tools and they are not listed yet. " +
+			"The result is an 8-digit code, valid for 5 minutes" +
+			fmt.Sprintf(pairingCodeRules, "extension"),
+		result: "Pairing code: %s (valid for 5 minutes, single use). " +
+			"Ask the user to enter this code into the Manifold browser extension " +
+			"to link their browser.",
 	}
 }
 
@@ -511,34 +700,29 @@ func (g *ReverseGateway) registerPairingTool(
 	ctx context.Context,
 	srv *mcp.Server,
 	identityKey domainedge.IdentityKey,
+	isDevice bool,
 ) {
+	texts := pairingTexts(isDevice)
 	err := addToolSafely(
 		srv,
 		&mcp.Tool{
-			Name: createPairingCodeToolName,
-			Description: "Issue a one-time code that links the user's Manifold browser " +
-				"extension to this session. Once linked, the WebMCP tools of the app open " +
-				"in that browser's tab are listed and callable through this server. Call it " +
-				"when the user wants to use the app's tools and they are not listed yet. " +
-				"The result is an 8-digit code, valid for 5 minutes and usable once: show " +
-				"it to the user and ask them to enter it in the extension. Requesting " +
-				"another code within 30 seconds fails; wait and retry. Takes no arguments.",
+			Name:        createPairingCodeToolName,
+			Description: texts.description,
 			InputSchema: map[string]any{"type": "object"},
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			result := &mcp.CallToolResult{}
-			code, err := g.pairing.IssueCode(ctx, identityKey)
+			issue := g.pairing.IssueCode
+			if isDevice {
+				issue = g.pairing.IssueDeviceCode
+			}
+			code, err := issue(ctx, identityKey)
 			if err != nil {
 				result.SetError(err)
 				return result, nil
 			}
 			result.Content = []mcp.Content{&mcp.TextContent{
-				Text: fmt.Sprintf(
-					"Pairing code: %s (valid for 5 minutes, single use). "+
-						"Ask the user to enter this code into the Manifold browser extension "+
-						"to link their browser.",
-					code,
-				),
+				Text: fmt.Sprintf(texts.result, code),
 			}}
 			return result, nil
 		},
@@ -563,11 +747,11 @@ func dropReservedSessionTools(ctx context.Context, origin string, tools []*mcp.T
 		if tool == nil {
 			// 不正な "tools":[null] の要素。RegisterSessionTools でも読み飛ばされるが、
 			// その前にここで tool.Name を読むと panic する。
-			slog.WarnContext(ctx, "ignoring null tab tool", slog.String("origin", origin))
+			slog.WarnContext(ctx, "ignoring null app tool", slog.String("origin", origin))
 			continue
 		}
 		if tool.Name == createPairingCodeToolName {
-			slog.WarnContext(ctx, "ignoring tab tool that shadows a gateway tool",
+			slog.WarnContext(ctx, "ignoring app tool that shadows a gateway tool",
 				slog.String("origin", origin), slog.String("tool", tool.Name))
 			continue
 		}
@@ -578,7 +762,10 @@ func dropReservedSessionTools(ctx context.Context, origin string, tools []*mcp.T
 
 // closeDisplacedSession は、新しいタブに置き換えられたセッションを閉じる。HTTP ハンドラの外で
 // 動くので、panic でプロセスを落とさない。
-func closeDisplacedSession(ctx context.Context, origin string, handle any) {
+//
+// connID は、置き換えた側の接続。置き換えられたのが別の接続のデバイスなら、その接続も切る。
+// 接続の先はそのデバイスだけなので、残しても使われない。
+func closeDisplacedSession(ctx context.Context, origin, connID string, handle any) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.ErrorContext(ctx, "closing a displaced reverse session panicked",
@@ -586,11 +773,27 @@ func closeDisplacedSession(ctx context.Context, origin string, handle any) {
 				slog.String("stack", string(debug.Stack())))
 		}
 	}()
+	if h, ok := handle.(*deviceHandle); ok && h.device.connID != connID &&
+		h.device.disconnect != nil {
+		h.device.disconnect(h.device)
+	}
 	closeSessionHandle(handle)
 }
 
 func closeSessionHandle(handle any) {
-	if session, ok := handle.(*mcp.ClientSession); ok && session != nil {
+	if session := sessionOf(handle); session != nil {
 		_ = session.Close()
+	}
+}
+
+// sessionOf は、Registry のハンドルが持つセッションを返す。無ければ nil。
+func sessionOf(handle any) *mcp.ClientSession {
+	switch h := handle.(type) {
+	case *mcp.ClientSession:
+		return h
+	case *deviceHandle:
+		return h.session
+	default:
+		return nil
 	}
 }

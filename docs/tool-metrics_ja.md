@@ -104,9 +104,10 @@ SIGTERM を受けると、Manifold は次の順に停止します。
 
 1. ドレイン待ち: `/readyz` を `503` にしたうえで、`gateway.shutdown.drainDelay`（既定 `5s`。`preStop` の sleep を使う場合は `-1s`。[Kubernetes / 複数レプリカでの運用](kubernetes_ja.md) を参照）の間は受け付けを続ける
 2. HTTP サーバーの graceful shutdown（処理中のリクエストを最大 `gateway.shutdown.timeout`、既定 `30s` 待つ）
-3. 未送信のツールメトリクスの送信（最大 `toolMetrics.shutdownTimeout`、既定 `10s`）
+3. デバイスのイベントの監査ログへの書き込み（[`provider: device`](device-tools_ja.md#イベント) と `audit` を使う場合。出力先が詰まっていれば最大 6 秒）
+4. 未送信のツールメトリクスの送信（最大 `toolMetrics.shutdownTimeout`、既定 `10s`）
 
-`terminationGracePeriodSeconds` がこの合計（`preStop` の sleep があればそれも足す）より短いと、送信途中で SIGKILL され、メモリ上の未送信イベントはログにも残らず失われます。既定値なら合計は 5 + 30 + 10 = 45 秒なので、`terminationGracePeriodSeconds` は 60 程度にしてください。Kubernetes の既定値（30 秒）では足りません。
+`terminationGracePeriodSeconds` がこの合計（`preStop` の sleep があればそれも足す）より短いと、送信途中で SIGKILL され、メモリ上の未送信イベントはログにも残らず失われます。既定値なら合計は 5 + 30 + 10 = 45 秒（デバイスのイベントを監査ログに書く場合は 51 秒）なので、`terminationGracePeriodSeconds` は 60 程度にしてください。Kubernetes の既定値（30 秒）では足りません。
 
 ```yaml
 spec:

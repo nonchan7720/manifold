@@ -16,7 +16,7 @@
 | `include` | 設定ファイルの分割 | [設定ファイルの分割](#設定ファイルの分割include) |
 | `gateway` | ポート、TLS、暗号化キー、シャットダウン、タイムアウト | [`gateway`](#gateway) |
 | `gateway.specRefresh` | OpenAPI の spec の定期的な再取得 | [OpenAPI / Swagger バックエンド](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh) |
-| `gateway.edge` / `identities` | WebMCP reverse gateway | [設計ドキュメント](design/webmcp-reverse-gateway_ja.md) |
+| `gateway.edge` / `identities` | WebMCP reverse gateway とデバイスツール | [設計ドキュメント](design/webmcp-reverse-gateway_ja.md)、[デバイスツール](device-tools_ja.md) |
 | `mcpServers.<name>` | MCP バックエンド、または OpenAPI / Swagger バックエンド | [`mcpServers.<name>`](#mcpserversname) |
 | `agents.<name>` | A2A エージェント | [A2A エージェント](a2a-agents_ja.md#agentsname) |
 | `oauth.cimd` | CIMD による下流クライアントの受け入れ | [下流クライアントの登録](oauth-clients_ja.md#oauthcimd-のリファレンス) |
@@ -145,7 +145,8 @@ allow if {
 | `command`       | string            | stdio トランスポートのコマンド                             |
 | `args`          | []string          | stdio コマンドの引数                                       |
 | `env`           | map[string]string | stdio プロセスの環境変数。書いた名前のほかに、小文字にした名前でも渡す（`GITHUB_TOKEN` なら `github_token` も。小文字の名前を別に書けば、その値を使う。`env` 全体を `${VAR}` の JSON で渡したときは、書いた名前だけで渡す）。ゲートウェイ自身の環境変数も引き継ぐ。値が空のときは、大文字を含む名前では渡さず、引き継いだ値が残る。引用符なしの `true` / `false` は `1` / `0` として渡すので、そのまま渡したいときは `"true"` と引用符で囲む |
-| `callTimeout`   | duration          | バックエンドへの 1 回のリクエストのタイムアウト。MCP バックエンド（`http` / `stdio` / `reverse`）では `tools/call` や `tools/list` など 1 回のリクエスト（既定 `60s`）、OpenAPI / Swagger サーバーでは `tools/call` が上流へ送る 1 回の HTTP リクエスト（既定 `10s`。spec の取得には効きません）。環境ごとに変えるには `${VAR:-default}` の展開を使います（例: `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`）。前段の Ingress やロードバランサーのタイムアウトがこれより短いと、そちらで先に切れます。また、グレースフルシャットダウン時は `shutdown.timeout`（既定 `30s`）を超える呼び出しが打ち切られます。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はタブが応答しなかったことを伝えるツールエラーになり、タブ接続時の `tools/list` がタイムアウトするとその接続は失敗します。stdio のプロセスは止めません |
+| `provider` / `packs` | string / []string | `transport: reverse` で、誰のツールを公開するかと、デバイスのどのパックを許可するか（[デバイスツール](device-tools_ja.md#設定)を参照） |
+| `callTimeout`   | duration          | バックエンドへの 1 回のリクエストのタイムアウト。MCP バックエンド（`http` / `stdio` / `reverse`）では `tools/call` や `tools/list` など 1 回のリクエスト（既定 `60s`）、OpenAPI / Swagger サーバーでは `tools/call` が上流へ送る 1 回の HTTP リクエスト（既定 `10s`。spec の取得には効きません）。環境ごとに変えるには `${VAR:-default}` の展開を使います（例: `callTimeout: ${CRM_CALL_TIMEOUT:-10s}`）。前段の Ingress やロードバランサーのタイムアウトがこれより短いと、そちらで先に切れます。また、グレースフルシャットダウン時は `shutdown.timeout`（既定 `30s`）を超える呼び出しが打ち切られます。タイムアウトした呼び出しは呼び出し元にエラーを返します。`reverse` では、タイムアウトした `tools/call` はアプリ（タブかデバイス）が応答しなかったことを伝えるツールエラーになり、アプリがつながるときの `initialize` か `tools/list` がタイムアウトすると、そのアプリの接続は失敗します。stdio のプロセスは止めません |
 | `spec`          | string            | OpenAPI/Swagger 仕様ファイルのパス、URL、または `configmap://<namespace>/<name>/<key>` 形式の参照。`tools.file` を設定しない限り OpenAPI モードでは必須。`tools.file` があればゲートウェイは spec を一切読まないが、`manifold openapi generate`（および `--check`）と `openapi tools --from-spec` には必要 |
 | `baseURL`       | string            | OpenAPI モードでの API ベース URL。`spec` があれば spec の最初の `servers`（相対 URL は spec の URL を基準に解決）がデフォルト。それでも絶対 http(s) URL にならない場合は、設定の検証（および起動）がエラーになる。ローカルの spec ファイルに `servers` が無い、または `/api/v1` のような相対 URL しか無い場合は `baseURL` を明示すること（1.19 での挙動変更）。`tools.file` だけの場合は必須。資格情報の送り先になるので、spec を API とは別のホストから取得する場合は設定を推奨（[詳細](openapi_ja.md#spec-の定期的な再取得gatewayspecrefresh)） |
 | `headers`       | map[string]string | API リクエストに追加するヘッダー                           |

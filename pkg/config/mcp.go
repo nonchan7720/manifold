@@ -2,12 +2,14 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +30,16 @@ const (
 	// MCPTransportA2A は agents ディレクティブから生成した Server
 	// （Agent.Server 参照）に設定される。mcpServers 配下では受け付けない。
 	MCPTransportA2A MCPTransport = "a2a"
+)
+
+// ReverseProvider は reverse トランスポートのツールを誰が提供するか。
+type ReverseProvider string
+
+const (
+	// ReverseProviderWebMCP はブラウザのタブが公開する WebMCP ツール（既定）。
+	ReverseProviderWebMCP ReverseProvider = "webmcp"
+	// ReverseProviderDevice はデバイス上のアプリが公開するツール。
+	ReverseProviderDevice ReverseProvider = "device"
 )
 
 // ClientRegistration は上流 MCP バックエンドの OAuth 自動検出で、manifold が
@@ -117,8 +129,13 @@ type Server struct {
 	Env       map[string]string `mapstructure:"env"`
 
 	// reverse トランスポート用（WebMCP reverse connection gateway）
-	Origin   string `mapstructure:"origin"`   // ブリッジ対象タブの許可 origin
+	Origin   string `mapstructure:"origin"`   // ブリッジ対象タブの許可 origin（provider: device では使わない）
 	Identity string `mapstructure:"identity"` // identities プロファイル名の参照
+	// Provider はツールの提供者。未設定は webmcp。
+	Provider ReverseProvider `mapstructure:"provider"`
+	// Packs は provider: device で公開を許可するパック。ツール名 {pack}_{tool} の pack で
+	// 照合する。未設定（nil）ならすべて許可する。
+	Packs []string `mapstructure:"packs"`
 
 	// CallTimeout はバックエンドへの 1 回のリクエストのタイムアウト（http / stdio /
 	// reverse、A2A は message/send、OpenAPI モードでは tools/call 1 回が上流へ送る
@@ -303,8 +320,10 @@ func (s Server) ValidateWithContext(ctx context.Context) error {
 				!s.IsOpenAPI() && s.Transport == MCPTransportStdio, validation.Required,
 			),
 		),
+		validation.Field(&s.Provider, validation.By(s.validateProvider)),
+		validation.Field(&s.Packs, validation.By(s.validatePacks)),
 		validation.Field(&s.Origin, validation.When(
-			s.Transport == MCPTransportReverse,
+			s.Transport == MCPTransportReverse && !s.IsDeviceBackend(),
 			validation.Required,
 			validation.By(func(value any) error {
 				v, _ := value.(string)
@@ -467,6 +486,71 @@ func (s Server) validateReverseTransport(any) error {
 	default:
 		return nil
 	}
+}
+
+// validateProvider は mcpServers.<name>.provider を検証する。
+func (s Server) validateProvider(any) error {
+	if s.Provider == "" {
+		return nil
+	}
+	if s.Transport != MCPTransportReverse {
+		return fmt.Errorf("is only supported for the reverse transport")
+	}
+	if err := validation.Validate(s.Provider, validation.In(
+		ReverseProviderWebMCP, ReverseProviderDevice,
+	)); err != nil {
+		return err
+	}
+	if s.IsDeviceBackend() && s.Origin != "" {
+		return fmt.Errorf("device does not support origin (devices are identified by pairing)")
+	}
+	return nil
+}
+
+// UnmarshalJSON は、packs の null を空の一覧として読む。mcpServers を環境変数の JSON で渡したときに、
+// 値の無い packs を未設定（すべて許可）と取り違えないようにするため。YAML の null は markEmptyPacks が
+// 扱う。
+func (s *Server) UnmarshalJSON(raw []byte) error {
+	type plain Server
+	if err := json.Unmarshal(raw, (*plain)(s)); err != nil {
+		return err
+	}
+	var present struct{ Packs json.RawMessage }
+	if err := json.Unmarshal(raw, &present); err != nil {
+		return err
+	}
+	if present.Packs != nil && s.Packs == nil {
+		s.Packs = []string{}
+	}
+	return nil
+}
+
+// devicePackRegex はパック名の形。最初の "_" までをパック名とみなす（DevicePack）ので、
+// "_" は使えない。
+var devicePackRegex = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// validatePacks は mcpServers.<name>.packs を検証する。
+//
+// 空の一覧は、未設定（すべて許可）と紛らわしいので拒否する。環境変数の展開漏れなどで空に
+// なったときに、黙ってすべてのパックを公開しないようにするため。
+func (s Server) validatePacks(any) error {
+	if s.Packs == nil {
+		return nil
+	}
+	if !s.IsDeviceBackend() {
+		return fmt.Errorf("is only supported for provider: device")
+	}
+	if len(s.Packs) == 0 {
+		return fmt.Errorf("must not be empty (omit it to allow every pack)")
+	}
+	for _, pack := range s.Packs {
+		if !devicePackRegex.MatchString(pack) {
+			return fmt.Errorf(
+				"pack name %q must consist of letters, digits and hyphens", pack,
+			)
+		}
+	}
+	return nil
 }
 
 // validateForwardCallerToken は forwardCallerToken を使えるのが http トランスポートの
@@ -756,9 +840,30 @@ func (s *Server) IsA2ABackend() bool {
 	return s.Transport == MCPTransportA2A
 }
 
-// IsReverseBackend はこの Server が WebMCP reverse connection gateway 経由かどうかを返す。
+// IsReverseBackend はこの Server が reverse connection gateway 経由（ブラウザのタブ、または
+// デバイス上のアプリ）かどうかを返す。
 func (s *Server) IsReverseBackend() bool {
 	return s.Transport == MCPTransportReverse
+}
+
+// IsDeviceBackend は、この Server がデバイス上のアプリのツールを公開するかを返す。
+func (s *Server) IsDeviceBackend() bool {
+	return s.IsReverseBackend() && s.Provider == ReverseProviderDevice
+}
+
+// DevicePack は、デバイスのツール名 {pack}_{tool} のパック名を返す。この形でなければ
+// 空文字列を返す。
+func DevicePack(toolName string) string {
+	pack, tool, ok := strings.Cut(toolName, "_")
+	if !ok || tool == "" {
+		return ""
+	}
+	return pack
+}
+
+// AllowsDeviceTool は、デバイスが宣言したツールを packs が許可しているかを返す。
+func (s *Server) AllowsDeviceTool(toolName string) bool {
+	return s.Packs == nil || slices.Contains(s.Packs, DevicePack(toolName))
 }
 
 // OAuth2.UnknownClient が取る値。clients にマッピングの無い下流クライアントを

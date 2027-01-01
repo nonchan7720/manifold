@@ -181,16 +181,34 @@ func stringToJSONHookFunc() mapstructure.DecodeHookFunc {
 // no ${VAR} touched (a baseURL: "" next to a headers.Authorization: ${TOKEN},
 // for instance) are not merged in — so the presence check would miss them.
 // Before expansion the whole subtree still comes from the config layer.
-func baseURLKeys(v *viper.Viper) map[string]bool {
+func baseURLKeys(v *viper.Viper) map[string]bool { return serverKeysWith(v, "baseurl") }
+
+// serverKeysWith は、field（小文字）のキーが書かれている mcpServers のエントリ名（小文字）を返す。
+func serverKeysWith(v *viper.Viper, field string) map[string]bool {
 	raw, _ := v.Get("mcpServers").(map[string]any)
 	present := make(map[string]bool, len(raw))
 	for name, fields := range raw {
 		fields, _ := fields.(map[string]any)
-		if _, ok := fields["baseurl"]; ok {
+		if _, ok := fields[field]; ok {
 			present[strings.ToLower(name)] = true
 		}
 	}
 	return present
+}
+
+// packsKeys は、packs キーが書かれている mcpServers のエントリ名（小文字）を返す。
+// baseURLKeys と同じ理由で、expandEnvVars の前に呼ぶこと。
+func packsKeys(v *viper.Viper) map[string]bool { return serverKeysWith(v, "packs") }
+
+// markEmptyPacks は、packs キーがあるのに値が無い（YAML の null）サーバーの Packs を、空の一覧に
+// する。nil のままだと未設定（すべて許可）と区別できず、項目をすべてコメントアウトしただけで
+// 全パックが公開される。空の一覧は検証（validatePacks）がエラーにする。
+func markEmptyPacks(servers Servers, present map[string]bool) {
+	for name, srv := range servers {
+		if srv.Packs == nil && present[strings.ToLower(name)] {
+			srv.Packs = []string{}
+		}
+	}
 }
 
 // markBaseURLSet sets Server.BaseURLSet for each server named in present
@@ -364,6 +382,7 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	// Which servers spell out a baseURL key: read before env expansion, see
 	// baseURLKeys.
 	baseURLPresent := baseURLKeys(v)
+	packsPresent := packsKeys(v)
 
 	// Expand shell variables for string values loaded from yaml, supporting ${VAR:-default}
 	if err := expandEnvVars(v); err != nil {
@@ -376,6 +395,7 @@ func loadInternal(ctx context.Context, configName string) (*Config, error) {
 	}
 
 	markBaseURLSet(conf.MCPServer, baseURLPresent)
+	markEmptyPacks(conf.MCPServer, packsPresent)
 	restoreOverrideKeys(conf.MCPServer, overrideKeys)
 	if err := serverEnv.restore(conf.MCPServer); err != nil {
 		return nil, err

@@ -30,7 +30,7 @@ The backend's tools (`tools/list` / `tools/call`) and prompts (`prompts/list` / 
 | ----------- | ------- | --------------------- |
 | `http` | The MCP endpoint at `url` | Opens a fresh connection per request and never shares a session across callers |
 | `stdio` | The process started with `command` / `args` / `env` | Connects on the first request, so the gateway does not depend on the backend at startup. All callers share one session |
-| `reverse` | WebMCP tools that live in a browser tab | See the [WebMCP reverse gateway design document](design/webmcp-reverse-gateway.md) and the [browser extension](../tools/extension/README.md) |
+| `reverse` | WebMCP tools that live in a browser tab | See the [WebMCP reverse gateway design document](design/webmcp-reverse-gateway.md) and the [browser extension](../tools/extension/README.md). With `provider: device`, [the tools of an app on a device](device-tools.md) |
 
 One request to a backend (`tools/call`, `tools/list`, and so on) is bounded by `callTimeout` (default `60s`). Every field is listed under [`mcpServers.<name>`](configuration.md#mcpserversname).
 

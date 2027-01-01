@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -24,6 +25,17 @@ var (
 type EdgePairHandler struct {
 	pairing         *edgeservices.PairingService
 	forwarderGroups []*remoteaddr.Addr
+	// onUnpair は、token を失効させたあとに、その deviceId を渡して呼ぶ。nil なら何もしない。
+	onUnpair func(ctx context.Context, deviceID string)
+}
+
+// EdgePairHandlerOption は NewEdgePairHandler の任意の設定。
+type EdgePairHandlerOption func(*EdgePairHandler)
+
+// WithOnUnpair は、/edge/unpair で token を失効させたあとに fn を呼ぶ。接続をその場で切り、公開して
+// いたツールの一覧を消すのに使う。
+func WithOnUnpair(fn func(ctx context.Context, deviceID string)) EdgePairHandlerOption {
+	return func(h *EdgePairHandler) { h.onUnpair = fn }
 }
 
 // NewEdgePairHandler creates an EdgePairHandler backed by pairing. Each
@@ -39,6 +51,7 @@ type EdgePairHandler struct {
 func NewEdgePairHandler(
 	pairing *edgeservices.PairingService,
 	edgeCfg config.EdgeConfig,
+	opts ...EdgePairHandlerOption,
 ) *EdgePairHandler {
 	groups := []*remoteaddr.Addr{
 		remoteaddr.Parse().SetForwarders(rfc1918Forwarders).SetHeaders(xForwardedForHeaders),
@@ -53,7 +66,11 @@ func NewEdgePairHandler(
 			SetForwarders(edgeCfg.TrustedForwarders).
 			SetHeaders(xForwardedForHeaders))
 	}
-	return &EdgePairHandler{pairing: pairing, forwarderGroups: groups}
+	h := &EdgePairHandler{pairing: pairing, forwarderGroups: groups}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // resolveIP returns r's caller IP for /edge/pair rate limiting: the raw TCP
@@ -74,7 +91,9 @@ func (h *EdgePairHandler) resolveIP(r *http.Request) string {
 }
 
 // Pair handles POST /edge/pair {"code": "12345678", "token": "<existing edge
-// token, optional>"} -> {"token": "..."}.
+// token, optional>"} -> {"token": "...", "deviceId": "..."}. deviceId is what a
+// device app sends back in device.up; the browser extension ignores it. A device app
+// adds "provider": "device" so that a code for browser tabs is refused, not used up.
 func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 	ctx := trace.StartSpan(r.Context(), "httphandler/EdgePairHandler/Pair")
 	var err error
@@ -86,7 +105,7 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 	}
 
-	// /edge/pair は拡張専用。Web ページからの要求は、レート制限の枠を消費させずに拒否する
+	// /edge/pair は拡張とデバイスのアプリ専用。Web ページからの要求は、レート制限の枠を消費させずに拒否する
 	// （CORS の応答ヘッダーは読み取りを防ぐだけで、要求そのものは届く）。
 	if middleware.RejectWebPageOrigin(w, r) {
 		return
@@ -104,30 +123,46 @@ func (h *EdgePairHandler) Pair(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
 	var req struct {
-		Code  string `json:"code"`
-		Token string `json:"token"`
+		Code     string                 `json:"code"`
+		Token    string                 `json:"token"`
+		Provider config.ReverseProvider `json:"provider"`
 	}
 	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if req.Code == "" {
+	if req.Code == "" || (req.Provider != "" && req.Provider != config.ReverseProviderDevice) {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
 
-	token, err := h.pairing.ExchangeCode(ctx, req.Code, req.Token)
+	exchange := h.pairing.ExchangeCode
+	switch {
+	case r.Header.Get("Origin") != "":
+		// Web ページは上で断ったので、Origin を送るのはブラウザ拡張だけ。
+		exchange = h.pairing.ExchangeExtensionCode
+	case req.Provider == config.ReverseProviderDevice:
+		exchange = h.pairing.ExchangeDeviceCode
+	}
+	token, err := exchange(ctx, req.Code, req.Token)
 	if err != nil {
-		if errors.Is(err, edgeservices.ErrInvalidCode) {
+		switch {
+		case errors.Is(err, edgeservices.ErrInvalidCode):
 			writeError(http.StatusBadRequest, "invalid_code")
-		} else {
+		case errors.Is(err, edgeservices.ErrDeviceCode):
+			writeError(http.StatusBadRequest, "device_code")
+		case errors.Is(err, edgeservices.ErrWebMCPCode):
+			writeError(http.StatusBadRequest, "webmcp_code")
+		default:
 			writeError(http.StatusInternalServerError, "internal_error")
 		}
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"token": token, "deviceId": edgeservices.DeviceID(token),
+	})
 }
 
 // Unpair は POST /edge/unpair {"token": "<edge token>"} を処理し、token を失効させる。
@@ -154,7 +189,15 @@ func (h *EdgePairHandler) Unpair(w http.ResponseWriter, r *http.Request) {
 		writeError(http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if err = h.pairing.Revoke(ctx, req.Token); err != nil {
+	// アプリは、終了の間際に送って応答を待たずに切ることがある。途中で止めずに済ませる。
+	revokeCtx := context.WithoutCancel(ctx)
+	err = h.pairing.Revoke(revokeCtx, req.Token)
+	// 後片付けだけが残ったときも、token はもう使えないので接続を切る。応答は 500 にして、アプリに
+	// やり直させる。
+	if h.onUnpair != nil && (err == nil || errors.Is(err, edgeservices.ErrRevokeIncomplete)) {
+		h.onUnpair(revokeCtx, edgeservices.DeviceID(req.Token))
+	}
+	if err != nil {
 		slog.ErrorContext(ctx, "edge: could not revoke the edge token", slog.Any("error", err))
 		writeError(http.StatusInternalServerError, "internal_error")
 		return

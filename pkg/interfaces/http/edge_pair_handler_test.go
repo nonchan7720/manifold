@@ -131,14 +131,16 @@ func TestEdgePairHandler_Pair_WithExistingToken_AppendsBinding(t *testing.T) {
 	handler.Pair(secondRec, secondReq)
 	require.Equal(t, http.StatusOK, secondRec.Code)
 	var secondResp struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		DeviceID string `json:"deviceId"`
 	}
 	require.NoError(t, json.NewDecoder(secondRec.Body).Decode(&secondResp))
 	require.Equal(t, firstResp.Token, secondResp.Token, "appending must return the same edge token")
+	require.Equal(t, edgeservices.DeviceID(firstResp.Token), secondResp.DeviceID)
 
 	keys, err := pairing.Authenticate(t.Context(), firstResp.Token)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}, keys)
+	require.ElementsMatch(t, []domainedge.IdentityKey{"oauth:user-a", "saml:user-a"}, keys.WebMCP)
 }
 
 func TestEdgePairHandler_Pair_InvalidCode_BadRequest(t *testing.T) {
@@ -518,7 +520,7 @@ func TestEdgePairHandler_Pair_RateLimit_TrustCloudflareIgnoresSpoofedXForwardedF
 			"create separate rate-limit buckets")
 }
 
-// /edge/pair は拡張専用。利用者のブラウザが開いた Web ページからの要求は、有効なコードを
+// /edge/pair は拡張とデバイスのアプリ専用。利用者のブラウザが開いた Web ページからの要求は、有効なコードを
 // 持っていても拒否し、コードもレート制限の枠も消費しない。
 func TestEdgePairHandler_Pair_WebPageOrigin_Forbidden(t *testing.T) {
 	handler, pairing := newTestEdgePairHandler(t)
@@ -572,4 +574,63 @@ func TestEdgePairHandler_Unpair(t *testing.T) {
 	_, err = pairing.Authenticate(t.Context(), token)
 	require.ErrorIs(t, err, edgeservices.ErrInvalidToken)
 	require.Equal(t, http.StatusNoContent, unpair(valid, ""), "unknown token")
+}
+
+// デバイス用のコードを拡張に入力しても、使えない token でペアリング済みにしない。コードは残す。
+func TestEdgePairHandler_Pair_DeviceCodeFromExtension_IsRefused(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	code, err := pairing.IssueDeviceCode(t.Context(), domainedge.StaticIdentityKey)
+	require.NoError(t, err)
+	pair := func(origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/edge/pair",
+			strings.NewReader(`{"code":"`+code+`"}`))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		handler.Pair(rec, req)
+		return rec
+	}
+	rec := pair("chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"device_code"}`, rec.Body.String())
+	require.Equal(t, http.StatusOK, pair("").Code)
+}
+
+// タブ用のコードをアプリに入力しても、端末用に追加できたように見せない。すでに端末用の token があると、
+// つないで ready の deviceId を見ても区別できない。コードは残す。
+func TestEdgePairHandler_Pair_WebMCPCodeFromDeviceApp_IsRefused(t *testing.T) {
+	handler, pairing := newTestEdgePairHandler(t)
+	pair := func(body map[string]string) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		handler.Pair(rec, httptest.NewRequestWithContext(
+			t.Context(), http.MethodPost, "/edge/pair", bytes.NewReader(raw)))
+		return rec
+	}
+	deviceCode, err := pairing.IssueDeviceCode(t.Context(), "profile-a")
+	require.NoError(t, err)
+	rec := pair(map[string]string{"code": deviceCode, "provider": "device"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var paired struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &paired))
+
+	tabCode, err := pairing.IssueCode(t.Context(), "profile-b")
+	require.NoError(t, err)
+	rec = pair(map[string]string{"code": tabCode, "token": paired.Token, "provider": "device"})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"webmcp_code"}`, rec.Body.String())
+	bindings, err := pairing.Authenticate(t.Context(), paired.Token)
+	require.NoError(t, err)
+	require.Equal(t, edgeservices.Bindings{
+		Device: []domainedge.IdentityKey{"profile-a"},
+	}, bindings)
+
+	rec = pair(map[string]string{"code": tabCode, "provider": "phone"})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+	require.Equal(t, http.StatusOK, pair(map[string]string{"code": tabCode}).Code)
 }

@@ -15,8 +15,8 @@ import (
 // (from a past tools/list) from "which live session serves them" lets the
 // backing session change (reconnect, tab reload) without re-registering
 // tools, unlike MCPBackendClient.registerTools' closure-over-session
-// structure.
-type SessionResolver func(ctx context.Context) (*mcp.ClientSession, error)
+// structure. tool is the name of the tool being called.
+type SessionResolver func(ctx context.Context, tool string) (*mcp.ClientSession, error)
 
 // RegisterSessionTools registers each of tools on srv, forwarding tools/call
 // to whatever session resolve returns at call time. If resolve fails (e.g. no
@@ -48,7 +48,7 @@ func RegisterSessionTools(
 			srv,
 			t,
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				session, err := resolve(ctx)
+				session, err := resolve(ctx, req.Params.Name)
 				if err != nil {
 					result := &mcp.CallToolResult{}
 					result.SetError(err)
@@ -68,7 +68,7 @@ func RegisterSessionTools(
 					errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 					result := &mcp.CallToolResult{}
 					result.SetError(fmt.Errorf(
-						"the app tab did not respond within %s (callTimeout)", callTimeout,
+						"the app did not respond within %s (callTimeout)", callTimeout,
 					))
 					return result, nil
 				}
@@ -80,7 +80,7 @@ func RegisterSessionTools(
 			if t != nil {
 				name = t.Name
 			}
-			slog.WarnContext(ctx, "skipping tab tool with an invalid definition",
+			slog.WarnContext(ctx, "skipping app tool with an invalid definition",
 				slog.String("tool", name), slog.String("error", err.Error()))
 		}
 	}

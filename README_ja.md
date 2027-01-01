@@ -131,6 +131,7 @@ curl http://localhost:9999/mcp/list
 | [MCP バックエンド](docs/mcp-backends_ja.md) | `http` / `stdio` の MCP サーバーの中継、prompts、MCP Apps |
 | [A2A エージェント](docs/a2a-agents_ja.md) | Agent Card のスキルをツールとして公開する、サービスにエージェントをぶら下げる |
 | [WebMCP reverse gateway](docs/design/webmcp-reverse-gateway_ja.md) | ブラウザのタブが公開する WebMCP ツールを呼び出す（設計ドキュメント。[ブラウザ拡張](tools/extension/README_ja.md)も参照） |
+| [デバイスツール](docs/device-tools_ja.md) | スマートフォンやデスクトップのアプリが持つツールを呼び出す（`provider: device`）。アプリを作るためのプロトコル |
 | **ツール** | |
 | [公開するツールの選択](docs/tool-selection_ja.md) | `tools.include` / `exclude` / `overrides` |
 | [ツールの結果を絞り込む](docs/result-filter_ja.md) | エージェントが JMESPath で結果のフィールドを選ぶ（`tools.resultFilter`） |

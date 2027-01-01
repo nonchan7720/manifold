@@ -138,7 +138,7 @@ func TestPairingService_ExchangeCode_WithValidExistingToken_AppendsBinding(t *te
 	require.ElementsMatch(
 		t,
 		[]domainedge.IdentityKey{"oauth:user-a", "saml:user-a"},
-		keys,
+		keys.WebMCP,
 	)
 }
 
@@ -161,7 +161,7 @@ func TestPairingService_ExchangeCode_WithValidExistingToken_SameIdentityIsIdempo
 	require.Equal(
 		t,
 		[]domainedge.IdentityKey{"oauth:user-a"},
-		keys,
+		keys.WebMCP,
 		"re-pairing the same identity must not duplicate the binding",
 	)
 }
@@ -177,7 +177,7 @@ func TestPairingService_ExchangeCode_WithInvalidExistingToken_IssuesNewToken(t *
 
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keys)
+	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keys.WebMCP)
 }
 
 // ストアの障害で新しい token を発行しない。拡張が使える token を置き換えてしまうため。
@@ -198,7 +198,7 @@ func TestPairingService_ExchangeCode_StoreFailureOnExistingToken_IssuesNothing(t
 	}
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Len(t, keys, 1)
+	require.Len(t, keys.WebMCP, 1)
 }
 
 func TestPairingService_ExchangeCode_ConcurrentAppendBinding_BothBindingsPersist(t *testing.T) {
@@ -232,7 +232,7 @@ func TestPairingService_ExchangeCode_ConcurrentAppendBinding_BothBindingsPersist
 	require.ElementsMatch(
 		t,
 		[]domainedge.IdentityKey{"oauth:user-a", "saml:user-a", "oidc:user-a"},
-		keys,
+		keys.WebMCP,
 		"both concurrent appends must persist, not just the last writer",
 	)
 }
@@ -267,7 +267,7 @@ func TestPairingService_Authenticate_DuringConcurrentAppendBinding_DoesNotDropBi
 	require.ElementsMatch(
 		t,
 		[]domainedge.IdentityKey{"oauth:user-a", "saml:user-a"},
-		keys,
+		keys.WebMCP,
 		"Authenticate sliding the TTL must not overwrite a concurrent append",
 	)
 }
@@ -287,11 +287,11 @@ func TestPairingService_ExchangeCode_BindingsAreIsolatedBetweenTokens(t *testing
 	require.NotEqual(t, tokenA, tokenB)
 	keysA, err := s.Authenticate(t.Context(), tokenA)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keysA)
+	require.Equal(t, []domainedge.IdentityKey{"oauth:user-a"}, keysA.WebMCP)
 
 	keysB, err := s.Authenticate(t.Context(), tokenB)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"oauth:user-b"}, keysB)
+	require.Equal(t, []domainedge.IdentityKey{"oauth:user-b"}, keysB.WebMCP)
 }
 
 func TestPairingService_IssueCode_RateLimited(t *testing.T) {
@@ -321,7 +321,7 @@ func TestPairingService_Authenticate_ValidToken_ReturnsIdentityKeys(t *testing.T
 
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{domainedge.StaticIdentityKey}, keys)
+	require.Equal(t, []domainedge.IdentityKey{domainedge.StaticIdentityKey}, keys.WebMCP)
 }
 
 func TestPairingService_Authenticate_UnknownToken_Error(t *testing.T) {
@@ -715,7 +715,7 @@ func TestPairingService_Authenticate_LegacyTokenKey_MigratesToHashedKey(t *testi
 
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys.WebMCP)
 
 	migrated, err := s.store.Get(t.Context(), edgeTokenKey(token))
 	require.NoError(t, err)
@@ -742,7 +742,7 @@ func TestPairingService_ExchangeCode_LegacyExistingToken_AppendsBinding(t *testi
 
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys.WebMCP)
 }
 
 // Revoke は旧形式のキーも消す。残っていると、次の認証で引き継がれて token が生き返る。
@@ -871,7 +871,7 @@ func TestPairingService_Authenticate_LegacyTokenKey_MigrationFails_StillAuthenti
 	st.readOnly = true
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys)
+	require.Equal(t, []domainedge.IdentityKey{"user-a"}, keys.WebMCP)
 
 	st.readOnly = false
 	_, err = s.Authenticate(t.Context(), token)
@@ -920,7 +920,7 @@ func TestPairingService_Authenticate_LegacyTokenKey_KeepsBindingFromOtherReplica
 	})
 	keys, err := s.Authenticate(t.Context(), token)
 	require.NoError(t, err)
-	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys)
+	require.Equal(t, []domainedge.IdentityKey{"user-a", "user-b"}, keys.WebMCP)
 }
 
 // 別のレプリカは appendMu を共有しないので、失効と同時に、消す前の値を書き戻すことがある。
@@ -978,4 +978,79 @@ func TestPairingService_UnknownToken_DoesNotTakeTheLock(t *testing.T) {
 			t.Fatal("blocked on the lock")
 		}
 	}
+}
+
+// コードを発行したサーバーの種類ごとに、token の用途を分ける。
+func TestPairingService_Authenticate_SeparatesWebMCPAndDeviceBindings(t *testing.T) {
+	s := newTestPairingService(t)
+	user := domainedge.IdentityKey("oauth:user-a")
+	code, err := s.IssueDeviceCode(t.Context(), user)
+	require.NoError(t, err)
+	device, err := s.ExchangeCode(t.Context(), code, "")
+	require.NoError(t, err)
+	bindings, err := s.Authenticate(t.Context(), device)
+	require.NoError(t, err)
+	require.Empty(t, bindings.WebMCP)
+	require.Equal(t, []domainedge.IdentityKey{user}, bindings.Device)
+
+	extension, err := s.ExchangeCode(t.Context(), seedPairingCode(t, s, user), "")
+	require.NoError(t, err)
+	bindings, err = s.Authenticate(t.Context(), extension)
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{user}, bindings.WebMCP)
+	require.Empty(t, bindings.Device)
+
+	// 同じ token に両方のコードを使えば、両方に使える。
+	got, err := s.ExchangeCode(t.Context(), seedPairingCode(t, s, user), device)
+	require.NoError(t, err)
+	require.Equal(t, device, got)
+	bindings, err = s.Authenticate(t.Context(), device)
+	require.NoError(t, err)
+	require.Equal(t, Bindings{
+		WebMCP: []domainedge.IdentityKey{user}, Device: []domainedge.IdentityKey{user},
+	}, bindings)
+}
+
+// 用途を分ける前に発行した token とコードは、拡張用として扱う。
+func TestPairingService_Authenticate_TokenWithoutKind_IsForWebMCP(t *testing.T) {
+	s := newTestPairingService(t)
+	require.NoError(t, s.store.Set(t.Context(), edgeTokenKey("tok"),
+		`{"identityKeys":["static"],"revoked":false}`, edgeTokenSlidingTTL))
+	require.NoError(t, s.store.Set(t.Context(), pairingCodeKey("12345678"),
+		`{"identityKey":"oauth:user-a"}`, pairingCodeTTL))
+	_, err := s.ExchangeCode(t.Context(), "12345678", "tok")
+	require.NoError(t, err)
+	bindings, err := s.Authenticate(t.Context(), "tok")
+	require.NoError(t, err)
+	require.Equal(t, []domainedge.IdentityKey{"static", "oauth:user-a"}, bindings.WebMCP)
+	require.Empty(t, bindings.Device)
+}
+
+// 1.33.x 以前のレプリカが混在していても（ロールバック後も）、デバイス用のコードと token が
+// 拡張用にならず、結び付きも失わない。旧バージョンは identityKeys 以外の項目を捨てて書き戻す。
+func TestPairingService_DeviceBinding_SurvivesOldVersion(t *testing.T) {
+	s := newTestPairingService(t)
+	user := domainedge.IdentityKey("dXNlcg:YQ")
+	code, err := s.IssueDeviceCode(t.Context(), user)
+	require.NoError(t, err)
+	raw, err := s.store.Get(t.Context(), pairingCodeKey(code))
+	require.NoError(t, err)
+	var oldCode struct {
+		IdentityKey string `json:"identityKey"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &oldCode))
+	// 旧バージョンは、コードの値と一致する利用者にだけツールを公開する。
+	require.NotEqual(t, string(user), oldCode.IdentityKey)
+
+	// 旧バージョンがコードを交換し、続けて拡張用の結び付きを加える。
+	oldToken, err := json.Marshal(map[string]any{
+		"identityKeys": []string{oldCode.IdentityKey, "static"}, "revoked": false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.store.Set(t.Context(), edgeTokenKey("tok"), oldToken, edgeTokenSlidingTTL))
+	bindings, err := s.Authenticate(t.Context(), "tok")
+	require.NoError(t, err)
+	require.Equal(t, Bindings{
+		WebMCP: []domainedge.IdentityKey{"static"}, Device: []domainedge.IdentityKey{user},
+	}, bindings)
 }

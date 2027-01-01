@@ -27,7 +27,7 @@ const (
 	AuditOutcomeError     = "error"
 )
 
-// AuditLogger writes one JSON line per tools/call and resources/read to its output (see
+// AuditLogger writes one JSON line per tools/call, resources/read and device event to its output (see
 // config.AuditConfig). It is independent of the application log, so audit
 // records can be shipped and retained separately.
 type AuditLogger struct {
@@ -196,6 +196,39 @@ func (l *AuditLogger) record(
 	}
 	// 呼び出し元がキャンセルしても監査記録は残す。
 	l.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", attrs...)
+}
+
+// recordDeviceEvent は、デバイスが送ったイベントを 1 行書く。data には通知の本文などの個人情報が
+// 入りうるので、引数と同じく includeArguments のときだけ、伏せたうえで記録する。書けなければエラーを返す。
+func (l *AuditLogger) recordDeviceEvent(
+	ctx context.Context,
+	identityKey domainedge.IdentityKey,
+	deviceID string,
+	event deviceEvent,
+) error {
+	if l == nil {
+		return nil
+	}
+	attrs := []slog.Attr{
+		slog.String("event", "device_event"),
+		slog.String("type", l.redactor.redactString(event.Type)),
+		slog.String("device", deviceID),
+		slog.String("identity", string(identityKey)),
+	}
+	if event.At != "" {
+		attrs = append(attrs, slog.String("at", l.redactor.redactString(event.At)))
+	}
+	switch {
+	case !l.includeArguments:
+	case event.omittedBytes > 0:
+		attrs = append(attrs, slog.Int("data_omitted_bytes", event.omittedBytes))
+	case len(event.Data) > 0:
+		attrs = append(attrs, slog.Any("data", l.redactor.redactArguments(event.Data)))
+	}
+	// Logger のメソッドは書き込みのエラーを捨てるので、Handler を直接呼ぶ。
+	record := slog.NewRecord(time.Now(), slog.LevelInfo, "audit", 0)
+	record.AddAttrs(attrs...)
+	return l.logger.Handler().Handle(context.WithoutCancel(ctx), record)
 }
 
 // newAuditMiddleware returns the middleware recording every tools/call and resources/read on

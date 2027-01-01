@@ -1,6 +1,7 @@
 package httphandler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/n-creativesystem/go-packages/lib/trace"
 	"github.com/nonchan7720/manifold/pkg/config"
-	domainedge "github.com/nonchan7720/manifold/pkg/domain/edge"
 	"github.com/nonchan7720/manifold/pkg/interfaces/http/middleware"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	edgeservices "github.com/nonchan7720/manifold/pkg/services/edge"
@@ -26,8 +26,9 @@ const (
 	edgeHeartbeatSec     = 20
 	edgeHeartbeatTimeout = 2 * edgeHeartbeatSec * time.Second
 	edgeAuthTimeout      = 5 * time.Second
-	// edgeReauthInterval は、接続中の edge token を確かめ直す間隔。token を失効させても、
-	// 接続は（別の Pod のものも含めて）自分では切れないので、この間隔で気づいて閉じる。
+	// edgeReauthInterval は、接続中の edge token を確かめ直す間隔。/edge/unpair を受けた Pod の
+	// 接続はその場で切る（DisconnectRevoked）が、別の Pod の接続や、運用者がストアのキーを
+	// 消した場合は、この間隔で気づいて閉じる。
 	edgeReauthInterval = time.Minute
 	// edgeMaxFrameBytes は、認証済みの edge 接続から受け取る 1 フレームの上限。
 	// 超えるフレームを受け取ると、接続を 1009（Message Too Big）で閉じる。
@@ -52,15 +53,78 @@ const (
 	// closeStatusUnauthorized is a private-use WebSocket close code (RFC 6455
 	// §7.4.2, 4000-4999 range) signalling a failed/absent edge token auth.
 	closeStatusUnauthorized websocket.StatusCode = 4401
+	// closeStatusReplaced は、同じ利用者があとから送った device.up（別のデバイスか、同じデバイスの新しい
+	// 接続）に置き換えられた接続を閉じるコード。
+	// 4401 と違い edge token は有効なまま。受け取ったアプリが自動で再接続すると、2 台が互いを
+	// 切り合い続けるので、ほかの切断と見分けられるようにする。
+	closeStatusReplaced websocket.StatusCode = 4409
+	// edgeDeviceSerialKey は、device.up を順に処理するための lastAppUp のキー。タブのキー
+	// （bindingChanKey）は必ず "|" を含むので重ならない。
+	edgeDeviceSerialKey = "device"
+	// edgeProtocolVersion は、送るフレームの v。
+	edgeProtocolVersion = 1
+	// deviceStoppedReason は、あとから張った接続の device.down で閉じるときの理由。
+	deviceStoppedReason = "device.down was sent on a newer connection"
 )
 
 // EdgeWSHandler serves GET /edge/ws: the browser extension's outbound
 // WebSocket connection for the WebMCP reverse-connection gateway (see
-// docs/design/webmcp-reverse-gateway_ja.md).
+// docs/design/webmcp-reverse-gateway_ja.md), and that of a device app
+// (provider: device, see docs/device-tools_ja.md).
 type EdgeWSHandler struct {
 	edgeCfg config.EdgeConfig
 	pairing *edgeservices.PairingService
 	gateway *mcpsrv.ReverseGateway
+	conns   edgeDeviceConns
+}
+
+// edgeDeviceConns は、開いている接続を deviceId ごとに、張られた順で持つ。回線が切り替わると、切れたことに
+// 気づくまで同じデバイスの接続が 2 本になる。device.down（キルスイッチ）は、残っている前の接続にも
+// 効かせる。
+type edgeDeviceConns struct {
+	mu       sync.Mutex
+	byDevice map[string][]*edgeConnSession
+	// lastSeq は、最後に加えた接続の connSeq。
+	lastSeq uint64
+}
+
+func (c *edgeDeviceConns) add(s *edgeConnSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byDevice == nil {
+		c.byDevice = map[string][]*edgeConnSession{}
+	}
+	c.lastSeq++
+	s.connSeq = c.lastSeq
+	c.byDevice[s.deviceID] = append(c.byDevice[s.deviceID], s)
+}
+
+func (c *edgeDeviceConns) remove(s *edgeConnSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rest := slices.DeleteFunc(c.byDevice[s.deviceID], func(other *edgeConnSession) bool {
+		return other == s
+	})
+	if len(rest) == 0 {
+		delete(c.byDevice, s.deviceID)
+		return
+	}
+	c.byDevice[s.deviceID] = rest
+}
+
+// earlier は、s と同じデバイスの、s より前に張られた接続を返す。
+func (c *edgeDeviceConns) earlier(s *edgeConnSession) []*edgeConnSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conns := c.byDevice[s.deviceID]
+	return slices.Clone(conns[:max(0, slices.Index(conns, s))])
+}
+
+// all は、deviceID のデバイスの開いている接続をすべて返す。
+func (c *edgeDeviceConns) all(deviceID string) []*edgeConnSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.byDevice[deviceID])
 }
 
 // NewEdgeWSHandler creates an EdgeWSHandler.
@@ -70,6 +134,19 @@ func NewEdgeWSHandler(
 	gateway *mcpsrv.ReverseGateway,
 ) *EdgeWSHandler {
 	return &EdgeWSHandler{edgeCfg: edgeCfg.WithDefaults(), pairing: pairing, gateway: gateway}
+}
+
+// DisconnectRevoked は、edge token が失効したデバイス（拡張を含む）の接続をすべて止め、公開していた
+// ツールの一覧を消す。token を失効させたあとに呼ぶこと。
+func (h *EdgeWSHandler) DisconnectRevoked(ctx context.Context, deviceID string) {
+	for _, session := range h.conns.all(deviceID) {
+		session.markRevoked()
+		session.stop(ctx, closeStatusUnauthorized, "edge token revoked")
+		// 先に閉じかけていた接続では stop は何もしない。処理中の device.up があれば、ここで止める。
+		h.gateway.ForgetDevice(ctx, deviceID, session.deviceAtClose())
+	}
+	// 接続が無くても、前の接続が残した一覧がありうる。
+	h.gateway.ForgetDevice(ctx, deviceID, nil)
 }
 
 // ServeHTTP implements http.Handler for GET /edge/ws.
@@ -87,7 +164,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// /edge/ws は拡張専用。利用者のブラウザが開いた Web ページからの接続は拒否する
+	// /edge/ws は拡張とデバイスのアプリ専用。利用者のブラウザが開いた Web ページからの接続は拒否する
 	// （WebSocket は CORS の対象外なので、ここで見ないと任意のサイトから届く）。
 	if middleware.RejectWebPageOrigin(w, r) {
 		return
@@ -102,7 +179,7 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow() //nolint: errcheck
 
-	token, identityKeys, ok := h.authenticate(ctx, conn)
+	token, bindings, ok := h.authenticate(ctx, conn)
 	if !ok {
 		return
 	}
@@ -112,20 +189,44 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 接続全体（その拡張のすべてのタブ）が切れ、再接続しても同じフレームでまた切れる。
 	conn.SetReadLimit(edgeMaxFrameBytes)
 
-	err = writeEdgeFrame(ctx, conn, mcpsrv.EdgeEnvelope{
-		Type:         mcpsrv.EdgeFrameReady,
-		HeartbeatSec: edgeHeartbeatSec,
-		Origins:      h.gateway.Origins(),
-	})
-	if err != nil {
-		return
-	}
-
-	session := newEdgeConnSession(uuid.NewString(), conn, identityKeys, h.gateway)
+	deviceID := edgeservices.DeviceID(token)
+	session := newEdgeConnSession(uuid.NewString(), conn, bindings, h.gateway)
+	session.deviceID = deviceID
 	session.reauthenticate = func(ctx context.Context) error {
 		_, err := h.pairing.Authenticate(ctx, token)
 		return err
 	}
+	// ready より前に加える。あとにすると、ready を受けたアプリがすぐ次の接続を張ったときに、
+	// 張られた順と入れ替わることがある。
+	session.conns = &h.conns
+	h.conns.add(session)
+	// 切れたあとも、処理中の device.up が一覧を公開することがある。それが終わるまでは、失効
+	// （DisconnectRevoked）を伝えられるように残しておく。
+	defer func() {
+		go func() {
+			session.appUps.Wait()
+			h.conns.remove(session)
+		}()
+	}()
+	// 認証してから加えるまでの間に失効すると、DisconnectRevoked はこの接続を見つけられない。
+	if err = session.reauthenticate(ctx); err != nil {
+		h.closeUnauthenticated(ctx, conn, err)
+		return
+	}
+
+	ready := mcpsrv.EdgeEnvelope{
+		Type:         mcpsrv.EdgeFrameReady,
+		HeartbeatSec: edgeHeartbeatSec,
+		Origins:      h.gateway.Origins(),
+	}
+	if servers := h.gateway.DeviceServers(); len(servers) > 0 && len(bindings.Device) > 0 {
+		ready.DeviceID, ready.Servers = deviceID, servers
+	}
+	err = writeEdgeFrame(ctx, conn, ready)
+	if err != nil {
+		return
+	}
+
 	session.run(ctx)
 }
 
@@ -136,22 +237,22 @@ func (h *EdgeWSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *EdgeWSHandler) authenticate(
 	ctx context.Context,
 	conn *websocket.Conn,
-) (token string, _ []domainedge.IdentityKey, ok bool) {
+) (token string, _ edgeservices.Bindings, ok bool) {
 	authCtx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
 	defer cancel()
 
 	var frame mcpsrv.EdgeEnvelope
 	if err := wsjson.Read(authCtx, conn, &frame); err != nil || frame.Type != mcpsrv.EdgeFrameAuth {
 		_ = conn.Close(closeStatusUnauthorized, "auth required")
-		return "", nil, false
+		return "", edgeservices.Bindings{}, false
 	}
 
-	identityKeys, err := h.pairing.Authenticate(ctx, frame.Token)
+	bindings, err := h.pairing.Authenticate(ctx, frame.Token)
 	if err != nil {
 		h.closeUnauthenticated(ctx, conn, err)
-		return "", nil, false
+		return "", edgeservices.Bindings{}, false
 	}
-	return frame.Token, identityKeys, true
+	return frame.Token, bindings, true
 }
 
 func (h *EdgeWSHandler) closeUnauthenticated(
@@ -180,11 +281,18 @@ func isEdgeTokenRejected(err error) bool {
 // identityKey, so the same tab becomes reachable from each of them (see
 // "ペアリングのプロファイル対応" in docs/design/webmcp-reverse-gateway-phase2_ja.md).
 type edgeConnSession struct {
-	connID       string
-	conn         *websocket.Conn
-	identityKeys []domainedge.IdentityKey
-	gateway      *mcpsrv.ReverseGateway
-	sender       mcpsrv.EdgeFrameSender
+	connID string
+	// connSeq は、接続を張った順の番号（edgeDeviceConns.add）。
+	connSeq uint64
+	// deviceID は、この接続の edge token に対応するデバイスの識別子。
+	deviceID string
+	conn     *websocket.Conn
+	// bindings は、この接続の edge token に結び付いた identityKey。タブとデバイスで分かれている。
+	bindings edgeservices.Bindings
+	gateway  *mcpsrv.ReverseGateway
+	sender   mcpsrv.EdgeFrameSender
+	// conns は、同じデバイスの前の接続を引くためのもの。
+	conns *edgeDeviceConns
 
 	// reauthenticate は、この接続の edge token がまだ有効かを確かめる。
 	reauthenticate func(context.Context) error
@@ -195,12 +303,23 @@ type edgeConnSession struct {
 	channels map[string]*edgeTabChannel
 	// pendingAppUps は処理中の app.up の数。
 	pendingAppUps int
+	// appUps は処理中の app.up と device.up を待つのに使う。closed にしたあとは増えない。
+	appUps sync.WaitGroup
 	// lastAppUp は、タブごとの最後の app.up の ready。処理中のものだけを持つ。app.down で
 	// channels から消えたあとも残り、次の app.up が前の処理の終了を待てるようにする。
 	lastAppUp map[string]chan struct{}
 	// closing は、閉じたあとも未読の payload が残っているチャネル。セッションが読み終わる
 	// まではメモリに残るので、edgeMaxBufferedBytes に数える。
 	closing []*edgeTabChannel
+	// closed は closeAllChannels のあと true。以後の app.up / device.up は受け付けない。
+	closed bool
+	// deviceStopped は、同じデバイスのあとから張った接続で device.down を受けたあと true。以後の
+	// device.up は受け付けない。
+	deviceStopped bool
+	// closedDevice は、接続を閉じたときに動いていた（準備中を含む）デバイス。無ければ nil。
+	closedDevice *mcpsrv.EdgeDevice
+	// tokenRevoked は、この接続の edge token が失効したと分かっていれば true。
+	tokenRevoked bool
 }
 
 // edgeTabChannel は、1 つのタブ向けのチャネル。送信も close も edgeConnSession.mu の下で行う。
@@ -211,6 +330,8 @@ type edgeTabChannel struct {
 	sizes []int
 	// ready は、このチャネルを作った app.up の処理が終わると閉じる。
 	ready chan struct{}
+	// device は、デバイスのチャネルのときだけ持つ。
+	device *mcpsrv.EdgeDevice
 }
 
 // send は payload をチャネルへ入れる。満杯なら false を返す。
@@ -239,16 +360,17 @@ func (c *edgeTabChannel) bufferedBytes() int {
 func newEdgeConnSession(
 	connID string,
 	conn *websocket.Conn,
-	identityKeys []domainedge.IdentityKey,
+	bindings edgeservices.Bindings,
 	gateway *mcpsrv.ReverseGateway,
 ) *edgeConnSession {
 	return &edgeConnSession{
-		connID:       connID,
-		conn:         conn,
-		identityKeys: identityKeys,
-		gateway:      gateway,
-		sender:       &wsFrameSender{conn: conn},
-		channels:     map[string]*edgeTabChannel{},
+		connID:   connID,
+		conn:     conn,
+		bindings: bindings,
+		gateway:  gateway,
+		sender:   newWSFrameSender(conn),
+		conns:    &edgeDeviceConns{},
+		channels: map[string]*edgeTabChannel{},
 
 		authenticatedAt: time.Now(),
 	}
@@ -271,25 +393,89 @@ func (s *edgeConnSession) revoked(ctx context.Context) bool {
 	return err != nil
 }
 
+// edgeFrameBuffers は、フレームを読むバッファを使い回す。毎回作ると、大きなフレームのたびに広げ直す。
+var edgeFrameBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+var errEdgeTokenRevoked = errors.New("edge token revoked")
+
+// readEdgeFrame は 1 フレームを読む。データが idle の間まったく届かなければ、接続を閉じてエラーを返す。
+//
+// 期限は、フレーム全体ではなくデータが届くたびに数え直す。全体に掛けると、遅い回線で大きな結果を
+// 送っているデバイスが、送っている途中で切れる。つなぎ直しても同じ結果でまた切れるので、先へ進めない。
+//
+// check は、データが届くたびに（最後まで読み終えたときを含む）呼び、エラーなら読むのをやめて返す。
+// フレームの間だけで確かめると、少しずつ送り続ける相手の失効に気づけない。
+func readEdgeFrame(
+	ctx context.Context,
+	conn *websocket.Conn,
+	idle time.Duration,
+	check func() error,
+	frame *mcpsrv.EdgeEnvelope,
+) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(idle, cancel)
+	defer timer.Stop()
+
+	_, r, err := conn.Reader(ctx)
+	if err != nil {
+		return err
+	}
+	// 読み取ったものは下の Unmarshal がコピーするので、バッファは使い回せる（wsjson.Read と同じ）。
+	buf, _ := edgeFrameBuffers.Get().(*bytes.Buffer)
+	defer func() {
+		buf.Reset()
+		edgeFrameBuffers.Put(buf)
+	}()
+	_, err = buf.ReadFrom(readerFunc(func(p []byte) (int, error) {
+		n, err := r.Read(p)
+		timer.Reset(idle)
+		if checkErr := check(); checkErr != nil {
+			return n, checkErr
+		}
+		return n, err
+	}))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(buf.Bytes(), frame); err != nil {
+		_ = conn.Close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
+		return err
+	}
+	return nil
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 func bindingChanKey(origin, appSession string) string {
 	return origin + "|" + appSession
 }
 
-// run reads frames until the connection closes or goes quiet for longer than
+// run reads frames until the connection closes or no data arrives for
 // edgeHeartbeatTimeout, then drops every binding this connection owned.
 func (s *edgeConnSession) run(ctx context.Context) {
+	// 失効と切断の後始末は、接続の ctx が終わっていても行う。
+	cleanupCtx := context.WithoutCancel(ctx)
+	checkToken := func() error {
+		if s.revoked(ctx) {
+			return errEdgeTokenRevoked
+		}
+		return nil
+	}
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, edgeHeartbeatTimeout)
 		var frame mcpsrv.EdgeEnvelope
-		err := wsjson.Read(readCtx, s.conn, &frame)
-		cancel()
-		if err != nil {
+		err := readEdgeFrame(ctx, s.conn, edgeHeartbeatTimeout, checkToken, &frame)
+		if errors.Is(err, errEdgeTokenRevoked) {
+			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
+			device := s.closeAllChannels()
+			s.gateway.DropConnection(cleanupCtx, s.connID)
+			s.gateway.ForgetDevice(cleanupCtx, s.deviceID, device)
+			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
 			break
 		}
-		if s.revoked(ctx) {
-			// Close は相手の応答を待つので、先にタブのチャネルを閉じて呼び出しを止める。
-			s.closeAllChannels()
-			_ = s.conn.Close(closeStatusUnauthorized, "edge token revoked")
+		if err != nil {
 			break
 		}
 		s.dispatch(ctx, frame)
@@ -299,20 +485,127 @@ func (s *edgeConnSession) run(ctx context.Context) {
 	// 先に呼ぶと、Close が実行中の呼び出しの終了を待ち、その呼び出しは応答の来ない接続を
 	// callTimeout まで待ち続ける。
 	s.closeAllChannels()
-	s.gateway.DropConnection(context.WithoutCancel(ctx), s.connID)
+	s.gateway.DropConnection(cleanupCtx, s.connID)
+	// 先に stop や closeReplaced が閉じていることもあるので、閉じたときに動いていたものを使う。
+	s.forgetIfStopped(cleanupCtx, s.deviceAtClose())
+}
+
+// forgetIfStopped は、切れた接続のデバイスが失効したか、あとから張った接続で device.down を受けていれば、
+// 公開していたツールの一覧を消す。アプリは失効（/edge/unpair）の直後に接続を閉じるので、接続中の定期的な
+// 確認（revoked）だけでは気づけない。
+//
+// バインドを外す側は、外したあとに必ず呼ぶ。失効や device.down が先なら、ここで気づいて消す。あとなら、
+// それを処理する側（ForgetDevice）が、外れていることを見て消す。先に確かめると、確認とバインドの解除の
+// 間に止められたとき、ForgetDevice もつながっているとみなして残してしまう。
+func (s *edgeConnSession) forgetIfStopped(ctx context.Context, device *mcpsrv.EdgeDevice) {
+	s.mu.Lock()
+	// device.down は、この接続でデバイスを動かしていたときだけ効かせる。動かしていなければ、残って
+	// いるのは、ほかの接続があとから公開した一覧かもしれない。
+	revoked, stopped := s.tokenRevoked, device != nil && s.deviceStopped
+	s.mu.Unlock()
+	if revoked {
+		// 知らされているので、ストアに確かめない。障害で確かめられないと、一覧が残る。
+		s.gateway.ForgetDevice(ctx, s.deviceID, device)
+		return
+	}
+	if stopped {
+		// 失効と違い、止めたあとに公開し直していることがある。失効の確認は続ける。
+		s.gateway.ForgetStoppedDevice(ctx, device)
+	}
+	if s.reauthenticate == nil || (device == nil && !s.gateway.HasDeviceCatalog(s.deviceID)) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, edgeAuthTimeout)
+	defer cancel()
+	if isEdgeTokenRejected(s.reauthenticate(ctx)) {
+		s.gateway.ForgetDevice(ctx, s.deviceID, device)
+	}
 }
 
 // closeAllChannels closes and forgets every channel this connection still
-// owns. s is the sole closer of any channel it holds (handleAppUp closes a
-// replaced entry itself, handleAppDown closes on app.down), so this cannot
-// double-close.
-func (s *edgeConnSession) closeAllChannels() {
+// owns. s is the sole closer of any channel it holds: whoever closes one removes
+// it from s.channels under s.mu in the same step (closeTabLocked's callers and
+// this method), so a channel is never closed twice.
+//
+// 動いていた（準備中を含む）デバイスセッションを返す。無ければ nil。
+func (s *edgeConnSession) closeAllChannels() (device *mcpsrv.EdgeDevice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.closeAllChannelsLocked()
+}
+
+func (s *edgeConnSession) closeAllChannelsLocked() (device *mcpsrv.EdgeDevice) {
+	s.closed = true
 	for key, tab := range s.channels {
+		if tab.device != nil {
+			device = tab.device
+			device.Disconnected()
+			s.closedDevice = device
+		}
 		close(tab.ch)
 		delete(s.channels, key)
 	}
+	return device
+}
+
+// deviceAtClose は、接続を閉じたときに動いていたデバイスを返す。無ければ nil。
+func (s *edgeConnSession) deviceAtClose() *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closedDevice
+}
+
+// markRevoked は、この接続の edge token が失効したことを記録する。接続がすでに閉じかけていて stop が
+// 何もしなくても、run が後始末で一覧を消せるようにする。
+func (s *edgeConnSession) markRevoked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokenRevoked = true
+}
+
+// stopDevice は、同じデバイスのあとから張った接続で device.down を受けたときに呼ぶ。この接続でデバイス
+// セッションが動いて（準備中を含む）いれば、止めて接続を閉じる。動いていなければ、遅れて届く
+// device.up を断る（startUp）。切れかけた回線に残っていたものを受け付けると、キルスイッチのあとに
+// ツールがまた公開される。
+func (s *edgeConnSession) stopDevice(ctx context.Context) {
+	s.mu.Lock()
+	s.deviceStopped = true
+	running := s.hasDeviceLocked()
+	s.mu.Unlock()
+	if !running {
+		return // ブラウザのタブをつないでいる接続かもしれないので、device.up が届くまでは閉じない
+	}
+	s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
+}
+
+// stop は、この接続での呼び出しをすぐに止め、code で接続を閉じる。別のゴルーチンから呼んでよい。
+// タブのバインドは、接続が閉じたときに run が外す。
+func (s *edgeConnSession) stop(ctx context.Context, code websocket.StatusCode, reason string) {
+	if device := s.closeAllChannels(); device != nil {
+		s.gateway.HandleDeviceDown(ctx, s.bindings.Device, s.deviceID, device)
+	}
+	// 切れかけた接続では Close も待たされるので、呼び出し元を待たせない。
+	go func() { _ = s.conn.Close(code, reason) }()
+}
+
+// closeReplaced は、device が別のデバイスに置き換えられた接続を閉じる。別の接続のゴルーチンから
+// 呼ばれる。Close は相手の応答を待つので、先にチャネルを閉じて実行中の呼び出しを止める。
+//
+// 遅れて呼ばれるまでの間に、アプリが device.down や device.up を送り直していれば閉じない。閉じると、
+// あとから始めたセッションまで 4409 で切れ、利用者が操作するまで戻らない。
+func (s *edgeConnSession) closeReplaced(device *mcpsrv.EdgeDevice) {
+	s.mu.Lock()
+	running := false
+	for _, tab := range s.channels {
+		running = running || tab.device == device
+	}
+	if !running {
+		s.mu.Unlock()
+		return
+	}
+	s.closeAllChannelsLocked()
+	s.mu.Unlock()
+	_ = s.conn.Close(closeStatusReplaced, "replaced by another device")
 }
 
 // reply は、拡張へフレームを返す。書けなければ接続が閉じ、読み取りループが終わる。
@@ -360,7 +653,20 @@ func (s *edgeConnSession) dispatch(ctx context.Context, frame mcpsrv.EdgeEnvelop
 		s.handleAppUp(ctx, frame)
 	case mcpsrv.EdgeFrameAppDown:
 		s.handleAppDown(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceUp:
+		s.handleDeviceUp(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceDown:
+		s.handleDeviceDown(ctx, frame)
+	case mcpsrv.EdgeFrameDeviceState:
+		s.handleDeviceState(ctx, frame)
 	case mcpsrv.EdgeFrameMCP:
+		if device := s.deviceFor(frame); device != nil {
+			// イベントは MCP の応答と同じバッファに入れない。続けて届くと溢れ、応答まで捨てる。
+			if params, ok := mcpsrv.ParseDeviceEvent(frame.Payload); ok {
+				s.gateway.RecordDeviceEvent(ctx, s.bindings.Device, device, params)
+				return
+			}
+		}
 		s.routeMCPFrame(frame)
 	case mcpsrv.EdgeFramePing:
 		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePong})
@@ -386,6 +692,14 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		return
 	}
 
+	if len(s.bindings.WebMCP) == 0 {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "this edge token is for a device; pair with a code from a WebMCP server",
+		})
+		return
+	}
+
 	if len(frame.AppSession) > edgeMaxAppSessionLen {
 		s.reply(ctx, mcpsrv.EdgeEnvelope{
 			Type:    mcpsrv.EdgeFrameError,
@@ -400,11 +714,37 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		Type: frame.Type, Origin: frame.Origin, AppSession: frame.AppSession,
 	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
+	s.startUp(ctx, frame, key, nil)
+}
+
+// startUp は、app.up（device が nil）か device.up のチャネルを登録し、接続を非同期に始める。
+func (s *edgeConnSession) startUp(
+	ctx context.Context,
+	frame mcpsrv.EdgeEnvelope,
+	key string,
+	device *mcpsrv.EdgeDevice,
+) {
 	tab := &edgeTabChannel{
-		ch:    make(chan json.RawMessage, edgeIncomingBuffer),
-		ready: make(chan struct{}),
+		ch:     make(chan json.RawMessage, edgeIncomingBuffer),
+		ready:  make(chan struct{}),
+		device: device,
+	}
+	// 同じ serialKey の処理は 1 つずつ進める。タブは appSession ごとに独立しているが、
+	// デバイスはどの appSession も同じバインドを取り合うので、まとめて順に処理する。
+	serialKey := key
+	if device != nil {
+		serialKey = edgeDeviceSerialKey
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if device != nil && s.deviceStopped {
+		s.mu.Unlock()
+		s.stop(ctx, closeStatusReplaced, deviceStoppedReason)
+		return
+	}
 	// A second app.up for the same (origin, appSession) replaces the
 	// binding; close the entry it displaces so its HandleAppUp goroutine
 	// doesn't leak (see routeMCPFrame/closeAllChannels for the rest of this
@@ -416,6 +756,8 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		rejected = "too many tabs on this connection"
 	case s.pendingAppUps >= edgeMaxPendingAppUps:
 		rejected = "too many app.up frames in progress on this connection"
+	case device != nil && !replaced && s.hasDeviceLocked():
+		rejected = "another device session is up on this connection; send device.down first"
 	}
 	if rejected != "" {
 		s.mu.Unlock()
@@ -424,25 +766,30 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 	}
 	if replaced {
 		s.closeTabLocked(previous)
+		if device != nil && previous.device != nil {
+			device.Replaces(previous.device)
+		}
 	}
 	s.channels[key] = tab
 	s.pendingAppUps++
-	previousReady := s.lastAppUp[key]
+	s.appUps.Add(1)
+	previousReady := s.lastAppUp[serialKey]
 	if s.lastAppUp == nil {
 		s.lastAppUp = map[string]chan struct{}{}
 	}
-	s.lastAppUp[key] = tab.ready
+	s.lastAppUp[serialKey] = tab.ready
 	s.mu.Unlock()
 
 	// HandleAppUp が initialize/tools-list のために往復通信を行うため、読み取りループを
 	// 塞がないよう非同期に実行する。
 	go func() {
+		defer s.appUps.Done()
 		defer func() {
 			close(tab.ready)
 			s.mu.Lock()
 			s.pendingAppUps--
-			if s.lastAppUp[key] == tab.ready {
-				delete(s.lastAppUp, key)
+			if s.lastAppUp[serialKey] == tab.ready {
+				delete(s.lastAppUp, serialKey)
 			}
 			s.mu.Unlock()
 		}()
@@ -453,6 +800,109 @@ func (s *edgeConnSession) handleAppUp(ctx context.Context, frame mcpsrv.EdgeEnve
 		}
 		s.bringAppUp(ctx, frame, key, tab)
 	}()
+}
+
+// hasDeviceLocked は、この接続でデバイスセッションが動いているかを返す。s.mu を持って呼ぶこと。
+func (s *edgeConnSession) hasDeviceLocked() bool {
+	for _, tab := range s.channels {
+		if tab.device != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// handleDeviceUp は device.up を処理する。サーバーとパックの申告は信用せず、公開するものは
+// 設定と tools/list の実物から決める（mcpsrv.ReverseGateway.HandleDeviceUp）。
+func (s *edgeConnSession) handleDeviceUp(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	reject := func(message string) {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: message})
+	}
+	switch {
+	case len(s.gateway.DeviceServers()) == 0:
+		reject("no server with provider: device is configured")
+		return
+	case len(s.bindings.Device) == 0:
+		reject(
+			"this edge token is not for a device; pair with a code from a provider: device server",
+		)
+		return
+	case frame.DeviceID != s.deviceID:
+		reject("deviceId does not match the paired device")
+		return
+	case frame.AppSession == "":
+		reject("appSession is required")
+		return
+	case len(frame.AppSession) > edgeMaxAppSessionLen:
+		reject("appSession is too long")
+		return
+	}
+	device, err := mcpsrv.NewEdgeDevice(frame, s.connID, s.connSeq, s.closeReplaced)
+	if err != nil {
+		reject("device.up failed: " + err.Error())
+		return
+	}
+	// handleAppUp と同じく、処理の間に持ち続けるものは使うフィールドだけにする。
+	frame = mcpsrv.EdgeEnvelope{Type: frame.Type, AppSession: frame.AppSession}
+	s.startUp(ctx, frame, bindingChanKey("", frame.AppSession), device)
+}
+
+func (s *edgeConnSession) handleDeviceDown(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	key := bindingChanKey("", frame.AppSession)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return // 置き換えられた接続に遅れて届いたもの。新しいほうを止めない
+	}
+	tab, ok := s.channels[key]
+	if !ok && s.hasDeviceLocked() {
+		s.mu.Unlock()
+		// 別の appSession のデバイスセッションが動いている。遅れて届いた古いものかもしれないので
+		// 止めない。キルスイッチが効いたと誤解されないように知らせる。
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type:    mcpsrv.EdgeFrameError,
+			Message: "device.down ignored: appSession does not match the running device session",
+		})
+		return
+	}
+	// device.up が無いか失敗していても、このデバイスの前の接続が残した一覧は消す。
+	var device *mcpsrv.EdgeDevice
+	if ok {
+		device = tab.device
+		delete(s.channels, key)
+		s.closeTabLocked(tab)
+	}
+	s.mu.Unlock()
+	// 回線の切り替えなどで前の接続が残っていると、そちらで呼び出しが通り続ける。あとから張った
+	// 接続には触らない。古い接続の後始末や、遅れて届いた device.down で、使っている接続まで
+	// 4409 で切れると、利用者が操作するまで戻らない。
+	for _, previous := range s.conns.earlier(s) {
+		previous.stopDevice(ctx)
+	}
+	s.gateway.HandleDeviceDown(ctx, s.bindings.Device, s.deviceID, device)
+}
+
+// deviceFor は、frame の宛先のデバイスセッションを返す。無ければ nil。
+func (s *edgeConnSession) deviceFor(frame mcpsrv.EdgeEnvelope) *mcpsrv.EdgeDevice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tab, ok := s.channels[bindingChanKey(frame.Origin, frame.AppSession)]; ok {
+		return tab.device
+	}
+	return nil
+}
+
+func (s *edgeConnSession) handleDeviceState(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	frame.Origin = ""
+	device := s.deviceFor(frame)
+	if device == nil {
+		return // mcp フレームと同じく、対応する device.up の無いものは無視する
+	}
+	if err := device.UpdateState(frame.State); err != nil {
+		s.reply(ctx, mcpsrv.EdgeEnvelope{
+			Type: mcpsrv.EdgeFrameError, Message: "device.state failed: " + err.Error(),
+		})
+	}
 }
 
 // isCurrent は、tab がまだ key のチャネルかを返す。置き換え、app.down、切断のあとは false。
@@ -475,19 +925,28 @@ func (s *edgeConnSession) bringAppUp(
 		s.discardTab(key, tab)
 		return
 	}
-	err := s.runAppUp(ctx, frame, tab.ch)
+	err := s.runAppUp(ctx, frame, tab)
 	current := s.isCurrent(key, tab)
 	if err == nil && current {
 		return
 	}
-	s.gateway.HandleAppDown(
-		context.WithoutCancel(ctx), s.identityKeys, frame.Origin, frame.AppSession, s.connID,
-	)
+	if tab.device != nil {
+		s.gateway.ReleaseDevice(context.WithoutCancel(ctx), s.bindings.Device, tab.device)
+		if !current {
+			// 切断の後始末が済んだあとに公開していると、その間の失効や device.down では一覧が消えて
+			// いない。
+			s.forgetIfStopped(context.WithoutCancel(ctx), tab.device)
+		}
+	} else {
+		s.gateway.HandleAppDown(
+			context.WithoutCancel(ctx), s.bindings.WebMCP, frame.Origin, frame.AppSession, s.connID,
+		)
+	}
 	s.discardTab(key, tab)
 	if err == nil || !current {
 		return
 	}
-	slog.ErrorContext(ctx, "edge app.up failed",
+	slog.ErrorContext(ctx, "edge "+string(frame.Type)+" failed",
 		slog.String("origin", frame.Origin), slog.Any("error", err))
 	s.reply(ctx, mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFrameError, Message: err.Error()})
 }
@@ -499,28 +958,36 @@ func (s *edgeConnSession) bringAppUp(
 func (s *edgeConnSession) runAppUp(
 	ctx context.Context,
 	frame mcpsrv.EdgeEnvelope,
-	incoming <-chan json.RawMessage,
+	tab *edgeTabChannel,
 ) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "edge app.up panicked",
+			slog.ErrorContext(ctx, "edge "+string(frame.Type)+" panicked",
 				slog.String("origin", frame.Origin), slog.Any("panic", r),
 				slog.String("stack", string(debug.Stack())))
-			err = errors.New("app.up failed: internal error")
+			err = errors.New(string(frame.Type) + " failed: internal error")
 		}
 	}()
+	if tab.device != nil {
+		return s.gateway.HandleDeviceUp(ctx, s.bindings.Device, tab.device, s.sender, tab.ch)
+	}
 	return s.gateway.HandleAppUp(
 		ctx,
-		s.identityKeys,
+		s.bindings.WebMCP,
 		frame.Origin,
 		frame.AppSession,
 		s.connID,
 		s.sender,
-		incoming,
+		tab.ch,
 	)
 }
 
 func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEnvelope) {
+	// デバイスセッションは origin の無いチャネルと DeviceOrigin のバインドを持つ。app.down で
+	// 閉じると片方だけが残るので、app.up を受け付ける origin だけを扱う。
+	if !s.gateway.IsKnownOrigin(frame.Origin) {
+		return
+	}
 	key := bindingChanKey(frame.Origin, frame.AppSession)
 	s.mu.Lock()
 	if tab, ok := s.channels[key]; ok {
@@ -529,11 +996,11 @@ func (s *edgeConnSession) handleAppDown(ctx context.Context, frame mcpsrv.EdgeEn
 	}
 	s.mu.Unlock()
 
-	s.gateway.HandleAppDown(ctx, s.identityKeys, frame.Origin, frame.AppSession, s.connID)
+	s.gateway.HandleAppDown(ctx, s.bindings.WebMCP, frame.Origin, frame.AppSession, s.connID)
 }
 
 // routeMCPFrame sends under s.mu so it can never race with the close calls in
-// handleAppUp/handleAppDown/closeAllChannels; a full buffer (by frame count
+// closeTabLocked/closeAllChannelsLocked; a full buffer (by frame count
 // for the tab, or by total bytes for the connection) drops the frame rather
 // than blocking the read loop that every dispatch runs on.
 func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
@@ -562,14 +1029,47 @@ func (s *edgeConnSession) routeMCPFrame(frame mcpsrv.EdgeEnvelope) {
 // wsFrameSender adapts a *websocket.Conn to mcpsrv.EdgeFrameSender.
 type wsFrameSender struct {
 	conn *websocket.Conn
+	// slot は、書き込みを 1 つずつにする。websocket のロックと違い、待っている間に ctx が
+	// 終わっても接続に影響しない。
+	slot chan struct{}
 }
 
+func newWSFrameSender(conn *websocket.Conn) *wsFrameSender {
+	return &wsFrameSender{conn: conn, slot: make(chan struct{}, 1)}
+}
+
+// SendEdgeFrame は 1 フレームを書く。ctx が終われば、書き終わるのを待たずに戻る。
+//
+// 書き始めたフレームは、呼び出し元が戻ったあとも書き切る。websocket は、書き込みの途中で ctx が
+// 取り消されると接続ごと閉じる。1 本の接続には複数のタブやセッションが載っているので、1 つの
+// 呼び出しの取り消しやセッションの Close で、ほかまで切れてしまう。止まった相手は
+// edgeWriteTimeout で切る。
 func (s *wsFrameSender) SendEdgeFrame(ctx context.Context, frame mcpsrv.EdgeEnvelope) error {
-	return writeEdgeFrame(ctx, s.conn, frame)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-s.slot }()
+		done <- writeEdgeFrame(context.WithoutCancel(ctx), s.conn, frame)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
+// writeEdgeFrame は 1 フレームを書く。ctx が終わると接続ごと閉じる。
 func writeEdgeFrame(ctx context.Context, conn *websocket.Conn, frame mcpsrv.EdgeEnvelope) error {
 	ctx, cancel := context.WithTimeout(ctx, edgeWriteTimeout)
 	defer cancel()
+	frame.V = edgeProtocolVersion
 	return wsjson.Write(ctx, conn, frame)
 }

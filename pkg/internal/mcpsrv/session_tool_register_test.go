@@ -43,7 +43,7 @@ func TestRegisterSessionTools_ForwardsCallToResolvedSession(t *testing.T) {
 
 	front := mcp.NewServer(&mcp.Implementation{Name: "front", Version: "0.0.1"}, nil)
 	RegisterSessionTools(t.Context(), front, tools,
-		func(context.Context) (*mcp.ClientSession, error) {
+		func(context.Context, string) (*mcp.ClientSession, error) {
 			return backendSession, nil
 		}, 0)
 
@@ -69,7 +69,7 @@ func TestRegisterSessionTools_ResolveError_ReturnsToolError(t *testing.T) {
 	front := mcp.NewServer(&mcp.Implementation{Name: "front", Version: "0.0.1"}, nil)
 	resolveErr := errors.New("no live tab")
 	RegisterSessionTools(t.Context(), front, tools,
-		func(context.Context) (*mcp.ClientSession, error) {
+		func(context.Context, string) (*mcp.ClientSession, error) {
 			return nil, resolveErr
 		}, 0)
 
@@ -129,7 +129,7 @@ func TestRegisterSessionTools_InvalidDefinition_SkippedWithoutPanic(t *testing.T
 			front := mcp.NewServer(&mcp.Implementation{Name: "front", Version: "0.0.1"}, nil)
 			require.NotPanics(t, func() {
 				RegisterSessionTools(t.Context(), front, list.Tools,
-					func(context.Context) (*mcp.ClientSession, error) {
+					func(context.Context, string) (*mcp.ClientSession, error) {
 						return nil, errors.New("unused")
 					}, 0)
 			})
@@ -270,7 +270,7 @@ func TestRegisterSessionTools_CallTimeout_ReturnsToolError(t *testing.T) {
 
 	front := mcp.NewServer(&mcp.Implementation{Name: "front", Version: "0.0.1"}, nil)
 	RegisterSessionTools(t.Context(), front, list.Tools,
-		func(context.Context) (*mcp.ClientSession, error) {
+		func(context.Context, string) (*mcp.ClientSession, error) {
 			return backendSession, nil
 		}, 50*time.Millisecond)
 

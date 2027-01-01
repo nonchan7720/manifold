@@ -150,7 +150,7 @@ sequenceDiagram
 - edge token は複数のバインディング **(プロファイル, 値)** を保持できる。同じプロファイルを参照するサーバー同士はペアリング 1 回で済む
 - 別プロファイルのサーバーを初めて使うときは、未ペアリングエラーの導線で追加ペアリングが走る
 - edge token: 長命・sliding TTL。既存の store（Redis / SQLite）で管理
-- edge token の失効: 拡張でログアウトすると、保存した token を消して接続を切り、`POST /edge/unpair {token}` で token を失効させる（token を持っていることを権限とみなし、知らない token にも `204` を返す）。接続中の token は 1 分ごとに確かめ直し、失効していれば close(4401) で切る。運用者がストアのキーを消した場合も同じ。すべての token を失効させるには、1.32.x 以前の Pod が無いことを確かめ、`edge:token:` で始まるキー、`sha256/edge:token:` で始まるキーの順に消す（前者を残すと、次の認証で後者へ引き継がれて生き返る）。キーから利用者は特定できない
+- edge token の失効: 拡張でログアウトすると、保存した token を消して接続を切り、`POST /edge/unpair {token}` で token を失効させる（token を持っていることを権限とみなし、知らない token にも `204` を返す）。要求を受けた Pod の接続は、その場で close(4401) で切る。接続中の token は、前に確かめてから 1 分以上たって最初のフレームが届いたときにも確かめ直すので、別の Pod の接続や、運用者がストアのキーを消した場合も、2 分以内に切れる（ストアの障害で確かめられない間は切らない）。すべての token を失効させるには、1.32.x 以前の Pod が無いことを確かめ、`edge:token:` で始まるキー、`sha256/edge:token:` で始まるキーの順に消す（前者を残すと、次の認証で後者へ引き継がれて生き返る）。キーから利用者は特定できない
 - コード: 短命（5 分）・一回限り・レート制限付き
 
 #### type: static（単一ユーザー）
@@ -318,7 +318,7 @@ mcpServer:
 バリデーション:
 
 - `transport` の enum に `reverse` を追加
-- `reverse` のとき `origin` 必須。scheme + host（+ port）のみで path 禁止。正規化して保持し、全サーバー間で一意
+- `reverse` のとき `origin` 必須（[`provider: device`](../device-tools_ja.md) では逆に指定できない）。scheme + host（+ port）のみで path 禁止。正規化して保持し、全サーバー間で一意
 - `reverse` のとき `identity` のプロファイル参照必須（グローバル既定を 1 つ指定できる場合は省略可）。参照先の存在チェック。ただし `edge.pairing.type: static` のときは不要
 - `reverse` では `authValue` / `oauth2` / `tokenExchange` / `command` / `url` は設定エラー（バックエンドへの認証はページ自身のセッションが担うため不要）
 
@@ -346,7 +346,7 @@ mcpServer:
 - **トークンの扱い**: edge token はクエリ文字列に載せず first-message で送る。`hash: true` の生値は保存しない。edge token・ペアリングコードは既存 store で管理し失効可能。ストアのキーには値そのものを含めず、SHA-256 にして使う
 - **ページへの非透過**: エージェントのクレデンシャルをページへ転送しない。ページのツールはページ自身のセッション（cookie 等）で動作する
 - **レート制限・サイズ制限**: ペアリングコード交換の試行、WS フレームサイズ、接続あたりのメッセージレートに上限を設ける
-- **Web ページからの要求の拒否**: `/edge/ws`・`/edge/pair`・`/edge/unpair` は拡張専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアントや CLI）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
+- **Web ページからの要求の拒否**: `/edge/ws`・`/edge/pair`・`/edge/unpair` は拡張とデバイスのアプリ（`provider: device`）専用で、`pairing.type: static` の reverse サーバーの `/mcp/{name}` は呼び出し元を認証しない。ループバックや社内網のゲートウェイには、利用者のブラウザが開いた任意のサイトからも届くため、これらのエンドポイントは Web ページの `Origin`（`http` / `https`、`null` など）が付いた要求を `403 forbidden_origin` で拒否する。`Origin` の無い要求（MCP クライアント、CLI、デバイスのアプリ）と、拡張の `Origin`（`chrome-extension://` など）は通す。同一オリジンも通さない（ゲートウェイはページを配信せず、Host の比較では DNS rebinding を防げないため）
 
 ## v1 のスコープ外
 

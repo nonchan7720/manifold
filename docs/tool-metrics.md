@@ -104,9 +104,10 @@ On SIGTERM, Manifold shuts down in this order:
 
 1. Drain delay: `/readyz` turns `503` and the gateway keeps serving for `gateway.shutdown.drainDelay` (default `5s`; `-1s` with a `preStop` sleep hook, see [Running on Kubernetes](kubernetes.md))
 2. Graceful shutdown of the HTTP server (waits up to `gateway.shutdown.timeout`, default `30s`, for in-flight requests)
-3. Delivery of undelivered tool metrics (up to `toolMetrics.shutdownTimeout`, default `10s`)
+3. Writing of device events to the audit log (with [`provider: device`](device-tools.md#events) and `audit`; up to 6 seconds if the output is stalled)
+4. Delivery of undelivered tool metrics (up to `toolMetrics.shutdownTimeout`, default `10s`)
 
-If `terminationGracePeriodSeconds` is shorter than the sum (plus any `preStop` sleep), the pod is SIGKILLed mid-delivery and the in-memory events are lost without even being logged. With the defaults the sum is 5 + 30 + 10 = 45s, so set `terminationGracePeriodSeconds` to about 60. The Kubernetes default of 30s is not enough.
+If `terminationGracePeriodSeconds` is shorter than the sum (plus any `preStop` sleep), the pod is SIGKILLed mid-delivery and the in-memory events are lost without even being logged. With the defaults the sum is 5 + 30 + 10 = 45s (51s when device events are written to the audit log), so set `terminationGracePeriodSeconds` to about 60. The Kubernetes default of 30s is not enough.
 
 ```yaml
 spec:

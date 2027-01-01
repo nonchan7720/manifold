@@ -7,9 +7,20 @@ var (
 	// already consumed.
 	ErrInvalidCode = errors.New("edge: invalid or expired pairing code")
 
+	// ErrDeviceCode は、デバイス（provider: device）用のコードをブラウザ拡張で使おうとしたときに返す。
+	ErrDeviceCode = errors.New("edge: this pairing code is for a device app")
+
+	// ErrWebMCPCode は、ブラウザのタブ（provider: webmcp）用のコードをデバイスのアプリで使おうとしたときに
+	// 返す。
+	ErrWebMCPCode = errors.New("edge: this pairing code is for the browser extension")
+
 	// ErrInvalidToken is returned when an edge token is unknown, expired, or
 	// revoked.
 	ErrInvalidToken = errors.New("edge: invalid or expired edge token")
+
+	// ErrRevokeIncomplete は、edge token は失効した（もう認証されない）が、古いエントリを消せなかった
+	// ときに返す。同じ token で Revoke をやり直すと、残りを消せる。
+	ErrRevokeIncomplete = errors.New("edge: the edge token is revoked, but its entries remain")
 
 	// ErrRateLimited is returned when a pairing code is requested again for
 	// the same identityKey within the rate-limit window.

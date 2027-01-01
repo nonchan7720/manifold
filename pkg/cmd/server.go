@@ -469,10 +469,14 @@ func runGatewayServer(ctx context.Context, redactor *util.URLRedactor) error {
 		mcpsrv.WithReverseServerMiddleware(reverseServerMiddlewareFn(
 			globalConfig.MCPServer, policyMiddleware, auditLogger,
 		)),
+		mcpsrv.WithDeviceEventAudit(auditLogger),
 	)
+	// closeToolCallRecorders（監査ログを閉じる）より後に defer するので、先に動く。
+	defer reverseGateway.Close(ctx)
 	reverseGateway.Init(ctx)
 	edgeWSHandler := httphandler.NewEdgeWSHandler(edgeCfg, pairingService, reverseGateway)
-	edgePairHandler := httphandler.NewEdgePairHandler(pairingService, edgeCfg)
+	edgePairHandler := httphandler.NewEdgePairHandler(pairingService, edgeCfg,
+		httphandler.WithOnUnpair(edgeWSHandler.DisconnectRevoked))
 
 	// identityResolvers backs mcpAuthMiddleware's remote-pairing branch (see
 	// docs/design/webmcp-reverse-gateway_ja.md「ユーザー識別」). A profile
