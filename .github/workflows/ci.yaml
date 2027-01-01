@@ -46,10 +46,26 @@ jobs:
       - name: Create coverage directory
         run: mkdir -p coverage
       - name: Run tests
-        run: make test
+        run: make test GOTESTFLAGS=-race
       - name: Shutdown dependencies
         if: always()
         run: docker compose down
+
+  workflows:
+    # ワークフローの構文（actionlint）と安全性（zizmor）。例外は .github/actionlint.yaml と、各行の zizmor: ignore に書く。
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up tools
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: actionlint shellcheck zizmor
+      - name: Run actionlint and zizmor
+        run: make lint-workflows
 
   guardrails:
     # guardrails は本体とは別の Go モジュール（guardrails/go.mod）。ci ジョブの lint / test は

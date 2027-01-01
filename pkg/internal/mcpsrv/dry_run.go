@@ -3,10 +3,10 @@ package mcpsrv
 import (
 	"context"
 	"errors"
-	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/n-creativesystem/go-packages/lib/trace"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
 )
 
@@ -45,7 +45,7 @@ func DryRunCatalog(
 	ctx = trace.StartSpan(ctx, "mcpsrv/DryRunCatalog")
 	defer func() { trace.EndSpan(ctx, rErr) }()
 
-	registry, err := BuildCatalog(ctx, &http.Client{}, source, "", nil)
+	registry, err := BuildCatalog(ctx, client.SafeHTTPClient(), source, "", nil)
 	if err != nil {
 		return nil, err
 	}

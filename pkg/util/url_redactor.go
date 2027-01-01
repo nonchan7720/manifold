@@ -27,7 +27,7 @@ const maxPlainSegmentLen = 4
 // URL は、別の URL のクエリやパスの中に、エスケープされて入ることもある（OAuth の resource など）。
 // その場合は、ほどいてから同じ規則を当てる。
 //
-// 保存したファイルのダウンロード URL は、どのホストのものでも、ファイルの ID を伏せる（RedactMediaID）。
+// 保存したファイルのダウンロード URL と署名付き URL は、どのホストのものでも、ファイルの ID を伏せる（RedactMediaID）。
 //
 // nil でも使える（設定の URL を扱わないだけになる）。
 type URLRedactor struct {

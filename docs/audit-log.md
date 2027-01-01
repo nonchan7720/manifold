@@ -29,6 +29,7 @@ Before a record is written, secrets are replaced with `[REDACTED]` in-process (n
 
 - **Key names**: the value of any argument key — at any depth — whose name ends with one of `password`, `passwd`, `secret`, `token`, `apikey`, `authorization`, `cookie`, `privatekey`, `credential`, `credentials` is redacted, comparing case-insensitively and ignoring `-`, `_` and `.` (so `githubToken`, `client_secret` and `X-Api-Key` match, `max_tokens` does not). `redact.keys` adds names to this list.
 - **Patterns**: `redact.patterns` are regular expressions (Go RE2); every match inside a string argument value, the resource URI, or the error message is redacted.
+- **URLs of saved files**: in download URLs and pre-signed URLs of files saved to [`storage`](files.md#storing-binary-responses-storage), the file ID is replaced with `REDACTED`, in argument names as well as values, because anyone who knows the ID can download the file without authenticating. This cannot be turned off. `redact.patterns` match against the value before the ID is replaced. For how pre-signed URLs are recognized and which IDs are not replaced, see [URLs recorded in traces and logs](observability.md#urls-recorded-in-traces-and-logs).
 
 ```yaml
 audit:

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nonchan7720/manifold/pkg/config"
+	"github.com/nonchan7720/manifold/pkg/internal/client"
 	"github.com/nonchan7720/manifold/pkg/internal/mcpsrv"
 	"github.com/nonchan7720/manifold/pkg/internal/oasbreaking"
 	"github.com/nonchan7720/manifold/pkg/internal/oastomcptool"
@@ -203,7 +203,7 @@ func buildServerRegistry(
 		return nil, err
 	}
 	return mcpsrv.BuildCatalog(
-		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
+		ctx, client.SafeHTTPClient(), source, srv.BaseURL, srv.ExtraHeaders,
 		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
 	)
 }
@@ -442,7 +442,7 @@ func buildGeneratedCatalog(
 	}
 
 	registry, err := mcpsrv.BuildCatalog(
-		ctx, &http.Client{}, source, srv.BaseURL, srv.ExtraHeaders,
+		ctx, client.SafeHTTPClient(), source, srv.BaseURL, srv.ExtraHeaders,
 		mcpsrv.WithToolsConfig(srv.Tools), mcpsrv.WithServerName(srv.Name),
 	)
 	if err != nil {

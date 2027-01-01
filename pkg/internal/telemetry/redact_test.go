@@ -123,6 +123,35 @@ func TestURLRedactingExporter_ClientSpan_RedactsURLFull(t *testing.T) {
 	require.Contains(t, spanAttr(t, spans[0], "url.full"), upstream.URL+"/authorize?")
 }
 
+// 保存したファイルの署名付き URL が引数に渡されると、ゲートウェイが取得する。そのスパンにも ID を残さない。
+func TestURLRedactingExporter_ClientSpan_RedactsPresignedMediaID(t *testing.T) {
+	t.Setenv("TEST", "true")
+	tp, exporter := newRedactingTracerProvider(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(upstream.Close)
+
+	client := &http.Client{Transport: otelhttp.NewTransport(
+		http.DefaultTransport, otelhttp.WithTracerProvider(tp),
+	)}
+	const id = "01931b1e-7c4a-7000-8000-0123456789ab.pdf"
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		upstream.URL+"/bucket/files/"+id+
+			"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&x-id=GetObject&X-Amz-Signature=SIG",
+		nil,
+	)
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	requireNoSecret(t, spans[0], id, "SIG")
+	require.Contains(t, spanAttr(t, spans[0], "url.full"), "/bucket/files/REDACTED?")
+}
+
 // URL 属性を持たないスパンと、秘匿値の無いスパンは、そのまま（複製せずに）渡す。
 func TestRedactURLAttributes_Unchanged_ReturnsSameSlice(t *testing.T) {
 	attrs := []attribute.KeyValue{

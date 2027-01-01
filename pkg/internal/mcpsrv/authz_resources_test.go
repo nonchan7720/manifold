@@ -271,6 +271,7 @@ func TestResourceURIForLog(t *testing.T) {
 		`https://a.example/https:\\SECRET@h/r`:            `https://a.example/https:\REDACTED`,
 		"https://a.example/https%3A%5C%5CSECRET@h/r":      "https://a.example/https%3A%5CREDACTED",
 		"mysql:user:SECRET@h/db":                          "mysql:REDACTED@h/db",
+		"https://b.example/files/01931b1e-7c4a-7000-8000-0123456789ab.pdf?X-Amz-Date=1": "https://b.example/files/REDACTED?REDACTED",
 	} {
 		require.Equal(t, want, resourceURIForLog(uri), uri)
 	}
