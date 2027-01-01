@@ -58,6 +58,14 @@ mcpServers:
 
 リソースは `tools.include` / `exclude` の対象外です。掛かるのはエンドポイントの認証と、有効にしている場合は[認可](authorization_ja.md)です。
 
+## Skills over MCP（`skill://`）
+
+上流の MCP サーバーのスキルをパススルーします（`skills/list`・`skills/get`、`skill://` の URI の `resources/list`・`resources/read`）。別のサーバーのスキルと衝突しないよう、URI にサーバー名を挟み（`skill://pdf/SKILL.md` は `skill://<サーバー名>/pdf/SKILL.md`）、上流へ渡すときは元に戻します。別のスキームの URI は書き換えません。上流が拡張を宣言していなければ、`skills/list` は空の一覧を返します。
+
+[`authz`](authorization_ja.md) が有効なら、`skills/list`・`skills/get`・`resources/*` は、サーバー名を挟んだ URI を `resource:<uri>` の名前で判定します（`resource:skill://<サーバー名>/...`）。スキルを許可するには `<サーバー名>/resource:skill://**` のようなルールを書きます。
+
+OpenAPI の spec に宣言したスキルの配信は [Skills over MCP](openapi_ja.md#skills-over-mcpx-mcpskills) を参照してください。
+
 ## カタログのツールの summary
 
 [`/mcp/list?tools=true`](authorization_ja.md#ポリシー作成用のツール一覧) の各ツールには、`description` とは別に `summary` があります。長い説明を出さずにツールを UI に表示するためのものです。MCP バックエンドのツールの `summary` は、次のうち空白だけでない最初の値です。

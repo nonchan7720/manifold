@@ -58,6 +58,14 @@ Toward the backend, an `http` backend is told the caller supports MCP Apps (in i
 
 Resources are not subject to `tools.include` / `exclude`; the endpoint's authentication applies, and so does [authorization](authorization.md) when it is enabled.
 
+## Skills over MCP (`skill://`)
+
+The skills of an upstream MCP server are passed through (`skills/list`, `skills/get`, and `resources/list` / `resources/read` for its `skill://` URIs). The gateway puts the server name into the URI (`skill://pdf/SKILL.md` becomes `skill://<server name>/pdf/SKILL.md`) so that skills of different servers do not collide, and rewrites it back on the way to the upstream. URIs with another scheme are not rewritten. If the upstream does not declare the extension, `skills/list` returns an empty list.
+
+With [`authz`](authorization.md) enabled, `skills/list`, `skills/get` and `resources/*` are decided under the name `resource:<uri>`, using the URI with the server name (`resource:skill://<server name>/...`). To allow the skills, grant a rule such as `<server name>/resource:skill://**`.
+
+For serving skills declared in an OpenAPI spec, see [Skills over MCP](openapi.md#skills-over-mcp-x-mcpskills).
+
 ## Tool summary in the catalog
 
 Each tool in [`/mcp/list?tools=true`](authorization.md#tool-catalog-for-policy-authoring) has a `summary` next to its `description`, for showing a tool in a UI without its full description. For an MCP backend tool, `summary` is the first of these that is set and not blank:
