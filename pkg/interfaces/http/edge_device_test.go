@@ -1884,11 +1884,19 @@ func TestEdgeDevice_Initialize_HasDeadline(t *testing.T) {
 	}
 	started := time.Now()
 	d.send(silent)
-	select {
-	case message := <-d.errors:
-		require.Contains(t, message, "connect to device")
-	case <-time.After(10 * timeout):
-		t.Fatal("device.up must fail when the app does not answer initialize")
+	ping := time.NewTicker(timeout / 10)
+	defer ping.Stop()
+	deadline := time.After(10 * timeout)
+	for failed := false; !failed; {
+		select {
+		case message := <-d.errors:
+			require.Contains(t, message, "connect to device")
+			failed = true
+		case <-ping.C:
+			d.send(mcpsrv.EdgeEnvelope{Type: mcpsrv.EdgeFramePing})
+		case <-deadline:
+			t.Fatal("device.up must fail when the app does not answer initialize")
+		}
 	}
 	require.GreaterOrEqual(t, time.Since(started), timeout)
 	for len(d.inbound) > 0 {
