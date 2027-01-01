@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.33.2](https://github.com/nonchan7720/manifold/compare/v1.33.1...v1.33.2) (2027-01-01)
+
+
+### Miscellaneous
+
+* **claude:** PR を stacked PR にするスキル stacked-pr を追加する ([#684](https://github.com/nonchan7720/manifold/issues/684)) ([501c214](https://github.com/nonchan7720/manifold/commit/501c214aa705c457975af7e7d35f71a1628a5ec9))
+* **claude:** push 前に差分を見直すスキル pre-push-review を追加する ([#681](https://github.com/nonchan7720/manifold/issues/681)) ([a14919f](https://github.com/nonchan7720/manifold/commit/a14919f3ad5ee60714997757b884e53fc2b3069c))
+
 ## [1.33.1](https://github.com/nonchan7720/manifold/compare/v1.33.0...v1.33.1) (2027-01-01)
 
 
